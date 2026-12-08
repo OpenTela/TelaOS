@@ -76,11 +76,25 @@ set_source_files_properties(${TELA_C} PROPERTIES COMPILE_OPTIONS "-w")
 
 find_package(SDL2 REQUIRED)
 find_package(PNG REQUIRED)
+find_package(Boost CONFIG REQUIRED COMPONENTS context)
+find_path(MBEDTLS_INCLUDE_DIR mbedtls/gcm.h)
+find_library(MBEDCRYPTO_LIBRARY mbedcrypto)
+if(NOT MBEDTLS_INCLUDE_DIR OR NOT MBEDCRYPTO_LIBRARY)
+  message(FATAL_ERROR "Mbed TLS headers and libmbedcrypto are required")
+endif()
+
+add_library(tela_sim_stack STATIC sim_stack.cpp)
+target_link_libraries(tela_sim_stack PUBLIC Boost::context)
+target_compile_options(tela_sim_stack PRIVATE -Werror=misleading-indentation)
+if(WIN32)
+  target_sources(tela_sim_stack PRIVATE sim_stack_win.cpp)
+  target_link_libraries(tela_sim_stack PRIVATE dbghelp)
+endif()
 
 set(SIM_SRC
   sim_tela_main.cpp sim_tela_device.cpp sim_tela_shim.cpp sim_tela_fs.cpp
   sim_panel.cpp sim_window.cpp sim_robot.cpp sim_png.cpp
-  sim_heap.cpp sim_stack.cpp sim_timers.cpp)
+  sim_heap.cpp sim_timers.cpp)
 # The simulator's own code: the body of `if` goes on its own line, braces optional (CONTRIBUTING
 # «Код»), so a line indented as if `if` guarded it stops the build. TelaCI does the same for src/
 set_source_files_properties(${SIM_SRC} PROPERTIES COMPILE_OPTIONS "-Werror=misleading-indentation")
@@ -97,14 +111,56 @@ target_include_directories(telaos_sim PRIVATE
   "${TELAOS_DIR}/lib/lua/src"
   "${TELAOS_DIR}/lib/blowfish"
   "${TELAOS_DIR}/lib/md4c"
+  "${MBEDTLS_INCLUDE_DIR}"
   "${TELAOS_DIR}/ci/stubs")
-target_compile_definitions(telaos_sim PRIVATE TELAOS_DATA_DIR="${TELAOS_DIR}/data" PROGMEM=)
+target_compile_definitions(telaos_sim PRIVATE TELAOS_DATA_DIR="${TELAOS_DIR}/data" PROGMEM= SDL_MAIN_HANDLED)
 # shim/freertos/timers.h comes before TelaCI's stub of the same name. A compiler cache that took the
 # objects built against the stub would not see the new header: the flag changes every command line
 target_compile_definitions(telaos_sim PRIVATE SIM_FREERTOS_TIMERS=1)
-target_link_libraries(telaos_sim PRIVATE tela_lvgl tela_lua SDL2::SDL2 PNG::PNG mbedcrypto m)
-target_link_options(telaos_sim PRIVATE -Wl,--wrap=time)  # wall clock = virtual clock (sim_tela_shim.cpp)
+target_link_libraries(telaos_sim PRIVATE tela_lvgl tela_lua tela_sim_stack SDL2::SDL2 PNG::PNG "${MBEDCRYPTO_LIBRARY}" m)
+if(NOT TELA_SIM_ASAN)
+  target_link_options(telaos_sim PRIVATE -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free)
+  target_compile_options(telaos_sim PRIVATE -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free)
+endif()
+
+if(WIN32)
+  set(TELA_TIME_SYMBOL _time64)
+else()
+  set(TELA_TIME_SYMBOL time)
+endif()
+target_compile_definitions(telaos_sim PRIVATE TELA_TIME_WRAPPER=__wrap_${TELA_TIME_SYMBOL})
+target_link_options(telaos_sim PRIVATE -Wl,--wrap=${TELA_TIME_SYMBOL})
 # Functions bound at start, not on their first call: the lazy binding of the dynamic linker saves
 # the CPU's whole register state on the stack it runs on (2.5 KB), the firmware's (sim_stack.h).
 # The C++ library is linked in for that too: its own calls into the C library would bind lazily
-target_link_options(telaos_sim PRIVATE -Wl,-z,now -static-libstdc++ -static-libgcc)
+target_link_options(telaos_sim PRIVATE -static-libstdc++ -static-libgcc)
+if(NOT WIN32)
+  target_link_options(telaos_sim PRIVATE -Wl,-z,now)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+  file(GLOB ROBOT_SCRIPTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.sim")
+  foreach(script IN LISTS ROBOT_SCRIPTS)
+    get_filename_component(name "${script}" NAME_WE)
+    add_test(NAME "${name}" COMMAND telaos_sim --headless --script "${script}"
+      --extra-data "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+      --out "${CMAKE_CURRENT_BINARY_DIR}/shots/${name}")
+    set_tests_properties("${name}" PROPERTIES TIMEOUT 120)
+  endforeach()
+  if(NOT TELA_SIM_ASAN)
+    add_executable(tela_stack_probe tests/stack_probe.cpp)
+    target_include_directories(tela_stack_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(tela_stack_probe PRIVATE -g1)
+    target_link_libraries(tela_stack_probe PRIVATE tela_sim_stack)
+    target_link_options(tela_stack_probe PRIVATE -static-libstdc++ -static-libgcc)
+    if(NOT WIN32)
+      target_link_options(tela_stack_probe PRIVATE -Wl,-z,now)
+    endif()
+    add_test(NAME stack_overflow COMMAND "${CMAKE_COMMAND}"
+      "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DPROBE=$<TARGET_FILE:tela_stack_probe>"
+      "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/shots/overflow"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_stack.cmake")
+    set_tests_properties(stack_overflow PROPERTIES TIMEOUT 30)
+  endif()
+endif()

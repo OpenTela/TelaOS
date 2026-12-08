@@ -86,7 +86,7 @@ def styled_fixtures(fixtures, out):
     text, n = re.subn(r"(<app\b[^>]*>)", lambda m: m.group(1) + link, bax.read_text("utf-8"), count=1)
     if n != 1:
         raise ValueError(f"{bax}: no <app>")
-    bax.write_text(text, "utf-8")
+    bax.write_bytes(text.encode("utf-8"))
     return copy
 
 
@@ -99,13 +99,13 @@ def build(sim_dir, telaos_dir, build_dir, log, options=()):
         cfg += ["-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"]
     if shutil.which("ninja"):
         cfg += ["-G", "Ninja"]
-    with open(log, "w") as f:
+    with open(log, "w", encoding="utf-8") as f:
         for cmd in (cfg, ["cmake", "--build", str(build_dir), "-j", str(os.cpu_count() or 2)]):
             f.write("$ " + " ".join(cmd) + "\n")
             f.flush()
             if subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT).returncode != 0:
                 return None
-    binary = Path(build_dir) / "telaos_sim"
+    binary = Path(build_dir) / ("telaos_sim.exe" if os.name == "nt" else "telaos_sim")
     return binary if binary.exists() else None
 
 
@@ -113,14 +113,13 @@ def roomy(binary):
     """The base's simulator on a stack of a megabyte, not on 4/5 of its watch's: the base is drawn to
     be compared with, and it may need more stack than its watch has (the PR that fixes that, say).
     Its trees still say how much it used (sim/sim_stack.h)."""
-    wrapper = Path(binary).with_name("telaos_sim_roomy")
-    wrapper.write_text(f'#!/bin/sh\nexec "{binary}" --stack {BASE_STACK} "$@"\n')
-    wrapper.chmod(0o755)
-    return wrapper
+    return (str(binary), "--stack", str(BASE_STACK))
 
 
 def run_sim(binary, out_dir, script=None, run=None, extra_data=None, timeout=300):
-    cmd = [str(binary), "--headless", "--out", str(out_dir)]
+    """Run a simulator path or an executable with preset arguments."""
+    cmd = list(binary) if isinstance(binary, (tuple, list)) else [str(binary)]
+    cmd += ["--headless", "--out", str(out_dir)]
     if extra_data and Path(extra_data).is_dir():
         cmd += ["--extra-data", str(extra_data)]
     if script:
@@ -208,9 +207,9 @@ def shoot(binary, roots, extra_data, out_dir, work):
     def one(job):
         name, text = job
         script = work / f"{name}.sim"
-        script.write_text(text)
+        script.write_text(text, encoding="utf-8")
         rc, log = run_sim(binary, out_dir, script=script, extra_data=extra_data)
-        (work / f"{name}.log").write_text(log)
+        (work / f"{name}.log").write_text(log, encoding="utf-8")
         return name, rc
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as ex:
@@ -230,7 +229,7 @@ def run_tests(binary, tests_dir, extra_data, out_dir):
     for script in sorted(Path(tests_dir).glob("*.sim")):
         shots = out_dir / script.stem
         rc, log = run_sim(binary, shots, script=script, extra_data=extra_data)
-        (out_dir / f"{script.stem}.log").write_text(log)
+        (out_dir / f"{script.stem}.log").write_text(log, encoding="utf-8")
         m = re.search(r"robot: (\d+) passed, (\d+) failed", log)
         passed, failed = (int(m.group(1)), int(m.group(2))) if m else (0, 1)
         fails = [l.split("✗", 1)[1].strip() for l in log.splitlines() if "✗" in l]
@@ -511,11 +510,11 @@ def main():
     print("[screens] building the simulator for head ...", flush=True)
     head_bin = build(sim_dir, head, out / "build-head", out / "build-head.log")
     if not head_bin:
-        sys.stdout.write((out / "build-head.log").read_text()[-4000:])
+        sys.stdout.write((out / "build-head.log").read_text("utf-8", errors="replace")[-4000:])
         print("[screens] head does not build", flush=True)
         (out / "status.json").write_text(json.dumps({"ok": False, "head_built": False}))
         (out / "report.md").write_text(f"{MARKER}\n## Экраны в симуляторе\n\n❌ PR не собирается в симуляторе: "
-                                      "лог — в артефакте `sim-screens`.\n")
+                                      "лог — в артефакте `sim-screens`.\n", encoding="utf-8")
         return 1
     base_bin = None
     if base:
@@ -555,12 +554,12 @@ def main():
     print("[screens] Chromium judges the pages of %s ..." % JUDGED, flush=True)
     verdict, verdict_base = judge.check(fixtures / "apps" / JUDGED, out / "shots-head", out / "shots-base")
     if verdict:
-        (out / "judge.json").write_text(json.dumps(verdict, indent=1, ensure_ascii=False))
+        (out / "judge.json").write_text(json.dumps(verdict, indent=1, ensure_ascii=False), encoding="utf-8")
     print("[screens] ... and with the watch style, %s ..." % STYLED, flush=True)
     styled_verdict, styled_base = judge.check(styled / "apps" / STYLED, out / "shots-head", out / "shots-base",
                                               system=head / "data" / "system")
     if styled_verdict:
-        (out / "judge_tela.json").write_text(json.dumps(styled_verdict, indent=1, ensure_ascii=False))
+        (out / "judge_tela.json").write_text(json.dumps(styled_verdict, indent=1, ensure_ascii=False), encoding="utf-8")
     random_judged = (None, None)
     if args.pages:
         print(f"[screens] Chromium judges {args.pages} random pages of plain HTML ...", flush=True)
@@ -579,7 +578,7 @@ def main():
             "judge_pages": judge_pages.lines(*random_judged),
             "motion": anim_judge.lines(motion, motion_base) or anim_judge.unmeasured(),
             "pages": sim_pages.lines(pages)}
-    (out / "report.md").write_text(report(entries, tests, meta, args.image_url.rstrip("/")))
+    (out / "report.md").write_text(report(entries, tests, meta, args.image_url.rstrip("/")), encoding="utf-8")
     ok = all(t["ok"] for t in tests)
     counts = {s: sum(1 for e in entries if e["status"] == s)
               for s in ("changed", "unseen", "added", "removed", "same")}

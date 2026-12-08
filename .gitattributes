@@ -1,0 +1,3 @@
+# App sources and robot scenarios are shared inputs for the simulator on every host.
+*.bax text eol=lf
+*.sim text eol=lf

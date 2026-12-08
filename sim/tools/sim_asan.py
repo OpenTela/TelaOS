@@ -82,7 +82,7 @@ def main():
     binary = sim_screens.build(sim_dir, head, out / "build", out / "build.log",
                                options=("-DTELA_SIM_ASAN=ON", "-DCMAKE_BUILD_TYPE=RelWithDebInfo"))
     if not binary:
-        sys.stdout.write((out / "build.log").read_text()[-4000:])
+        sys.stdout.write((out / "build.log").read_text("utf-8", errors="replace")[-4000:])
         print("[asan] it does not build", flush=True)
         return 1
 
@@ -108,7 +108,7 @@ def main():
     failed = [t for t in tests if not t["ok"]]
 
     lines = report(runs, tests, args.pages, seeds, found, failed, stopped, first)
-    (out / "asan.md").write_text("\n".join(lines) + "\n")
+    (out / "asan.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines), flush=True)
     return 1 if found or failed or stopped else 0
 

@@ -516,7 +516,7 @@ def write(out_dir, count, seed=1, per_batch=50, html=False):
             batches.append(batch)
         d = batch / "apps" / page_name(i)
         d.mkdir(parents=True, exist_ok=True)
-        (d / f"{page_name(i)}.bax").write_text(page(seed, i, html), encoding="utf-8")
+        (d / f"{page_name(i)}.bax").write_bytes(page(seed, i, html).encode("utf-8"))
     return batches
 
 

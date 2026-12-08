@@ -85,9 +85,11 @@ class Pages(unittest.TestCase):
 
     def test_the_files_of_the_watch_are_the_checkouts(self):
         html = '<link rel="stylesheet" href="/system/tela.css"><img src=\'/system/resources/a.png\'><a href="/home">'
-        out = judge.watch_files(html, "/repo/data/system")
-        self.assertIn('href="file:///repo/data/system/tela.css"', out)
-        self.assertIn("src='file:///repo/data/system/resources/a.png'", out)
+        with tempfile.TemporaryDirectory() as d:
+            system = Path(d).resolve() / "data" / "system"
+            out = judge.watch_files(html, system)
+            self.assertIn(f'href="{(system / "tela.css").as_uri()}"', out)
+            self.assertIn(f"src='{(system / 'resources' / 'a.png').as_uri()}'", out)
         self.assertIn('<a href="/home">', out)  # a page of the app, not a file
         self.assertEqual(judge.watch_files(html, None), html)
         self.assertIn((judge.STYLED, "icons"), judge.NOT_JUDGED)  # what is not judged without the style
@@ -104,7 +106,8 @@ class Pages(unittest.TestCase):
         head = judge.app_head(bax)
         self.assertEqual(head, '<link rel="stylesheet" href="a.css"><style>p { color: red; }</style>'
                                '<link rel="stylesheet" href="/system/b.css"/>')  # the page's link is the page's
-        doc = judge.document("<p>x</p>", "/nowhere", None, head=head)
+        with tempfile.TemporaryDirectory() as d:
+            doc = judge.document("<p>x</p>", Path(d).resolve(), None, head=head)
         self.assertIn(head + "</head><body><p>x</p></body>", doc)  # after the watch's fonts: the app's CSS wins
 
 

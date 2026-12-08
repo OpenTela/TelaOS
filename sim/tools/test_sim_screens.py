@@ -4,10 +4,10 @@ python3 -m unittest discover -s sim/tools -p 'test_*.py'"""
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -108,6 +108,7 @@ class Styled(unittest.TestCase):
             copy = sim_screens.styled_fixtures(fixtures, Path(d) / "out")
             styled = copy / "apps" / sim_screens.STYLED
             text = (styled / f"{sim_screens.STYLED}.bax").read_text()
+            self.assertNotIn(b"\r\n", (styled / f"{sim_screens.STYLED}.bax").read_bytes())
             self.assertTrue(text.startswith('<app title="t">\n  <link rel="stylesheet" href="/system/tela.css">\n'))
             self.assertEqual(text.count("/system/tela.css"), 1)
             self.assertLess(text.index("/system/tela.css"), text.index("own.css"))  # the app's own CSS wins
@@ -120,12 +121,23 @@ class Styled(unittest.TestCase):
 class Roomy(unittest.TestCase):
     def test_the_base_runs_on_a_stack_of_a_megabyte(self):
         with tempfile.TemporaryDirectory() as d:
-            sim = Path(d) / "telaos_sim"
-            sim.write_text('#!/bin/sh\necho "$@"\n')  # a simulator that says what it was given
-            sim.chmod(0o755)
-            wrapper = sim_screens.roomy(sim)
-            out = subprocess.run([str(wrapper), "--headless", "--out", "x"], capture_output=True, text=True)
-            self.assertEqual(out.stdout.split(), ["--stack", str(1 << 20), "--headless", "--out", "x"])
+            sim = Path(d) / "fake simulator.py"
+            sim.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+            _, *options = sim_screens.roomy(sim)
+            rc, out = sim_screens.run_sim([sys.executable, str(sim), *options], "output folder")
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(json.loads(out), ["--stack", str(1 << 20), "--headless", "--out", "output folder"])
+
+
+class Build(unittest.TestCase):
+    def test_build_finds_the_native_executable(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            executable = root / ("telaos_sim.exe" if os.name == "nt" else "telaos_sim")
+            executable.touch()
+            with patch.object(sim_screens.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(sim_screens.build(root, root, root, root / "build.log"), executable)
 
 
 if __name__ == "__main__":

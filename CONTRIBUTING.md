@@ -64,7 +64,7 @@ python3 .github/scripts/doc_check.py .   # документы против ко�
 python3 .github/scripts/style_check.py --base origin/future   # стиль строк, которые меняет PR
 
 # Симулятор: роботы, экраны против базы, судьи (Chromium), случайные страницы
-sudo apt install cmake ninja-build libsdl2-dev libpng-dev libmbedtls-dev
+sudo apt install cmake ninja-build libsdl2-dev libpng-dev libmbedtls-dev libboost-context-dev
 pip install playwright==1.63.0 && python3 -m playwright install --with-deps chromium
 python3 sim/tools/sim_screens.py --head . --base <папка с базой PR> --out build/screens --pages 300
 

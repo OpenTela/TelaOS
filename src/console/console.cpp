@@ -17,6 +17,7 @@
 #include "ui/ui_touch.h"
 #include "utils/screenshot.h"
 #include "utils/log_config.h"
+#include "utils/timezone.h"
 #include "hal/display_hal.h"
 #include <lvgl.h>
 #include <LittleFS.h>
@@ -406,8 +407,7 @@ static Result execSys(std::string_view cmd, JsonArray args) {
                 tm.tm_mon -= 1;
                 
                 // Force UTC so mktime doesn't apply old timezone
-                setenv("TZ", "UTC0", 1);
-                tzset();
+                setLocalTimezone("UTC0");
                 
                 time_t ts = mktime(&tm);
                 struct timeval tv = { .tv_sec = ts, .tv_usec = 0 };
@@ -437,8 +437,7 @@ static Result execSys(std::string_view cmd, JsonArray args) {
             tzStr += ':';
             if (tzM >= 0 && tzM < 10) tzStr += '0';
             tzStr += std::to_string(tzM).c_str();
-            setenv("TZ", tzStr.c_str(), 1);
-            tzset();
+            setLocalTimezone(tzStr.c_str());
             
             LOG_I(Log::APP, "Sync: timezone %s (POSIX: %s)", tz, tzStr.c_str());
         }
