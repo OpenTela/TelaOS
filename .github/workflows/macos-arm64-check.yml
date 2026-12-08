@@ -1,0 +1,34 @@
+name: macOS ARM64 simulator probe
+
+on:
+  push:
+    branches: [ci/macos-arm64-check]
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - name: Confirm native ARM64 environment
+        run: |
+          uname -m
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcrun clang --version
+      - name: Install dependencies
+        run: brew install cmake ninja sdl2 libpng boost mbedtls@3
+      - name: Build simulator
+        run: |
+          cmake -S sim -B build/sim -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix mbedtls@3)"
+          cmake --build build/sim --parallel 3
+          file build/sim/telaos_sim
+      - name: Run simulator tests
+        run: ctest --test-dir build/sim --output-on-failure
