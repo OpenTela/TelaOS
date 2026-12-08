@@ -45,6 +45,8 @@ public:
     JsonVariant& operator=(unsigned int v) { str_val = std::to_string(v); return *this; }
     JsonVariant& operator=(long v) { str_val = std::to_string(v); return *this; }
     JsonVariant& operator=(unsigned long v) { str_val = std::to_string(v); return *this; }
+    JsonVariant& operator=(long long v) { str_val = std::to_string(v); return *this; }
+    JsonVariant& operator=(unsigned long long v) { str_val = std::to_string(v); return *this; }
     JsonVariant& operator=(bool v) { str_val = v ? "true" : "false"; return *this; }
     JsonVariant& operator=(double) { return *this; }
     JsonVariant& operator=(const JsonVariantConst&) { return *this; }

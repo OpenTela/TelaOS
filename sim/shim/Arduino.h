@@ -70,6 +70,7 @@ public:
     void print(unsigned int v) { std::printf("%u", v); }
     void print(long v) { std::printf("%ld", v); }
     void print(unsigned long v) { std::printf("%lu", v); }
+    void print(unsigned long long v) { std::printf("%llu", v); }
     void print(double v) { std::printf("%.2f", v); }
     void print(const String& s);
     void println() { std::fputc('\n', stdout); }
@@ -91,6 +92,10 @@ public:
         println();
     }
     void println(unsigned long v) {
+        print(v);
+        println();
+    }
+    void println(unsigned long long v) {
         print(v);
         println();
     }

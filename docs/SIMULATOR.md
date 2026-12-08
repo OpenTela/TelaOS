@@ -72,14 +72,29 @@
 
 ## Сборка и запуск
 
-Ubuntu 24.04: `sudo apt install cmake ninja-build libsdl2-dev libpng-dev libmbedtls-dev`
+Ubuntu 24.04
+
+```bash
+sudo apt install cmake ninja-build libsdl2-dev libpng-dev libmbedtls-dev libboost-context-dev
+```
+
+Windows, в терминале MSYS2 UCRT64
+
+```bash
+pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
+  mingw-w64-ucrt-x86_64-sdl2-compat mingw-w64-ucrt-x86_64-libpng \
+  mingw-w64-ucrt-x86_64-mbedtls mingw-w64-ucrt-x86_64-boost
+```
 
 ```bash
 cmake -S sim -B build/sim -G Ninja && cmake --build build/sim
+ctest --test-dir build/sim --output-on-failure                       # те же сценарии на Windows и Linux
 build/sim/telaos_sim                                                  # окно, мышь = палец
 build/sim/telaos_sim --zoom 2                                         # окно крупнее
 build/sim/telaos_sim --headless --script sim/tests/tela_hello.sim --out shots
 ```
+
+На Windows запускайте `build/sim/telaos_sim.exe` из UCRT64, где доступны DLL из `ucrt64/bin`.
 
 | Ключ | Что делает |
 |------|-----------|
@@ -253,12 +268,16 @@ DRAM меньше 50 КБ `memory_manager` уменьшает буфер экр�
 страниц. У этой задачи свой стек: Arduino даёт 8 КБ, TelaOS ставит 16 (`SET_LOOP_TASK_STACK_SIZE` в
 `src/main.cpp`). Вызов глубже — и часы перезагружаются: `Stack canary watchpoint triggered (loopTask)`.
 
-Симулятор запускает `setup()` и `loop()` на своём стеке (`sim/sim_stack.cpp`, контекст `ucontext`):
-блок `mmap` нужного размера, под ним страницы, куда писать нельзя. Вызов глубже останавливает
-симулятор (код выхода 3) и печатает вызовы, от самого глубокого, с размером каждого:
+Симулятор запускает `setup()` и `loop()` на своём стеке через Boost.Context. На Windows и Linux
+доступ к защитной области за пределом стека сразу останавливает прошивку. Симулятор завершает
+работу с кодом 3 и печатает команду сценария, если она выполнялась, и доступные кадры.
+Linux собирает их на отдельном стеке сигнала. На Windows x64 контекст сбоя получает родительский
+процесс. При запуске под внешним отладчиком событие получает сам отладчик.
 
 ```
-[sim] STACK OVERFLOW: the firmware went deeper than its 8192 bytes of stack (the watch's loop task has 8192). …
+[sim] STACK OVERFLOW: the firmware exceeded its 8192-byte stack (the watch's loop task has 16384)
+[sim] scenario: tela_html.sim:42 wait 400
+[sim] stack, deepest first: bytes of each frame, function
 [sim]    1376  create_button(char const*, char const*, char const*, lv_obj_t*)
 [sim]     960  parse_children(char const*, int, lv_obj_t*)
 …
@@ -486,6 +505,8 @@ python3 sim/tools/anim_judge.py --sim build/telaos_sim --frames build/anim --all
 3. **Simulator ASan** — `sim_asan.py --pages 300`: роботы, экраны и случайные страницы под ASan и
    UBSan. Что сказали санитайзеры — в сводке job, логи — в артефакте `sim-asan`, если проверка
    красная.
+4. **Simulator (Windows и Linux)** — нативная сборка, сценарии робота, проверка переполнения
+   стека и тесты `sim/tools` на обеих системах.
 
 PR из форков получают тот же отчёт в сводке job и в артефакте `sim-screens`, без картинок
 в комментарии: у их токена нет права писать.
@@ -495,7 +516,6 @@ PR из форков получают тот же отчёт в сводке job
 - Сеть (BLE-мост, `fetch`) не эмулируется: такие экраны показывают «нет связи».
 - Экран 480×480 (esp4848s040); другие платы — `-DTELA_SCREEN_W/H`.
 - Скорость часов не эмулируется: в `--headless` всё мгновенно, в окне — в реальном времени.
-- Память часов — модель с оценочными размерами, пока не сверена с часами (см. «Память часов»).
+- Модель памяти откалибрована по одной плате (см. «Память часов»).
 - Стек часов — по кадрам ПК, с запасом в 1/5 на разницу с часами (см. «Стек часов»).
-- Собирается на Linux (и WSL): время подменяется ключом компоновщика GNU `--wrap=time`, у macOS
-  такого нет.
+- Нативная сборка рассчитана на GNU-линковщик в Linux и MinGW-w64 на Windows.

@@ -6,11 +6,9 @@
 
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
-#include "mbedtls/sha256.h"
 #include "mbedtls/md.h"
 #include "mbedtls/pkcs5.h"
 #include "mbedtls/gcm.h"
-#include "mbedtls/md5.h"
 
 #include "bf_blowfish.h"
 
@@ -64,8 +62,9 @@ bool random(size_t n, std::string& out) {
 // ---- Hash / MAC ------------------------------------------------------------
 
 bool sha256(const uint8_t* data, size_t len, uint8_t out[kSha256Len]) {
-    // last arg 0 => SHA-256 (not SHA-224)
-    int ret = mbedtls_sha256_ret(data, len, out, 0);
+    const auto* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (!info) return false;
+    int ret = mbedtls_md(info, data, len, out);
     if (ret != 0) {
         LOG_E(Log::CRYPTO, "sha256 failed: -0x%04x", -ret);
         return false;
@@ -74,7 +73,9 @@ bool sha256(const uint8_t* data, size_t len, uint8_t out[kSha256Len]) {
 }
 
 bool md5(const uint8_t* data, size_t len, uint8_t out[kMd5Len]) {
-    int ret = mbedtls_md5_ret(data, len, out);
+    const auto* info = mbedtls_md_info_from_type(MBEDTLS_MD_MD5);
+    if (!info) return false;
+    int ret = mbedtls_md(info, data, len, out);
     if (ret != 0) {
         LOG_E(Log::CRYPTO, "md5 failed: -0x%04x", -ret);
         return false;

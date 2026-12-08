@@ -190,7 +190,12 @@ static int lua_sd_mkdir(lua_State* L) {
     if (!resolveArg(L, 1, path, sizeof(path))) {
         lua_pushnil(L); lua_pushstring(L, "sd: invalid path"); return 2;
     }
-    if (mkdir(path, 0775) != 0) return ioFailed(L, "sd: cannot mkdir");
+#ifdef _WIN32
+    const int result = mkdir(path);
+#else
+    const int result = mkdir(path, 0775);
+#endif
+    if (result != 0) return ioFailed(L, "sd: cannot mkdir");
     lua_pushboolean(L, 1);
     return 1;
 }

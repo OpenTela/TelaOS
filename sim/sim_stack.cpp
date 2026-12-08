@@ -1,24 +1,30 @@
 // sim_stack.cpp — the firmware's stack, 4/5 of the watch's loop task (sim_stack.h).
 //
-// The firmware runs in a context of its own (ucontext): its stack is an mmap'ed block of exactly
-// that size, painted, with unmapped pages right below it. The simulator switches to it for every
-// setup() and loop() and back. A call deeper than that stack touches those pages: SIGSEGV,
-// and the handler, on a stack of its own, prints the frames that went so deep and stops.
+// Boost.Context switches between the firmware's bounded stack and the simulator's stack.
 #include "sim_stack.h"
+#include "sim_stack_report.h"
 
-#include <alloca.h>
+#include <boost/context/fiber.hpp>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
-#include <ucontext.h>
 #include <unistd.h>
 #include <unwind.h>
+#endif
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 // The watch's loop task, unless the firmware sets its own (SET_LOOP_TASK_STACK_SIZE in main.cpp):
 // CONFIG_ARDUINO_LOOP_STACK_SIZE of Arduino-ESP32 2.0.17
@@ -32,8 +38,8 @@ constexpr size_t kGuard = 16 * kPage;  // unmapped below the stack: a frame woul
 constexpr size_t kEntry = 4 * kPage;   // above it: the simulator's own way onto the stack
 constexpr int kMaxFrames = 128;
 
-ucontext_t g_host;
-ucontext_t g_fw;
+boost::context::fiber g_host;
+boost::context::fiber g_fw;
 const std::function<void()>* g_job = nullptr;
 const std::function<void()>* g_hostJob = nullptr;
 bool g_done = false;
@@ -43,17 +49,20 @@ uint8_t* g_bottom = nullptr;  // the lowest byte the firmware may use
 uint8_t* g_top = nullptr;     // its first frame starts here
 size_t g_size = 0;
 size_t g_watch = 0;  // the watch's loop task
+char g_scenario[SimStack::kScenarioCapacity];
+#ifndef _WIN32
 char g_exe[1024];
 alignas(16) uint8_t g_signalStack[64 * 1024];
+#endif
 
 // The firmware's side: one job, then back to the simulator
 __attribute__((noinline)) void serve() {
-    for (;;) {
+    while (g_job) {
         g_inside = true;
         (*g_job)();
         g_inside = false;
         g_done = true;
-        swapcontext(&g_fw, &g_host);
+        g_host = std::move(g_host).resume();
     }
 }
 
@@ -63,12 +72,34 @@ void entry() {
     const uintptr_t sp = reinterpret_cast<uintptr_t>(&here);
     const uintptr_t top = reinterpret_cast<uintptr_t>(g_top);
     const size_t above = sp > top ? sp - top : 0;
-    volatile uint8_t* room = static_cast<volatile uint8_t*>(alloca(above));
+    volatile uint8_t* room = static_cast<volatile uint8_t*>(__builtin_alloca(above));
     if (above)
         room[0] = 0;  // keep it: serve() starts below
     serve();
 }
 
+void finish() {
+    if (g_fw && !g_inside) {
+        g_job = nullptr;
+        g_fw = std::move(g_fw).resume();
+    }
+}
+
+struct StackStorage {
+    size_t span;
+
+    boost::context::stack_context allocate() {
+        boost::context::stack_context stack{};
+        stack.sp = g_map + span;
+        stack.size = span;
+        return stack;
+    }
+
+    // The mapping outlives the firmware and its static objects.
+    void deallocate(boost::context::stack_context&) {}
+};
+
+#ifndef _WIN32
 // --- The overflow: what went so deep ---
 
 struct Frame {
@@ -146,12 +177,14 @@ void onFault(int sig, siginfo_t* info, void*) {
     }
     std::fflush(stdout);
     static char line[512];
-    std::snprintf(line, sizeof line,
-                  "[sim] STACK OVERFLOW: the firmware went deeper than its %zu bytes of stack (the watch's loop "
-                  "task has %zu). Out of it the watch reboots: \"Stack canary watchpoint triggered (loopTask)\"\n"
-                  "[sim] stack, deepest first: bytes of each frame, function\n",
-                  g_size, g_watch);
+    std::snprintf(line, sizeof line, SimStack::kOverflowHeader, g_size, g_watch);
     say(line);
+    if (*g_scenario) {
+        say(SimStack::kScenarioPrefix);
+        say(g_scenario);
+        say("\n");
+    }
+    say(SimStack::kFramesHeader);
 
     g_count = 0;
     _Unwind_Backtrace(collect, nullptr);
@@ -214,6 +247,7 @@ void onFault(int sig, siginfo_t* info, void*) {
     say(line);
     _exit(3);
 }
+#endif
 
 }  // namespace
 
@@ -225,17 +259,34 @@ void init(size_t bytes, size_t watch) {
     g_size = bytes;
     g_watch = watch;
     const size_t span = kGuard + ((bytes + kPage - 1) / kPage) * kPage + kEntry;
-    void* m = mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (m == MAP_FAILED) {
+#ifdef _WIN32
+    g_map = static_cast<uint8_t*>(VirtualAlloc(nullptr, span, MEM_COMMIT | MEM_RESERVE,
+                                              PAGE_READWRITE));
+#else
+    void* map = mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (map != MAP_FAILED)
+        g_map = static_cast<uint8_t*>(map);
+#endif
+    if (!g_map) {
         std::fprintf(stderr, "[sim] no memory for the firmware's stack\n");
         std::exit(1);
     }
-    g_map = static_cast<uint8_t*>(m);
-    mprotect(g_map, kGuard, PROT_NONE);
     g_bottom = g_map + kGuard;
     g_top = g_bottom + bytes;
     std::memset(g_bottom, kPaint, bytes);
 
+#ifdef _WIN32
+    DWORD previous;
+    if (!VirtualProtect(g_map, kGuard, PAGE_NOACCESS, &previous)) {
+        std::fprintf(stderr, "[sim] cannot protect the firmware's stack\n");
+        std::exit(1);
+    }
+    registerGuard(g_map, kGuard, g_top, g_watch, g_scenario);
+#else
+    if (mprotect(g_map, kGuard, PROT_NONE) != 0) {
+        std::fprintf(stderr, "[sim] cannot protect the firmware's stack\n");
+        std::exit(1);
+    }
     const ssize_t len = readlink("/proc/self/exe", g_exe, sizeof g_exe - 1);
     g_exe[len > 0 ? len : 0] = '\0';
     g_count = 0;
@@ -244,19 +295,25 @@ void init(size_t bytes, size_t watch) {
     stack_t ss{};
     ss.ss_sp = g_signalStack;
     ss.ss_size = sizeof g_signalStack;
-    sigaltstack(&ss, nullptr);
     struct sigaction sa{};
     sa.sa_sigaction = onFault;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, nullptr);
-    sigaction(SIGBUS, &sa, nullptr);
-
-    getcontext(&g_fw);
-    g_fw.uc_stack.ss_sp = g_bottom;
-    g_fw.uc_stack.ss_size = static_cast<size_t>(g_map + span - g_bottom);
-    g_fw.uc_link = nullptr;
-    makecontext(&g_fw, entry, 0);
+    if (sigaltstack(&ss, nullptr) != 0 || sigaction(SIGSEGV, &sa, nullptr) != 0 ||
+        sigaction(SIGBUS, &sa, nullptr) != 0) {
+        std::perror("[sim] cannot install stack fault handlers");
+        std::exit(1);
+    }
+#endif
+    g_fw = boost::context::fiber(std::allocator_arg, StackStorage{span},
+        [](boost::context::fiber&& host) {
+            g_host = std::move(host);
+            entry();
+            return std::move(g_host);
+        });
+    // Let the fiber return normally before Boost.Context destroys it. Forced
+    // unwinding would run the host C++ exception machinery on the firmware stack.
+    std::atexit(finish);
 }
 
 void run(const std::function<void()>& job) {
@@ -267,7 +324,7 @@ void run(const std::function<void()>& job) {
     g_job = &job;
     g_done = false;
     for (;;) {
-        swapcontext(&g_host, &g_fw);
+        g_fw = std::move(g_fw).resume();
         if (g_done)
             break;
         const std::function<void()>* h = g_hostJob;
@@ -285,8 +342,17 @@ void onHost(const std::function<void()>& job) {
     }
     g_hostJob = &job;
     g_inside = false;
-    swapcontext(&g_fw, &g_host);
+    g_host = std::move(g_host).resume();
     g_inside = true;
+}
+
+void setScenario(const char* location, const char* command) {
+    if (!g_map)
+        return;
+    if (*location)
+        std::snprintf(g_scenario, sizeof g_scenario, "%.160s %.320s", location, command);
+    else
+        g_scenario[0] = '\0';
 }
 
 size_t size() { return g_map ? g_size : 0; }

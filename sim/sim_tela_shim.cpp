@@ -23,12 +23,11 @@ EspClass ESP;
 LittleFSClass LittleFS;
 
 // LV_STDLIB_CUSTOM: TelaOS's lv_custom_alloc.cpp provides malloc/realloc/free but not the
-// monitor/test hooks. On the watch --gc-sections drops their only callers; here they are
-// weak no-ops so the link succeeds (and a real TelaOS implementation would win).
-extern "C" __attribute__((weak)) void lv_mem_monitor_core(lv_mem_monitor_t* mon) {
+// monitor/test hooks. On the watch --gc-sections drops their only callers.
+extern "C" void lv_mem_monitor_core(lv_mem_monitor_t* mon) {
     std::memset(mon, 0, sizeof(*mon));
 }
-extern "C" __attribute__((weak)) lv_result_t lv_mem_test_core(void) { return LV_RESULT_OK; }
+extern "C" lv_result_t lv_mem_test_core(void) { return LV_RESULT_OK; }
 
 extern "C" int log_printf(const char* fmt, ...) {
     va_list args;
@@ -44,9 +43,9 @@ time_t g_epoch = 1793354970;  // power-on wall clock: 2026-10-30 10:09:30 UTC
 std::function<void(uint32_t)> g_delay_hook;
 }  // namespace
 
-// Linked with -Wl,--wrap=time: every time() in TelaOS (launcher clock, Lua os.time) reads
+// The linker redirects time() in TelaOS (launcher clock, Lua os.time) so it reads
 // the virtual clock, so screenshots do not depend on when the simulator was started.
-extern "C" time_t __wrap_time(time_t* t) {
+extern "C" time_t TELA_TIME_WRAPPER(time_t* t) {
     const time_t now = g_epoch + static_cast<time_t>(g_ms / 1000);
     if (t) *t = now;
     return now;

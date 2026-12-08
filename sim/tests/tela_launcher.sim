@@ -6,3 +6,7 @@ wait 1000
 expect "10:09" :visible
 wait 30000
 expect "10:10" :visible
+
+> sys sync 2.7 2026-10-30T10:09:30 +5:30
+wait 1200
+expect "15:40" :visible

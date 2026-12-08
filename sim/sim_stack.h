@@ -31,6 +31,8 @@ void run(const std::function<void()>& job);
 // From the firmware's stack: job on the PC's stack (the simulator's window), then back
 void onHost(const std::function<void()>& job);
 
+void setScenario(const char* location, const char* command);
+
 size_t size();  // the firmware's stack, bytes; 0 when it has none of its own
 size_t used();  // the most the firmware has used of it since the start
 size_t watch();  // the watch's loop task

@@ -57,6 +57,41 @@ jobs:
       - name: Documents against code
         run: python3 .github/scripts/doc_check.py .
 
+  simulator-native:
+    name: Simulator (${{ matrix.os }})
+    if: github.event.action != 'closed'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            shell: bash
+          - os: windows-latest
+            shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v6
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build \
+            libsdl2-dev libpng-dev libmbedtls-dev libboost-context-dev
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-sdl2-compat mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-mbedtls mingw-w64-ucrt-x86_64-boost mingw-w64-ucrt-x86_64-python
+      - name: Build and test the simulator
+        shell: ${{ matrix.shell }}
+        run: |
+          cmake -S sim -B build/sim -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/sim
+          ctest --test-dir build/sim --output-on-failure
+          python3 -X utf8 -m unittest discover -s sim/tools -p 'test_*.py'
+
   style:
     name: Style
     if: github.event_name == 'pull_request' && github.event.action != 'closed'
@@ -135,7 +170,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build ccache \
-            libsdl2-dev libpng-dev libmbedtls-dev
+            libsdl2-dev libpng-dev libmbedtls-dev libboost-context-dev
       - name: Compiler cache
         uses: actions/cache@v5
         with:
@@ -232,7 +267,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build ccache \
-            libsdl2-dev libpng-dev libmbedtls-dev
+            libsdl2-dev libpng-dev libmbedtls-dev libboost-context-dev
       - name: Compiler cache
         uses: actions/cache@v5
         with:
