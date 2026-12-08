@@ -2,15 +2,18 @@
 """Tests for sim_screens.py, compare() and report():
 python3 -m unittest discover -s sim/tools -p 'test_*.py'"""
 
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import native_screens  # noqa: E402
 import sim_screens  # noqa: E402
 
 
@@ -48,6 +51,23 @@ class Screens(unittest.TestCase):
         self.shot(self.base, "app__main", (0, 0, 0), tree(("Hi", "greet")))
         self.shot(self.head, "app__main", (0, 0, 0), tree(("Hi", "greet")))
         self.assertEqual(self.entries()["app__main"]["status"], "same")
+
+    def test_native_parity_checks_pixels_and_trees_except_host_memory(self):
+        labels = tree(("Hi", "greet"))
+        self.shot(self.base, "launcher", (0, 0, 0), {**labels, "mem": {"stack": 99}})
+        self.shot(self.head, "launcher", (0, 0, 0), {**labels, "mem": {"stack": 133}})
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(native_screens.compare(self.base, self.head))
+        self.shot(self.head, "launcher", (0, 0, 0), tree(("Bye", "greet")))
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertFalse(native_screens.compare(self.base, self.head))
+        self.assertIn("launcher.json differs", output.getvalue())
+        self.shot(self.head, "launcher", (255, 0, 0), labels)
+        (self.head / "launcher.json").unlink()
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertFalse(native_screens.compare(self.base, self.head))
+        self.assertIn("launcher.png differs", output.getvalue())
+        self.assertIn("launcher.json missing on Windows", output.getvalue())
 
     def test_same_pixels_other_tree_is_changed_unseen(self):
         # what a script addresses changed and no picture shows it: ui.setText("greet") finds nothing
