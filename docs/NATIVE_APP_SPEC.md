@@ -1,9 +1,10 @@
-# Native App Specification v0.2
+# Native App Specification v0.3
 
-Единая система виджетов для FutureClock. Используется и HTML-движком, и нативными приложениями.
+Единая система виджетов для TelaOS. Используется и HTML-движком, и нативными приложениями.
 
 ## Changelog
 
+- **v0.3**: Имя проекта — TelaOS (было FutureClock).
 - **v0.2**: Единая система виджетов (без дублирования HTML/Native). Без макросов для полей — честное повторение + concept-валидация. Callback cleanup через WidgetCallbacks.
 - **v0.1**: Начальная версия
 
