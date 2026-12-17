@@ -1,5 +1,5 @@
 /**
- * Evolution OS - Main Entry Point
+ * TelaOS - Main Entry Point
  * PlatformIO / Arduino
  */
 
@@ -49,7 +49,7 @@ void setup() {
     delay(500);
     
     Serial.println("\n========================================");
-    Serial.println("  Evolution OS v1.0");
+    Serial.printf("  TelaOS v%s\n", Console::OS_VERSION);
     Serial.println("  PlatformIO Edition");
     Serial.println("========================================\n");
     
@@ -89,7 +89,7 @@ void setup() {
         attachInterrupt(digitalPinToInterrupt(PIN_BOOT), buttonISR, FALLING);
     #endif
 
-    Serial.println("\n[Ready] Evolution OS running!");
+    Serial.println("\n[Ready] TelaOS running!");
     Serial.println("Press BOOT button to return to launcher\n");
 }
 
