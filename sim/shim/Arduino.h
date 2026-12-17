@@ -26,6 +26,12 @@ inline uint32_t micros() { return sim_millis() * 1000u; }
 inline void delay(uint32_t ms) { sim_delay(ms); }
 inline void yield() {}
 
+// The stack of the loop task, as Arduino-ESP32 2.0.17 lets the firmware set it (main.cpp): the
+// simulator runs the firmware on a stack of that size (sim_stack.h)
+size_t getArduinoLoopTaskStackSize();
+#define SET_LOOP_TASK_STACK_SIZE(sz) \
+    size_t getArduinoLoopTaskStackSize() { return sz; }
+
 class SerialClass {
     std::string in_;
     size_t pos_ = 0;
@@ -64,6 +70,7 @@ public:
     void print(unsigned int v) { std::printf("%u", v); }
     void print(long v) { std::printf("%ld", v); }
     void print(unsigned long v) { std::printf("%lu", v); }
+    void print(unsigned long long v) { std::printf("%llu", v); }
     void print(double v) { std::printf("%.2f", v); }
     void print(const String& s);
     void println() { std::fputc('\n', stdout); }
@@ -85,6 +92,10 @@ public:
         println();
     }
     void println(unsigned long v) {
+        print(v);
+        println();
+    }
+    void println(unsigned long long v) {
         print(v);
         println();
     }

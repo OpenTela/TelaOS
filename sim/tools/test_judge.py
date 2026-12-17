@@ -83,6 +83,33 @@ class Pages(unittest.TestCase):
         self.assertIn(":where(*) { font-family: Ubuntu; }", doc)
         self.assertIn("<body><p>x</p></body>", doc)
 
+    def test_the_files_of_the_watch_are_the_checkouts(self):
+        html = '<link rel="stylesheet" href="/system/tela.css"><img src=\'/system/resources/a.png\'><a href="/home">'
+        with tempfile.TemporaryDirectory() as d:
+            system = Path(d).resolve() / "data" / "system"
+            out = judge.watch_files(html, system)
+            self.assertIn(f'href="{(system / "tela.css").as_uri()}"', out)
+            self.assertIn(f"src='{(system / 'resources' / 'a.png').as_uri()}'", out)
+        self.assertIn('<a href="/home">', out)  # a page of the app, not a file
+        self.assertEqual(judge.watch_files(html, None), html)
+        self.assertIn((judge.STYLED, "icons"), judge.NOT_JUDGED)  # what is not judged without the style
+
+    def test_the_css_of_the_app_is_every_pages(self):
+        bax = """<app>
+  <!-- <link rel="stylesheet" href="old.css"> -->
+  <link rel="stylesheet" href="a.css">
+  <style>p { color: red; }</style>
+  <ui default="/main"><page id="main"><link rel="stylesheet" href="page.css"><p>x</p></page></ui>
+  <link rel="stylesheet" href="/system/b.css"/>
+  <script language="lua">s = '<link rel="stylesheet" href="lua.css">'</script>
+</app>"""
+        head = judge.app_head(bax)
+        self.assertEqual(head, '<link rel="stylesheet" href="a.css"><style>p { color: red; }</style>'
+                               '<link rel="stylesheet" href="/system/b.css"/>')  # the page's link is the page's
+        with tempfile.TemporaryDirectory() as d:
+            doc = judge.document("<p>x</p>", Path(d).resolve(), None, head=head)
+        self.assertIn(head + "</head><body><p>x</p></body>", doc)  # after the watch's fonts: the app's CSS wins
+
 
 class Pairs(unittest.TestCase):
     def test_align_pairs_in_order(self):

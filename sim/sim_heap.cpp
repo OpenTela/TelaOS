@@ -1,9 +1,7 @@
 // sim_heap.cpp — the watch's DRAM and PSRAM as two TLSF heaps (see sim_heap.h).
 //
-// malloc/free/calloc/realloc of the whole process are replaced here (glibc lets an
-// executable do that): inside a Firmware guard they go to the watch's heaps by the
-// watch's rules, otherwise to the host heap. free() and realloc() tell the two apart by
-// address, so a block may be freed in any context.
+// Allocation calls linked into the simulator go through the same TLSF heaps on each host.
+// Blocks are released by address, even outside the firmware scope.
 //
 // SIM_ASAN (cmake -DTELA_SIM_ASAN=ON): AddressSanitizer watches the host's heap, not these.
 // The firmware's blocks go there then, malloc stays the host's, and the watch's heaps stay
@@ -18,13 +16,20 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
+#ifndef SIM_ASAN
 extern "C" {
-void* __libc_malloc(size_t);
-void __libc_free(void*);
-void* __libc_calloc(size_t, size_t);
-void* __libc_realloc(void*, size_t);
+void* __real_malloc(size_t);
+void __real_free(void*);
+void* __real_calloc(size_t, size_t);
+void* __real_realloc(void*, size_t);
 }
+#endif
+
+// The firmware's loop task (main.cpp; sim_stack.cpp has Arduino's 8 KB). Weak: the heap's own
+// tests link no firmware
+__attribute__((weak)) size_t getArduinoLoopTaskStackSize();
 
 namespace {
 
@@ -44,11 +49,23 @@ struct Heap {
 
 Heap g_heap[2];
 size_t g_size[2] = {SimHeap::kDefaultDram, SimHeap::kDefaultPsram};
-bool g_estimated = true;
 bool g_ready = false;
 esp_alloc_failed_hook_t g_failed_hook = nullptr;  // the firmware's, as ESP-IDF calls it
 std::atomic_flag g_lock = ATOMIC_FLAG_INIT;
-__thread int g_firmware = 0;  // initial-exec TLS: no allocation on first use
+int g_firmware = 0;  // modified only by the simulator thread
+std::atomic<std::thread::id> g_firmware_thread{};
+
+#ifndef SIM_ASAN
+bool inFirmware() {
+    // Checking a thread-local variable can allocate on MinGW, recursing into malloc.
+    const auto owner = g_firmware_thread.load();
+    return owner != std::thread::id{} && owner == std::this_thread::get_id();
+}
+#endif
+
+void setActive(bool active) {
+    g_firmware_thread.store(active ? std::this_thread::get_id() : std::thread::id{});
+}
 
 struct Lock {
     Lock() {
@@ -63,7 +80,11 @@ void ready() {  // under the lock
     for (int r = 0; r < 2; ++r) {
         Heap& h = g_heap[r];
         h.size = g_size[r];
-        h.base = static_cast<uint8_t*>(__libc_malloc(h.size));
+#ifdef SIM_ASAN
+        h.base = static_cast<uint8_t*>(std::malloc(h.size));
+#else
+        h.base = static_cast<uint8_t*>(__real_malloc(h.size));
+#endif
         h.tlsf = h.base ? tlsf_create_with_pool(h.base, h.size, h.size) : nullptr;
         if (!h.tlsf) {
             std::fprintf(stderr, "[heap] cannot create the %s heap (%zu bytes)\n", r == DRAM ? "DRAM" : "PSRAM",
@@ -157,7 +178,7 @@ void release(void* p) {
         give(*h, p);
         return;
     }
-    __libc_free(p);
+    __real_free(p);
 }
 
 void* reallocate(void* p, size_t n, uint32_t caps, bool plain) {
@@ -167,7 +188,7 @@ void* reallocate(void* p, size_t n, uint32_t caps, bool plain) {
         return nullptr;
     }
     Heap* h = owner(p);
-    if (!h) return __libc_realloc(p, n);  // a host block stays on the host
+    if (!h) return __real_realloc(p, n);  // a host block stays on the host
     int heaps[2];
     const int k = order(n, caps, plain, heaps);
     size_t old_size;
@@ -207,6 +228,31 @@ size_t largest(Heap& h) {
     return best;
 }
 
+// The sizes, set before the firmware's static constructors allocate: the first allocation makes
+// the heaps. The loop task's stack beyond the first 8 KB comes out of DRAM.
+void sizesFromArgs(int argc, char** argv) {
+    const size_t loop = getArduinoLoopTaskStackSize ? getArduinoLoopTaskStackSize() : SimHeap::kCalibratedLoopStack;
+    if (loop > SimHeap::kCalibratedLoopStack)
+        g_size[SimHeap::DRAM] -= loop - SimHeap::kCalibratedLoopStack;
+    for (int i = 1; i + 1 < argc; ++i) {
+        const size_t kb = std::strtoul(argv[i + 1], nullptr, 10);
+        if (std::strcmp(argv[i], "--dram-kb") == 0 && kb)
+            g_size[SimHeap::DRAM] = kb * 1024;
+        else if (std::strcmp(argv[i], "--psram-kb") == 0 && kb)
+            g_size[SimHeap::PSRAM] = kb * 1024;
+    }
+}
+
+#ifdef _WIN32
+__attribute__((constructor(101))) void readHeapOptions() {
+    sizesFromArgs(__argc, __argv);
+}
+#else
+__attribute__((constructor(101))) void readHeapOptions(int argc, char** argv, char**) {
+    sizesFromArgs(argc, argv);
+}
+#endif
+
 }  // namespace
 
 namespace SimHeap {
@@ -214,12 +260,9 @@ namespace SimHeap {
 void configure(size_t dram_bytes, size_t psram_bytes) {
     Lock lock;
     if (g_ready) return;
-    if (dram_bytes || psram_bytes) g_estimated = false;
     if (dram_bytes) g_size[DRAM] = dram_bytes;
     if (psram_bytes) g_size[PSRAM] = psram_bytes;
 }
-
-bool estimated() { return g_estimated; }
 
 Stats stats(Region r) {
     Lock lock;
@@ -247,7 +290,7 @@ std::string json() {
                       r ? ", " : "", names[r], s.total, s.free, s.min_free, s.largest_free, s.blocks, s.failed);
         out += buf;
     }
-    out += g_estimated ? ", \"estimate\": true}" : ", \"estimate\": false}";
+    out += "}";
     return out;
 }
 
@@ -300,10 +343,25 @@ void info(uint32_t caps, multi_heap_info_t* out) {
     out->allocated_blocks = h.blocks;
 }
 
-Firmware::Firmware() { ++g_firmware; }
-Firmware::~Firmware() { --g_firmware; }
-Host::Host() : saved_(g_firmware) { g_firmware = 0; }
-Host::~Host() { g_firmware = saved_; }
+Firmware::Firmware() {
+    if (++g_firmware == 1)
+        setActive(true);
+}
+
+Firmware::~Firmware() {
+    if (--g_firmware == 0)
+        setActive(false);
+}
+
+Host::Host() : saved_(g_firmware) {
+    g_firmware = 0;
+    setActive(false);
+}
+
+Host::~Host() {
+    g_firmware = saved_;
+    setActive(g_firmware > 0);
+}
 
 }  // namespace SimHeap
 
@@ -328,15 +386,15 @@ void* ps_malloc(size_t size) { return SimHeap::capsMalloc(size, MALLOC_CAP_SPIRA
 void* ps_calloc(size_t n, size_t size) { return SimHeap::capsCalloc(n, size, MALLOC_CAP_SPIRAM); }
 void* ps_realloc(void* ptr, size_t size) { return SimHeap::capsRealloc(ptr, size, MALLOC_CAP_SPIRAM); }
 
-// ============ malloc of the whole process ============
+// ============ Allocation calls wrapped by the linker ============
 #ifndef SIM_ASAN  // under ASan malloc is ASan's
 
-void* malloc(size_t n) { return g_firmware > 0 ? allocate(n, 0, true) : __libc_malloc(n); }
+void* __wrap_malloc(size_t n) { return inFirmware() ? allocate(n, 0, true) : __real_malloc(n); }
 
-void free(void* p) { release(p); }
+void __wrap_free(void* p) { release(p); }
 
-void* calloc(size_t count, size_t n) {
-    if (g_firmware <= 0) return __libc_calloc(count, n);
+void* __wrap_calloc(size_t count, size_t n) {
+    if (!inFirmware()) return __real_calloc(count, n);
     size_t total;
     if (__builtin_mul_overflow(count, n, &total)) return nullptr;
     void* p = allocate(total, 0, true);
@@ -344,8 +402,8 @@ void* calloc(size_t count, size_t n) {
     return p;
 }
 
-void* realloc(void* p, size_t n) {
-    if (!p) return malloc(n);
+void* __wrap_realloc(void* p, size_t n) {
+    if (!p) return __wrap_malloc(n);
     return reallocate(p, n, 0, true);
 }
 #endif  // SIM_ASAN
