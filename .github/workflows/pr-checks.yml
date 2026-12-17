@@ -88,10 +88,35 @@ jobs:
           cmake --build build/sim
           ctest --test-dir build/sim --output-on-failure
           python3 -X utf8 -m unittest discover -s sim/tools -p 'test_*.py'
+          python3 -X utf8 sim/tools/native_screens.py capture --build build/sim --out build/native-screens
       - name: Build and test the simulator on Windows
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: *native_simulator_checks
+      - name: Save native screens
+        uses: actions/upload-artifact@v6
+        with:
+          name: simulator-screens-${{ matrix.os }}
+          path: build/native-screens
+          if-no-files-found: error
+
+  simulator-parity:
+    name: Simulator screen parity
+    needs: simulator-native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: simulator-screens-ubuntu-24.04
+          path: native-screens/linux
+      - uses: actions/download-artifact@v8
+        with:
+          name: simulator-screens-windows-latest
+          path: native-screens/windows
+      - name: Compare pixels and widget trees
+        run: python3 sim/tools/native_screens.py compare native-screens/linux native-screens/windows
 
   style:
     name: Style

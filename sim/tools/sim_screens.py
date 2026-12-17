@@ -90,6 +90,10 @@ def styled_fixtures(fixtures, out):
     return copy
 
 
+def executable(build_dir):
+    return Path(build_dir) / ("telaos_sim.exe" if os.name == "nt" else "telaos_sim")
+
+
 def build(sim_dir, telaos_dir, build_dir, log, options=()):
     """Configure and build telaos_sim for telaos_dir; returns the binary or None.
     options: more cmake -D..., -DTELA_SIM_ASAN=ON say (sim_asan.py)"""
@@ -105,7 +109,7 @@ def build(sim_dir, telaos_dir, build_dir, log, options=()):
             f.flush()
             if subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT).returncode != 0:
                 return None
-    binary = Path(build_dir) / ("telaos_sim.exe" if os.name == "nt" else "telaos_sim")
+    binary = executable(build_dir)
     return binary if binary.exists() else None
 
 
