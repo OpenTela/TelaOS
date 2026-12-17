@@ -43,9 +43,9 @@ def draw(binary, batches, shots, jobs):
     def one(batch):
         apps = sorted(p.name for p in (batch / "apps").iterdir())
         sim = shots / f"{batch.name}.sim"
-        sim.write_text(script(apps))
+        sim.write_text(script(apps), encoding="utf-8")
         rc, log = sim_screens.run_sim(binary, shots, script=sim, extra_data=batch, timeout=600)
-        (shots / f"{batch.name}.log").write_text(log)
+        (shots / f"{batch.name}.log").write_text(log, encoding="utf-8")
         return batch.name, rc
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
