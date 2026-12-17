@@ -11,6 +11,9 @@
 
 namespace Console {
 
+// The version `sys info` gives as "os"; the firmware says it at start (src/main.cpp)
+constexpr const char* OS_VERSION = "0.4.0";
+
 // Error codes for unified error handling
 namespace ErrorCode {
     constexpr const char* INVALID   = "invalid";    // Bad request, unknown command
