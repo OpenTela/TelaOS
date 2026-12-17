@@ -1,6 +1,6 @@
-# EOS Compiler & Test Framework
+# TelaOS Compiler & Test Framework
 
-Инструменты для компиляции и тестирования проектов Evolution OS без реального ESP32.
+Инструменты для компиляции и тестирования проектов TelaOS без реального ESP32.
 
 ## Структура
 
@@ -36,7 +36,7 @@ xcode-select --install
 
 ## build.py — Компилятор
 
-Компилирует проект EOS в режиме mock (без ESP32).
+Компилирует проект TelaOS в режиме mock (без ESP32).
 
 ### Использование
 
