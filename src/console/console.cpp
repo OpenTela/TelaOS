@@ -26,9 +26,8 @@
 #include <string>
 #include <string_view>
 
-// OS version constants
+// OS_VERSION, the version `sys info` gives as "os", is in console.h: the banner at start reads it too
 static constexpr const char* PROTOCOL_VERSION = "2.7";
-static constexpr const char* OS_VERSION = "0.4.0";
 
 static const char* TAG = "Console";
 
