@@ -13,10 +13,12 @@
 #include "sim_window.h"
 #include "sim_heap.h"
 #include "sim_stack.h"
+#include "sim_stack_report.h"
 
 #include "Arduino.h"
 #include "core/core.h"
 #include "ui/dom.h"
+#include "../src/utils/timezone.h"  // also when TELAOS_DIR points to the PR base
 
 #include <SDL.h>
 
@@ -37,8 +39,6 @@ namespace {
 struct Options {
     bool headless = false;
     int zoom = 1;
-    size_t dram_kb = 0;   // the watch's heaps; 0 = the estimate in sim_heap.h
-    size_t psram_kb = 0;
     long stack_bytes = -1;  // the firmware's stack; -1 = the watch's loop task, 0 = the PC's own
     std::string out_dir = "shots";
     std::string data_dir = TELAOS_DATA_DIR;
@@ -63,8 +63,9 @@ bool parseArgs(int argc, char** argv, Options& o) {
         else if (a == "--zoom") o.zoom = std::atoi(v);
         else if (a == "--data") o.data_dir = v;
         else if (a == "--extra-data") o.extra_data.push_back(v);
-        else if (a == "--dram-kb") o.dram_kb = std::strtoul(v, nullptr, 10);
-        else if (a == "--psram-kb") o.psram_kb = std::strtoul(v, nullptr, 10);
+        else if (a == "--dram-kb" || a == "--psram-kb") {
+            // the watch's heaps: sim_heap.cpp reads these before main, the firmware allocates earlier
+        }
         else if (a == "--stack")
             o.stack_bytes = std::strtol(v, nullptr, 10);
         else return false;
@@ -75,6 +76,7 @@ bool parseArgs(int argc, char** argv, Options& o) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    SDL_SetMainReady();
     Options opt;
     if (!parseArgs(argc, argv, opt)) {
         std::printf("TelaOS simulator: --headless | --script <file> | --run \"<cmds>\" | --out <dir> | "
@@ -82,6 +84,12 @@ int main(int argc, char** argv) {
                     "--stack <bytes>\n");
         return 2;
     }
+#if defined(_WIN32) && !defined(SIM_ASAN)
+    if (opt.stack_bytes != 0) {
+        if (const auto monitored = SimStack::monitor())
+            std::_Exit(*monitored);
+    }
+#endif
 #ifndef SIM_ASAN  // ASan's frames are its own, larger: the firmware stays on the PC's stack there
     // The firmware's stack: 4/5 of the watch's loop task, for the frames that are larger there
     // (sim_stack.h). A deeper call stops the simulator
@@ -90,8 +98,7 @@ int main(int argc, char** argv) {
     SimStack::init(static_cast<size_t>(stack), watch);
 #endif
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    setenv("TZ", "UTC0", 1);  // like the watch before its first BLE time sync
-    tzset();
+    setLocalTimezone("UTC0");  // like the watch before its first BLE time sync
 
     Sim::Panel panel;
     Sim::PanelConfig pc;
@@ -130,8 +137,6 @@ int main(int argc, char** argv) {
         });
     }
 
-    // The firmware's memory is the watch's: two heaps sized like the chip's (sim_heap.h)
-    SimHeap::configure(opt.dram_kb * 1024, opt.psram_kb * 1024);
     {
         SimHeap::Firmware fw;
         SimStack::run(setup);  // firmware boot: display_init() → SimDevice, launcher
@@ -186,7 +191,7 @@ int main(int argc, char** argv) {
     };
 #endif
     hooks.memJson = [] {
-        std::string j = SimHeap::json();  // {"dram": …, "psram": …, "estimate": …}
+        std::string j = SimHeap::json();  // {"dram": …, "psram": …}
         j.insert(j.rfind('}'), ", \"stack\": " + SimStack::json());
         return j;
     };
@@ -227,6 +232,7 @@ int main(int argc, char** argv) {
     for (const auto& r : opt.runs) {
         if (ok && !robot.quitRequested() && !closed) ok = robot.runText(r);
     }
+    SimStack::setScenario("", "");
 
     if (has_window && !closed && !robot.quitRequested()) {
         while (advance(100)) {
@@ -244,9 +250,9 @@ int main(int argc, char** argv) {
                 panel.flushes());
     for (const SimHeap::Region r : {SimHeap::DRAM, SimHeap::PSRAM}) {
         const SimHeap::Stats s = SimHeap::stats(r);
-        std::printf("[sim] %s%s: free %zu of %zu, lowest %zu, largest block %zu, %zu blocks, %zu failed\n",
-                    r == SimHeap::DRAM ? "DRAM" : "PSRAM", SimHeap::estimated() ? " (estimate)" : "", s.free,
-                    s.total, s.min_free, s.largest_free, s.blocks, s.failed);
+        std::printf("[sim] %s: free %zu of %zu, lowest %zu, largest block %zu, %zu blocks, %zu failed\n",
+                    r == SimHeap::DRAM ? "DRAM" : "PSRAM", s.free, s.total, s.min_free, s.largest_free, s.blocks,
+                    s.failed);
     }
     if (SimStack::size())
         std::printf("[sim] stack: used %zu of %zu bytes (the watch's loop task has %zu)\n", SimStack::used(),

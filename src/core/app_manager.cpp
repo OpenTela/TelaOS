@@ -1,5 +1,5 @@
 /**
- * Evolution OS - App Manager
+ * TelaOS - App Manager
  * Adapted from ESP-IDF version for PlatformIO/Arduino
  */
 
@@ -276,7 +276,7 @@ namespace App {
 // Manager
 // ============================================
 void Manager::init() {
-    LOG_I(Log::APP, "=== Evolution OS ===");
+    LOG_I(Log::APP, "=== TelaOS ===");
     
     mountLittleFS();
     display_lock();
