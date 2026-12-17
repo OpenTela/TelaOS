@@ -64,11 +64,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       matrix:
-        include:
-          - os: ubuntu-24.04
-            shell: bash
-          - os: windows-latest
-            shell: msys2 {0}
+        os: [ubuntu-24.04, windows-latest]
     steps:
       - uses: actions/checkout@v6
       - if: runner.os == 'Linux'
@@ -84,13 +80,18 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-sdl2-compat mingw-w64-ucrt-x86_64-libpng
             mingw-w64-ucrt-x86_64-mbedtls mingw-w64-ucrt-x86_64-boost mingw-w64-ucrt-x86_64-python
-      - name: Build and test the simulator
-        shell: ${{ matrix.shell }}
-        run: |
+      - name: Build and test the simulator on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: &native_simulator_checks |
           cmake -S sim -B build/sim -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/sim
           ctest --test-dir build/sim --output-on-failure
           python3 -X utf8 -m unittest discover -s sim/tools -p 'test_*.py'
+      - name: Build and test the simulator on Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: *native_simulator_checks
 
   style:
     name: Style
