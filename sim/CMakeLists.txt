@@ -141,7 +141,7 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
   # What the simulator says before any robot: an unknown key, and the firmware's banner
-  foreach(check IN ITEMS banner)
+  foreach(check IN ITEMS usage banner)
     add_test(NAME "simulator_${check}" COMMAND "${CMAKE_COMMAND}"
       "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTELAOS_DIR=${TELAOS_DIR}"
       "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/shots/${check}"
