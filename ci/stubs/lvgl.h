@@ -1332,6 +1332,7 @@ inline uint32_t lv_tick_get() { return 0; }
 
 // Display
 inline void lv_init() {}
+inline bool lv_is_initialized() { return true; }
 inline lv_display_t* lv_display_create(int, int) { return nullptr; }
 inline void lv_display_set_flush_cb(lv_display_t*, lv_display_flush_cb_t) {}
 inline void lv_display_set_buffers(lv_display_t*, void*, void*, int, int) {}

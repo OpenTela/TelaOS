@@ -1,5 +1,6 @@
 // sim_robot.cpp — robot finger: script runner, selectors, checks, tree dump.
 #include "sim_robot.h"
+#include "sim_stack.h"
 
 #include "lvgl.h"
 // Private headers (test tooling only): object boxes, class names, button-matrix key areas.
@@ -622,6 +623,7 @@ bool Robot::runText(const std::string& text, const std::string& origin) {
                 return false;
             }
             std::printf("[robot %6u] > %s\n", lv_tick_get(), cmd.c_str());
+            SimStack::setScenario(where.c_str(), line.c_str());
             hooks_.console(cmd);
             if (!advance_(20)) return false;  // let the firmware loop read and execute it
             continue;
@@ -629,6 +631,7 @@ bool Robot::runText(const std::string& text, const std::string& origin) {
         for (const std::string& cmd : splitCommands(line)) {
             const std::vector<std::string> a = tokenize(cmd);
             if (a.empty() || a[0][0] == '#') continue;
+            SimStack::setScenario(where.c_str(), cmd.c_str());
             if (!exec(a, where)) return false;
             if (quit_) return true;
         }
