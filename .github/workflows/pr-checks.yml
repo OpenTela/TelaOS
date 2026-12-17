@@ -57,6 +57,67 @@ jobs:
       - name: Documents against code
         run: python3 .github/scripts/doc_check.py .
 
+  simulator-native:
+    name: Simulator (${{ matrix.os }})
+    if: github.event.action != 'closed'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build \
+            libsdl2-dev libpng-dev libmbedtls-dev libboost-context-dev
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-sdl2-compat mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-mbedtls mingw-w64-ucrt-x86_64-boost mingw-w64-ucrt-x86_64-python
+      - name: Build and test the simulator on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: &native_simulator_checks |
+          cmake -S sim -B build/sim -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/sim
+          ctest --test-dir build/sim --output-on-failure
+          python3 -X utf8 -m unittest discover -s sim/tools -p 'test_*.py'
+          python3 -X utf8 sim/tools/native_screens.py capture --build build/sim --out build/native-screens
+      - name: Build and test the simulator on Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: *native_simulator_checks
+      - name: Save native screens
+        uses: actions/upload-artifact@v6
+        with:
+          name: simulator-screens-${{ matrix.os }}
+          path: build/native-screens
+          if-no-files-found: error
+
+  simulator-parity:
+    name: Simulator screen parity
+    needs: simulator-native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: simulator-screens-ubuntu-24.04
+          path: native-screens/linux
+      - uses: actions/download-artifact@v8
+        with:
+          name: simulator-screens-windows-latest
+          path: native-screens/windows
+      - name: Compare pixels and widget trees
+        run: python3 sim/tools/native_screens.py compare native-screens/linux native-screens/windows
+
   style:
     name: Style
     if: github.event_name == 'pull_request' && github.event.action != 'closed'
@@ -135,7 +196,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build ccache \
-            libsdl2-dev libpng-dev libmbedtls-dev
+            libsdl2-dev libpng-dev libmbedtls-dev libboost-context-dev
       - name: Compiler cache
         uses: actions/cache@v5
         with:
@@ -177,6 +238,7 @@ jobs:
             out/report.md
             out/status.json
             out/judge.json
+            out/judge_tela.json
             out/anim_judge.json
             out/anim-head/
             out/publish/
@@ -231,7 +293,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build ccache \
-            libsdl2-dev libpng-dev libmbedtls-dev
+            libsdl2-dev libpng-dev libmbedtls-dev libboost-context-dev
       - name: Compiler cache
         uses: actions/cache@v5
         with:
