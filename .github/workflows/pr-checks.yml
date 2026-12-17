@@ -12,6 +12,12 @@
 #
 # The ASan job runs the same simulator under AddressSanitizer and UBSan: every robot, every
 # screen, the random pages. A memory error often draws the right pixels; this fails on it.
+# Its random pages are new every time: in a PR, those of seed 1 and 300 of the PR's number; on
+# a merge into future, 3000 of the run's number. Seed 1 alone never found the crash seed 3 did.
+#
+# The style job holds the lines the PR adds to the rules of CONTRIBUTING «Код» that a robot can
+# check (.github/scripts/style_check.py): the body of `if` on its own line, a long condition in a
+# variable with a name, unique file names. It takes seconds, so it answers first.
 name: PR checks
 
 on:
@@ -46,6 +52,84 @@ jobs:
         run: python3 ci/test.py "$GITHUB_WORKSPACE"
       - name: Simulator tools tests
         run: python3 -m unittest discover -s sim/tools -p 'test_*.py'
+      - name: Workflow scripts tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+      - name: Documents against code
+        run: python3 .github/scripts/doc_check.py .
+
+  simulator-native:
+    name: Simulator (${{ matrix.os }})
+    if: github.event.action != 'closed'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build \
+            libsdl2-dev libpng-dev libmbedtls-dev libboost-context-dev
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-sdl2-compat mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-mbedtls mingw-w64-ucrt-x86_64-boost mingw-w64-ucrt-x86_64-python
+      - name: Build and test the simulator on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: &native_simulator_checks |
+          cmake -S sim -B build/sim -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/sim
+          ctest --test-dir build/sim --output-on-failure
+          python3 -X utf8 -m unittest discover -s sim/tools -p 'test_*.py'
+          python3 -X utf8 sim/tools/native_screens.py capture --build build/sim --out build/native-screens
+      - name: Build and test the simulator on Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: *native_simulator_checks
+      - name: Save native screens
+        uses: actions/upload-artifact@v6
+        with:
+          name: simulator-screens-${{ matrix.os }}
+          path: build/native-screens
+          if-no-files-found: error
+
+  simulator-parity:
+    name: Simulator screen parity
+    needs: simulator-native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: simulator-screens-ubuntu-24.04
+          path: native-screens/linux
+      - uses: actions/download-artifact@v8
+        with:
+          name: simulator-screens-windows-latest
+          path: native-screens/windows
+      - name: Compare pixels and widget trees
+        run: python3 sim/tools/native_screens.py compare native-screens/linux native-screens/windows
+
+  style:
+    name: Style
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # The PR merged into its base is HEAD; the base is HEAD^1, and the PR's lines are the diff
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: The lines of the PR against CONTRIBUTING «Код»
+        run: python3 .github/scripts/style_check.py --base HEAD^1 .
 
   firmware:
     name: Firmware (${{ matrix.board }})
@@ -112,15 +196,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build ccache \
-            libsdl2-dev libpng-dev libmbedtls-dev
+            libsdl2-dev libpng-dev libmbedtls-dev libboost-context-dev
       - name: Compiler cache
         uses: actions/cache@v5
         with:
           path: ~/.cache/ccache
           key: ccache-sim-${{ runner.os }}-${{ github.sha }}
           restore-keys: ccache-sim-${{ runner.os }}-
-      # The judge (sim/tools/judge.py): one Playwright version, so the same Chromium every run.
-      # Without it the report says the compatibility was not measured; the screens go on
+      # The judges (sim/tools/judge.py, anim_judge.py): one Playwright version, so the same Chromium
+      # every run. Without it the report says they were not measured; the screens go on
       - name: Chromium for the judge
         continue-on-error: true
         run: |
@@ -154,6 +238,9 @@ jobs:
             out/report.md
             out/status.json
             out/judge.json
+            out/judge_tela.json
+            out/anim_judge.json
+            out/anim-head/
             out/publish/
             out/shots-head/
             out/tests/
@@ -206,7 +293,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build ccache \
-            libsdl2-dev libpng-dev libmbedtls-dev
+            libsdl2-dev libpng-dev libmbedtls-dev libboost-context-dev
       - name: Compiler cache
         uses: actions/cache@v5
         with:
@@ -214,7 +301,13 @@ jobs:
           key: ccache-asan-${{ runner.os }}-${{ github.sha }}
           restore-keys: ccache-asan-${{ runner.os }}-
       - name: Robots, screens and random pages under ASan and UBSan
-        run: python3 sim/tools/sim_asan.py --head . --out asan --pages 300
+        env:
+          SEEDS: ${{ github.event_name == 'pull_request' && format('1 {0}', github.event.pull_request.number) || github.run_number }}
+          PAGES: ${{ github.event_name == 'pull_request' && '300' || '3000' }}
+        run: |
+          seeds=()
+          for s in $SEEDS; do seeds+=(--seed "$s"); done
+          python3 sim/tools/sim_asan.py --head . --out asan --pages "$PAGES" "${seeds[@]}"
       - name: Report in the job summary
         if: always()
         run: cat asan/asan.md >> "$GITHUB_STEP_SUMMARY" || true

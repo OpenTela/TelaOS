@@ -115,6 +115,11 @@ wait 200
 # ---- forms -----------------------------------------------------------------------------
 tap "Forms"
 wait 200
+# a browser's box: 13x13, the mark drawn in it
+expect @agree :w 13
+expect @agree :h 13
+expect @r1 :w 13
+expect @r1 :h 13
 expect @agree off
 tap @agree
 expect @agree on
@@ -131,6 +136,9 @@ expect @notes "Hello & welcome"
 expect @load 700
 expect @disk 900
 expect @city "Moscow"
+# a browser's <select>: 19 high, its longest option (at 13.33px) and 22 more wide
+expect @city :h 19
+expect @city :w 122
 expect $sent "no"
 tap "Send"
 expect $sent "yes"
@@ -157,6 +165,9 @@ tap @remember:0.85,0.5
 expect @remcb on
 tap @remember:0.85,0.5
 expect @remcb off
+# a field in its own font (style=""): as high as a browser makes it, the line of 20px and 1px + 2px
+expect @bigText :h 30
+expect @bigText :w 300
 shot html_05_forms_attrs
 # typing opens the on-screen keyboard over the lower half: last on this page
 expect @who ""
@@ -217,3 +228,21 @@ shot html_09_media
 tap @home_media
 wait 200
 expect @taps "Taps: 2"
+# a button as large as a browser's keeps the finger's room around it: 14 px under it still counts
+tap @inc:0.5,2.2
+expect @taps "Taps: 3"
+
+# ---- styles: <link rel="stylesheet"> of the app (html_tags.css) and of the page (styles.css) ---
+> ui nav styles
+wait 200
+expect @fromApp :x 40
+expect @fromApp :w 240
+expect @fromPage :x 80
+expect @fromPage :w 160
+# both classes: the page's file comes after the app's, its rule wins
+expect @fromBoth :x 80
+expect @fromBoth :w 160
+shot html_10_styles
+> ui nav home
+wait 200
+expect @taps "Taps: 3"

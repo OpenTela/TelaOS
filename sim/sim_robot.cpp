@@ -1,5 +1,6 @@
 // sim_robot.cpp — robot finger: script runner, selectors, checks, tree dump.
 #include "sim_robot.h"
+#include "sim_stack.h"
 
 #include "lvgl.h"
 // Private headers (test tooling only): object boxes, class names, button-matrix key areas.
@@ -407,6 +408,36 @@ void dumpObj(std::ostream& f, lv_obj_t* o, int depth, const NameOf& nameOf) {
     f << "}";
 }
 
+// What a finger presses: a button, a field, a list, a box, a slider, a switch, a roller. What is in
+// one (a button's text, a field's line) is the control itself
+bool isControl(const lv_obj_t* o) {
+    const bool pressed = lv_obj_has_class(o, &lv_button_class) || lv_obj_has_class(o, &lv_checkbox_class);
+    const bool typed = lv_obj_has_class(o, &lv_textarea_class) || lv_obj_has_class(o, &lv_dropdown_class);
+    const bool moved = lv_obj_has_class(o, &lv_slider_class) || lv_obj_has_class(o, &lv_switch_class) ||
+                       lv_obj_has_class(o, &lv_roller_class);
+    return pressed || typed || moved;
+}
+
+// The controls under o, not hidden (scrolled away counts: a whole page is checked, not its window)
+void collectControls(lv_obj_t* o, std::vector<lv_obj_t*>& out) {
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN))
+        return;
+    if (isControl(o)) {
+        out.push_back(o);
+        return;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i)
+        collectControls(lv_obj_get_child(o, static_cast<int32_t>(i)), out);
+}
+
+// How far apart two boxes are, px: across the gap along the axis they do not overlap on; 0 they
+// touch, below 0 they overlap
+int apartBy(const lv_area_t& a, const lv_area_t& b) {
+    const int across = std::max(b.x1 - a.x2 - 1, a.x1 - b.x2 - 1);
+    const int down = std::max(b.y1 - a.y2 - 1, a.y1 - b.y2 - 1);
+    return std::max(across, down);
+}
+
 // Hidden: it or a parent of it (lv_obj_is_visible says no to what is only scrolled away too)
 bool hiddenInTree(const lv_obj_t* o) {
     for (; o; o = lv_obj_get_parent(o)) {
@@ -415,7 +446,31 @@ bool hiddenInTree(const lv_obj_t* o) {
     return false;
 }
 
-// The elements as nested JSON: each one with the box of its object, if it has one
+std::string hexColor(lv_color_t c) {
+    char s[8];
+    std::snprintf(s, sizeof s, "#%02X%02X%02X", c.red, c.green, c.blue);
+    return s;
+}
+
+// What moves on an element, as LVGL has it now (mid-transition too): opa and the colors' opa
+// 0..255, scale 256 = 1, rotation in 0.1°, translate in px (a % of the object's own size too)
+void dumpMotion(std::ostream& f, const lv_obj_t* o) {
+    int32_t tx = lv_obj_get_style_translate_x(o, LV_PART_MAIN), ty = lv_obj_get_style_translate_y(o, LV_PART_MAIN);
+    if (LV_COORD_IS_PCT(tx)) tx = LV_COORD_GET_PCT(tx) * lv_obj_get_width(o) / 100;
+    if (LV_COORD_IS_PCT(ty)) ty = LV_COORD_GET_PCT(ty) * lv_obj_get_height(o) / 100;
+    f << ", \"style\": {\"opa\": " << int(lv_obj_get_style_opa(o, LV_PART_MAIN))
+      << ", \"bg\": \"" << hexColor(lv_obj_get_style_bg_color(o, LV_PART_MAIN))
+      << "\", \"bg_opa\": " << int(lv_obj_get_style_bg_opa(o, LV_PART_MAIN))
+      << ", \"color\": \"" << hexColor(lv_obj_get_style_text_color(o, LV_PART_MAIN))
+      << "\", \"color_opa\": " << int(lv_obj_get_style_text_opa(o, LV_PART_MAIN))
+      << ", \"translate\": [" << tx << ", " << ty << "]"
+      << ", \"scale\": [" << lv_obj_get_style_transform_scale_x(o, LV_PART_MAIN) << ", "
+      << lv_obj_get_style_transform_scale_y(o, LV_PART_MAIN) << "]"
+      << ", \"rotation\": " << lv_obj_get_style_transform_rotation(o, LV_PART_MAIN) << "}";
+}
+
+// The elements as nested JSON: each one with the box of its object, if it has one, and, if it
+// has an id, what moves on it (anim_judge.py)
 void dumpDom(std::ostream& f, const std::vector<DomNode>& nodes) {
     f << "[";
     int open = -1;  // the depth of the element written last: its "}" is not written yet
@@ -437,6 +492,7 @@ void dumpDom(std::ostream& f, const std::vector<DomNode>& nodes) {
             f << ", \"x\": " << a.x1 << ", \"y\": " << a.y1 << ", \"w\": " << lv_area_get_width(&a)
               << ", \"h\": " << lv_area_get_height(&a);
             if (hiddenInTree(n.obj)) f << ", \"hidden\": true";
+            if (!n.id.empty()) dumpMotion(f, n.obj);
         }
     }
     if (open >= 0) {
@@ -446,6 +502,81 @@ void dumpDom(std::ostream& f, const std::vector<DomNode>& nodes) {
     }
     f << "]";
 }
+
+// What the panel redrew during `idle`. LVGL flushes an area it redraws in stripes of its draw
+// buffer: the stripes of one area are put back together, and an area redrawn again is counted
+// again, not listed again
+class Redraw {
+public:
+    void add(const lv_area_t& a, bool last) {
+        px_ += static_cast<uint64_t>(lv_area_get_size(&a));
+        if (open_ && a.x1 == box_.x1 && a.x2 == box_.x2 && a.y1 == box_.y2 + 1) {
+            box_.y2 = a.y2;
+        } else {
+            close();
+            box_ = a;
+            open_ = true;
+        }
+        if (last) {
+            close();
+            ++frames_;
+        }
+    }
+
+    uint64_t px() const { return px_; }
+    uint32_t frames() const { return frames_; }
+
+    // {"ms": 2000, "px": 3360, "frames": 2, "areas": [{"x": 200, "y": 12, "w": 84, "h": 20,
+    //  "times": 2}]} - the areas that took the most pixels first, kMaxAreas of them
+    bool save(const std::string& path, uint32_t ms) {
+        close();
+        std::sort(areas_.begin(), areas_.end(), [](const Area& p, const Area& q) {
+            return pixels(p) != pixels(q) ? pixels(p) > pixels(q)
+                 : p.box.y1 != q.box.y1   ? p.box.y1 < q.box.y1
+                                          : p.box.x1 < q.box.x1;
+        });
+        std::ofstream f(path);
+        if (!f) return false;
+        f << "{\"ms\": " << ms << ", \"px\": " << px_ << ", \"frames\": " << frames_ << ", \"areas\": [";
+        for (size_t i = 0; i < areas_.size() && i < kMaxAreas; ++i) {
+            const lv_area_t& b = areas_[i].box;
+            f << (i ? ",\n  " : "\n  ") << "{\"x\": " << b.x1 << ", \"y\": " << b.y1 << ", \"w\": "
+              << lv_area_get_width(&b) << ", \"h\": " << lv_area_get_height(&b) << ", \"times\": "
+              << areas_[i].times << "}";
+        }
+        f << "]}\n";
+        return static_cast<bool>(f);
+    }
+
+private:
+    struct Area {
+        lv_area_t box;
+        uint32_t times;
+    };
+    static constexpr size_t kMaxAreas = 10;
+
+    static uint64_t pixels(const Area& e) {
+        return static_cast<uint64_t>(lv_area_get_size(&e.box)) * e.times;
+    }
+
+    void close() {
+        if (!open_) return;
+        open_ = false;
+        for (Area& e : areas_) {
+            if (e.box.x1 == box_.x1 && e.box.y1 == box_.y1 && e.box.x2 == box_.x2 && e.box.y2 == box_.y2) {
+                ++e.times;
+                return;
+            }
+        }
+        areas_.push_back({box_, 1});
+    }
+
+    uint64_t px_ = 0;
+    uint32_t frames_ = 0;
+    std::vector<Area> areas_;
+    lv_area_t box_{};
+    bool open_ = false;
+};
 
 }  // namespace
 
@@ -492,6 +623,7 @@ bool Robot::runText(const std::string& text, const std::string& origin) {
                 return false;
             }
             std::printf("[robot %6u] > %s\n", lv_tick_get(), cmd.c_str());
+            SimStack::setScenario(where.c_str(), line.c_str());
             hooks_.console(cmd);
             if (!advance_(20)) return false;  // let the firmware loop read and execute it
             continue;
@@ -499,6 +631,7 @@ bool Robot::runText(const std::string& text, const std::string& origin) {
         for (const std::string& cmd : splitCommands(line)) {
             const std::vector<std::string> a = tokenize(cmd);
             if (a.empty() || a[0][0] == '#') continue;
+            SimStack::setScenario(where.c_str(), cmd.c_str());
             if (!exec(a, where)) return false;
             if (quit_) return true;
         }
@@ -661,6 +794,57 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         }
         return true;
     }
+    // expect [@id] apart <px>   every two controls on the screen (in @id) at least <px> apart: none
+    // sticks to another or covers it (isControl; a page that scrolls is checked whole)
+    const bool apartAll = cmd == "expect" && need(3) && a[1] == "apart";
+    const bool apartIn = cmd == "expect" && need(4) && a[1][0] == '@' && a[2] == "apart";
+    if (apartAll || apartIn) {
+        std::vector<lv_obj_t*> controls;
+        if (apartIn) {
+            lv_obj_t* scope = findById(a[1].substr(1));
+            if (!scope)
+                return fail("no widget " + a[1]);
+            lv_obj_update_layout(scope);
+            collectControls(scope, controls);
+        } else {
+            lv_obj_t* const* roots = layers();
+            for (int i = 1; i < 3; ++i) {  // the top layer and the screen
+                if (!roots[i])
+                    continue;
+                lv_obj_update_layout(roots[i]);
+                collectControls(roots[i], controls);
+            }
+        }
+        const int least = std::atoi(a[apartIn ? 3 : 2].c_str());
+        auto name = [&](lv_obj_t* o) {
+            const std::string id = hooks_.nameOf ? hooks_.nameOf(o) : "";
+            lv_area_t c;
+            lv_obj_get_coords(o, &c);
+            const std::string what = id.empty() ? std::string(o->class_p->name ? o->class_p->name : "?") : "@" + id;
+            return what + " (" + std::to_string(c.x1) + "," + std::to_string(c.y1) + ")";
+        };
+        std::string close;
+        int count = 0;
+        for (size_t i = 0; i < controls.size(); ++i) {
+            for (size_t j = i + 1; j < controls.size(); ++j) {
+                lv_area_t p1, p2;
+                lv_obj_get_coords(controls[i], &p1);
+                lv_obj_get_coords(controls[j], &p2);
+                const int gap = apartBy(p1, p2);
+                if (gap >= least)
+                    continue;
+                if (++count <= 3)
+                    close += "; " + name(controls[i]) + " and " + name(controls[j]) + " " + std::to_string(gap) + " px";
+            }
+        }
+        if (!count) {
+            ++passed_;
+            std::printf("[robot %6u] ✓ %zu controls %d px apart or more\n", t, controls.size(), least);
+        } else {
+            fail(std::to_string(count) + " pairs of controls closer than " + std::to_string(least) + " px" + close);
+        }
+        return true;
+    }
     // expect <@id|"text"> :visible | :hidden
     if (cmd == "expect" && need(3) && (a[2] == ":visible" || a[2] == ":hidden")) {
         lv_obj_t* o = nullptr;
@@ -767,6 +951,20 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         if (!ok) return fail("cannot write " + path);
         std::printf("[robot %6u] %s %s\n", t, cmd.c_str(), path.c_str());
         return true;
+    }
+    if (cmd == "idle") {  // <ms> without a touch: what the panel redrew meanwhile
+        if (!need(3) || argMs(2, 0) == 0) return fail("idle <name> <ms>");
+        const uint32_t ms = argMs(2, 0);
+        lv_refr_now(nullptr);  // what was pending is the screen being drawn, not its rest
+        Redraw redraw;
+        panel_.watchFlushes([&redraw](const lv_area_t& area, bool last) { redraw.add(area, last); });
+        const bool going = advance_(ms);
+        panel_.watchFlushes(nullptr);
+        const std::string path = out_dir_ + "/" + a[1] + ".idle.json";
+        if (!redraw.save(path, ms)) return fail("cannot write " + path);
+        std::printf("[robot %6u] idle %s: %llu px in %u frames, %u ms\n", t, a[1].c_str(),
+                    static_cast<unsigned long long>(redraw.px()), redraw.frames(), ms);
+        return going;
     }
     if (cmd == "mem") {  // the watch's heaps right now, in the log
         if (!hooks_.memJson) return fail("no memory model in this build");

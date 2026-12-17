@@ -160,6 +160,8 @@ static const char* APP_TEXT_DIR = R"HTML(
   <p id="bdo"><bdo dir="rtl">olleH</bdo>, <bdo dir="RTL">тевирП</bdo>!</p>
   <p id="rtl" dir="rtl">Right to left</p>
   <p id="rtlw" dir="rtl">Two <a href="/a">links</a> <a href="/b">here</a></p>
+  <p id="midw" style="text-align: center">Two <a href="/a">links</a> <a href="/b">here</a></p>
+  <p id="endw" style="text-align: right">Two <a href="/a">links</a> <a href="/b">here</a></p>
   <ul dir="rtl"><li>one<ul id="rin"><li>two</ul></ul>
   <table id="rtb" dir="rtl"><tr><td>1</td><td>2</td></tr></table>
 </page></ui></app>
@@ -192,7 +194,8 @@ static const char* APP_BLOCKS = R"HTML(
     <tbody><tr><td>Moscow</td></tr></tbody>
   </table>
   <figure id="fig"><img id="im" src="pic.png" width="40" height="30"><figcaption>Cap</figcaption></figure>
-  <fieldset id="fs"><legend>Group</legend>Inside</fieldset>
+  <fieldset id="fs"><legend id="lg">Group</legend>Inside</fieldset>
+  <fieldset id="fs2"><p>No legend</p></fieldset>
 </page></ui></app>
 )HTML";
 
@@ -214,6 +217,12 @@ static const char* APP_FORMS = R"HTML(
     <input id="tela" bind="name"/>
     <input checked type="checkbox" id="cb3">
     <input disabled id="off" type="checkbox">
+    <input type="text" id="small" size="10"> <input type="email" id="sized" w="300">
+    <textarea id="wide" cols="30" rows="1"></textarea>
+    <input id="placed" x="10" y="300"/>
+    <input type="text" id="full" w="100%"> <input type="checkbox" id="after">
+    <select id="selw" w="200"><option>W</option></select>
+    <select id="selx" x="10" y="340"><option>P</option></select>
   </form>
 </page></ui></app>
 )HTML";
@@ -276,6 +285,7 @@ static const char* APP_FLOW = R"HTML(
   <label id="free">Free</label>
   <label id="pinned" x="10" y="20">Pinned</label>
   <button id="btn">Btn</button>
+  <button id="pbtn" x="10" y="200">Placed</button>
   <list id="glist" grow="3"><item>one</item></list>
   <div id="gdiv" grow="2">box</div>
   <div flex="column" h="100"><label id="glbl" grow="1">grows</label></div>
@@ -424,12 +434,14 @@ int main() {
         }
         expectTrue("<sup>, <sub>: smaller, 14px in 16px text (13.33 in a browser)",
                    twos.size() == 2 && twos[0]->fontSize == 14 && twos[1]->fontSize == 14);
-        // a browser's: up a third of the text around and 1px, down a fifth and 1px (16px: 6.33, 4.2);
-        // the mock's words have no baseline to line up, the move is just that
+        // a browser's: up a third of the text around and 1px, down a fifth and 1px (16px: 6.33, 4.2),
+        // off the baseline the line puts the word on
         expectTrue("<sup> 6px up, <sub> 4px down",
                    twos.size() == 2 && twos[0]->translateY == -6 && twos[1]->translateY == 4);
-        expectTrue("the line makes room above for <sup>; below, the moved <sub> is in its height",
-                   byId("e") && byId("e")->padTop > 0 && byId("e")->padBottom == 0);
+        // the room for them is their line's, made after a layout (real LVGL: tela_html.sim, the line
+        // with sub and sup is 26px high, as in a browser): flex puts the words at the top of their line
+        expectTrue("the words of a line wait at its top to be lined up on its baseline",
+                   byId("e") && byId("e")->flexCrossAlign == LV_FLEX_ALIGN_START);
     }
     expectText("<bdo dir=rtl>: letters right to left, Cyrillic too", "bdo", "Hello, Привет!");
     expectTrue("dir=rtl: the line sits at the right", byId("rtl") && byId("rtl")->textAlignH == 2 &&
@@ -438,6 +450,11 @@ int main() {
                byId("rtlw") && byId("rtlw")->flexMainAlign == LV_FLEX_ALIGN_END &&
                byId("rtlw")->baseDir == LV_BASE_DIR_LTR);
     expectText("dir=rtl, words with links: text unchanged", "rtlw", "Two links here");
+    expectTrue("a line of words starts at the start", byId("e") && byId("e")->flexMainAlign == LV_FLEX_ALIGN_START);
+    expectTrue("text-align: center: a line of links in the middle",
+               byId("midw") && byId("midw")->flexMainAlign == LV_FLEX_ALIGN_CENTER);
+    expectTrue("text-align: right: a line of links at the right",
+               byId("endw") && byId("endw")->flexMainAlign == LV_FLEX_ALIGN_END);
     expectTrue("dir=rtl list: a nested list is indented from the right",
                byId("rin") && byId("rin")->padRight > 0 && byId("rin")->padLeft == 0);
     expectTrue("<table dir=rtl>: rows go right to left", byId("rtb") && byId("rtb")->baseDir == LV_BASE_DIR_RTL);
@@ -493,10 +510,41 @@ int main() {
     }
     expectText("<figure> with <figcaption>", "fig", "Cap");
     expectText("<fieldset> with <legend>", "fs", "Group Inside");
+    expectTrue("<legend>: as wide as its text, 2px aside, the fieldset's 6px under it", byId("lg") &&
+               byId("lg")->w == LV_SIZE_CONTENT && byId("lg")->padLeft == 2 && byId("lg")->padRight == 2 &&
+               byId("lg")->marginBottom == 6);
+    expectTrue("<fieldset> with a legend: on its top edge, the border drawn round it", byId("fs") &&
+               byId("fs")->padTop == 0 && byId("fs")->padLeft == 14 && byId("fs")->padBottom == 12 &&
+               byId("fs")->borderSide == LV_BORDER_SIDE_NONE);
+    expectTrue("<fieldset> without one: its border and padding as they were", byId("fs2") &&
+               byId("fs2")->padTop == 6 && byId("fs2")->padLeft == 12 && byId("fs2")->borderWidth == 2 &&
+               byId("fs2")->borderSide != LV_BORDER_SIDE_NONE);
 
     printf("\nForms:\n");
     render(APP_FORMS);
     expectTrue("checkbox checked", byId("cb") && byId("cb")->checked);
+    expectTrue("checkbox: a browser's box, 13x13", byId("cb") && byId("cb")->w == 13 && byId("cb")->h == 13);
+    expectTrue("radio: a browser's box, 13x13", byId("r1") && byId("r1")->w == 13 && byId("r1")->h == 13);
+    // each of them has a space and a widget after it: the space is its margin too (the mock's, 4px)
+    expectTrue("checkbox: a browser's margins, 3px 3px 3px 4px, and the space", byId("cb") &&
+               byId("cb")->marginTop == 3 && byId("cb")->marginRight == 3 + 4 && byId("cb")->marginBottom == 3 &&
+               byId("cb")->marginLeft == 4);
+    expectTrue("radio: a browser's margins, 3px 3px 0 5px, and the space", byId("r1") && byId("r1")->marginTop == 3 &&
+               byId("r1")->marginRight == 3 + 4 && byId("r1")->marginBottom == 0 && byId("r1")->marginLeft == 5);
+    {
+        const MW* row = byId("cb") ? byId("cb")->parent : nullptr;
+        bool lone = false;  // a word of only spaces in the line of the widgets
+        for (const MW* c : row ? row->children : std::vector<MW*>{})
+            lone = lone || (c->type == "Label" && c->text == " ");
+        expectTrue("a space between two widgets: no word of its own", row && !lone);
+        expectTrue("a row of words: its lines touch, as a browser's", row && row->padRow == 0);
+        // a 100% wide field takes its line: the line breaks after it, and the space with it, as a
+        // browser's; nor does the field get the space (LVGL would take a margin off its width in %)
+        const MW* full = byId("full");
+        const MW* after = byId("after");
+        expectTrue("a space after a 100% wide field: gone at the break, the next widget's margin its own",
+                   full && after && full->marginRight == 0 && after->marginLeft == 4);
+    }
     expectTrue("checkbox unchecked", byId("cb2") && !byId("cb2")->checked);
     expectTrue("radio checked attribute", byId("r2") && byId("r2")->checked && byId("r1") && !byId("r1")->checked);
     {
@@ -507,10 +555,38 @@ int main() {
     expectTrue("password input", byId("pw") && byId("pw")->password);
     expectTrue("hidden input builds nothing", byId("hid") == nullptr);
     expectText("submit button with value", "go", "Go");
+    expectTrue("<input type=submit>: a browser's button too", byId("go") && byId("go")->padLeft == 6 &&
+               byId("go")->padTop == 1 && byId("go")->borderWidth == 2);
     expectTrue("textarea content", byId("ta") && byId("ta")->text == "Hi & bye");
+    expectTrue("<input type=text>: a browser's field, 210x21, 2px border, 2px padding aside",
+               byId("txt") && byId("txt")->w == 210 && byId("txt")->h == 21 && byId("txt")->borderWidth == 2 &&
+                   byId("txt")->padLeft == 2);
+    expectTrue("<input size=10>: 8px a character, 130 wide", byId("small") && byId("small")->w == 130 &&
+               byId("small")->h == 21);
+    expectTrue("<input w=300>: w= over the browser's width", byId("sized") && byId("sized")->w == 300 &&
+               byId("sized")->h == 21);
+    expectTrue("<textarea rows=3>: 20 columns, 182x51, 1px border", byId("ta") && byId("ta")->w == 182 &&
+               byId("ta")->h == 51 && byId("ta")->borderWidth == 1);
+    expectTrue("<textarea cols=30 rows=1>: 262x21", byId("wide") && byId("wide")->w == 262 && byId("wide")->h == 21);
+    expectTrue("<input x= y=>: placed by TelaOS, TelaOS's size", byId("placed") && byId("placed")->w == 150 &&
+               byId("placed")->h == 40);
     expectTrue("progress 0.25 -> 250/1000", byId("pg") && byId("pg")->curValue == 250);
     expectTrue("meter 5 of 0..10 -> 500/1000", byId("mt") && byId("mt")->curValue == 500);
+    expectTrue("<progress>: a browser's 160x16", byId("pg") && byId("pg")->w == 160 && byId("pg")->h == 16);
+    expectTrue("<meter>: a browser's 80x16", byId("mt") && byId("mt")->w == 80 && byId("mt")->h == 16);
+    {
+        MW* r = byId("rng");
+        expectTrue("<input type=range>: a browser's 129x16, margin 2px, and the space", r && r->w == 129 &&
+                   r->h == 16 && r->marginTop == 2 && r->marginRight == 2 + 4 && r->marginBottom == 2 &&
+                   r->marginLeft == 2);
+    }
     expectTrue("select stays TelaOS dropdown", byId("sel") && byId("sel")->type == "Dropdown");
+    expectTrue("<select>: a browser's, 19 high, 1px border, 14px text", byId("sel") && byId("sel")->h == 19 &&
+               byId("sel")->borderWidth == 1 && byId("sel")->fontSize == 14);
+    expectTrue("<select w=200>: w= over the browser's width", byId("selw") && byId("selw")->w == 200 &&
+               byId("selw")->h == 19);
+    expectTrue("<select x= y=>: placed by TelaOS, TelaOS's size", byId("selx") && byId("selx")->h != 19 &&
+               byId("selx")->borderWidth != 1);
     expectTrue("input without type= stays TelaOS input", byId("tela") && byId("tela")->type == "TextArea");
     expectTrue("checked before type=: still a checked checkbox", byId("cb3") && byId("cb3")->checked);
     expectTrue("disabled before id=: the id is kept", byId("off") != nullptr);
@@ -566,6 +642,13 @@ int main() {
         expectTrue("HTML goes into one flow root on the page", root && root->parent == page);
         expectTrue("TelaOS label without x/y joins the flow", free && free->parent == root);
         expectTrue("TelaOS button without x/y joins the flow", btn && btn->parent == root);
+        // a browser's: 13.33px text (drawn at 14), 1px 6px of padding, a 2px border
+        expectTrue("...as large as a browser's: 1px 6px, a 2px border, 14px text",
+                   btn && btn->padTop == 1 && btn->padBottom == 1 && btn->padLeft == 6 && btn->padRight == 6 &&
+                   btn->borderWidth == 2 && btn->fontSize == 14);
+        const MW* placed = byId("pbtn");
+        expectTrue("a button placed by x/y: as TelaOS draws it",
+                   placed && placed->borderWidth == 0 && placed->padTop == 0 && placed->fontSize != 14);
         expectTrue("TelaOS label with x/y stays on the page", pinned && pinned->parent == page);
         expectTrue("text right inside the page: one line", byText("Tail text here") != nullptr);
         expectTrue("comment with '>' leaves no text", textOf(page).find("bracket") == std::string::npos);

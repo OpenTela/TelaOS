@@ -236,6 +236,8 @@ typedef enum {
     LV_EVENT_DELETE,
     LV_EVENT_REFR_EXT_DRAW_SIZE,
     LV_EVENT_LAYOUT_CHANGED,
+    LV_EVENT_STYLE_CHANGED,
+    LV_EVENT_SCROLL_END,
     LV_EVENT_ALL = 0xFF,
     LV_EVENT_PREPROCESS = 0x8000,  // a flag: the callback runs before the others
 } lv_event_code_t;
@@ -663,6 +665,7 @@ inline int lv_obj_get_y(lv_obj_t* obj) { return (obj && obj->mock_widget) ? obj-
 inline int lv_obj_get_width(lv_obj_t* obj) { return (obj && obj->mock_widget) ? obj->mock_widget->w : 100; }
 inline int lv_obj_get_height(lv_obj_t* obj) { return (obj && obj->mock_widget) ? obj->mock_widget->h : 100; }
 inline int lv_obj_get_content_height(lv_obj_t* obj) { return (obj && obj->mock_widget) ? obj->mock_widget->h : 100; }
+inline int lv_obj_get_content_width(lv_obj_t* obj) { return (obj && obj->mock_widget) ? obj->mock_widget->w : 100; }
 // Resolve lv_pct values to pixels from parent chain
 inline void lv_obj_update_layout(lv_obj_t* obj) {
     if (!obj || !obj->mock_widget || !obj->parent) return;
@@ -740,6 +743,7 @@ inline void lv_obj_set_grid_cell(lv_obj_t*, lv_grid_align_t, int, int, lv_grid_a
 inline void* lv_event_get_user_data(lv_event_t* e) { return e ? e->user_data : nullptr; }
 inline lv_obj_t* lv_event_get_target(lv_event_t* e) { return e ? static_cast<lv_obj_t*>(e->target) : nullptr; }
 inline void* lv_event_get_current_target(lv_event_t* e) { return e ? e->current_target : nullptr; }
+inline void lv_event_stop_processing(lv_event_t*) {}
 inline void* lv_event_get_param(lv_event_t* e) { return e ? e->param : nullptr; }
 inline lv_event_code_t lv_event_get_code(lv_event_t* e) {
     return e ? static_cast<lv_event_code_t>(e->code) : LV_EVENT_CLICKED;
@@ -875,6 +879,15 @@ inline lv_flex_flow_t lv_obj_get_style_flex_flow(lv_obj_t* obj, int) {
 #define MOCK_GET(field, def) ((void)obj, (def))
 #endif
 inline lv_flex_align_t lv_obj_get_style_flex_main_place(lv_obj_t* obj, int) { return static_cast<lv_flex_align_t>(MOCK_GET(flexMainAlign, 0)); }
+inline void lv_obj_set_style_flex_main_place(lv_obj_t* obj, lv_flex_align_t v, int) {
+    if (obj && obj->mock_widget)
+        obj->mock_widget->flexMainAlign = (int)v;
+}
+// The element's own text-align only: the mock does not inherit styles
+inline lv_text_align_t lv_obj_get_style_text_align(lv_obj_t* obj, int) {
+    const int h = MOCK_GET(textAlignH, 0);
+    return h == 1 ? LV_TEXT_ALIGN_CENTER : h == 2 ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_AUTO;
+}
 inline lv_flex_align_t lv_obj_get_style_flex_cross_place(lv_obj_t* obj, int) { return static_cast<lv_flex_align_t>(MOCK_GET(flexCrossAlign, 0)); }
 inline lv_flex_align_t lv_obj_get_style_flex_track_place(lv_obj_t* obj, int) { return static_cast<lv_flex_align_t>(MOCK_GET(flexTrackAlign, 0)); }
 inline int lv_obj_get_style_width(lv_obj_t* obj, int) { return MOCK_GET(w, 0); }
@@ -883,6 +896,9 @@ inline lv_border_side_t lv_obj_get_style_border_side(lv_obj_t* obj, int) {
     return static_cast<lv_border_side_t>(side < 0 ? LV_BORDER_SIDE_FULL : side);
 }
 inline int lv_obj_get_style_border_width(lv_obj_t* obj, int) { return MOCK_GET(borderWidth, 0); }
+inline int lv_obj_get_style_margin_right(lv_obj_t* obj, int) { return MOCK_GET(marginRight, 0); }
+inline int lv_obj_get_style_margin_left(lv_obj_t* obj, int) { return MOCK_GET(marginLeft, 0); }
+inline uint16_t lv_font_get_glyph_width(const lv_font_t*, uint32_t, uint32_t) { return 4; }  // a space
 inline void lv_obj_mark_layout_as_dirty(lv_obj_t*) {}  // the mock lays nothing out
 inline int lv_obj_get_style_height(lv_obj_t* obj, int) { return MOCK_GET(h, 0); }
 inline void lv_obj_set_style_translate_x(lv_obj_t* obj, int v, int sel) { MOCK_STYLE("translate_x", translateX, v); }
@@ -908,7 +924,8 @@ enum {
     LV_STYLE_BORDER_SIDE, LV_STYLE_TEXT_DECOR, LV_STYLE_TEXT_LETTER_SPACE,
     LV_STYLE_LAST_BUILT_IN_PROP = LV_STYLE_TEXT_LETTER_SPACE,
     // set and read one at a time (the margins of HTML blocks); css_undo.cpp's mock walks none of them
-    LV_STYLE_MARGIN_TOP, LV_STYLE_MARGIN_BOTTOM, LV_STYLE_PAD_TOP, LV_STYLE_PAD_BOTTOM
+    LV_STYLE_MARGIN_TOP, LV_STYLE_MARGIN_BOTTOM, LV_STYLE_PAD_TOP, LV_STYLE_PAD_BOTTOM,
+    LV_STYLE_TEXT_FONT  // taken off only (a browser-sized button's label: the button's font)
 };
 typedef struct {
     const lv_style_prop_t* props;
@@ -1128,6 +1145,7 @@ inline bool lv_obj_remove_local_style_prop(lv_obj_t* obj, lv_style_prop_t prop, 
     if (prop == LV_STYLE_BORDER_COLOR) { w->borderColor = 0; return true; }
     if (prop == LV_STYLE_MARGIN_TOP) { w->hasMarginTop = false; w->marginTop = 0; return true; }
     if (prop == LV_STYLE_MARGIN_BOTTOM) { w->hasMarginBottom = false; w->marginBottom = 0; return true; }
+    if (prop == LV_STYLE_TEXT_FONT) { w->font = nullptr; w->fontSize = 0; return true; }
     int unset = 0;
     int* f = mockField(w, prop, unset);
     if (!f) return false;
@@ -1213,6 +1231,8 @@ inline void lv_textarea_set_one_line(lv_obj_t*, bool) {}
 inline void lv_textarea_set_max_length(lv_obj_t*, uint32_t) {}
 #endif
 inline void lv_dropdown_open(lv_obj_t*) {}
+inline void lv_dropdown_set_symbol(lv_obj_t*, const void*) {}
+inline lv_obj_t* lv_dropdown_get_list(lv_obj_t*) { return nullptr; }
 inline const char* lv_textarea_get_text(lv_obj_t* obj) {
     if (obj && obj->mock_widget) return obj->mock_widget->text.c_str();
     return "";
@@ -1310,6 +1330,7 @@ inline uint32_t lv_tick_get() { return 0; }
 
 // Display
 inline void lv_init() {}
+inline bool lv_is_initialized() { return true; }
 inline lv_display_t* lv_display_create(int, int) { return nullptr; }
 inline void lv_display_set_flush_cb(lv_display_t*, lv_display_flush_cb_t) {}
 inline void lv_display_set_buffers(lv_display_t*, void*, void*, int, int) {}
@@ -1444,7 +1465,10 @@ inline void lv_obj_set_style_transform_height(lv_obj_t*, int, int) {}
 inline int lv_obj_get_style_pad_bottom(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padBottom : 0; }
 inline int lv_obj_get_style_max_height(lv_obj_t*, int) { return 0; }
 inline int lv_obj_get_style_min_height(lv_obj_t*, int) { return 0; }
-inline int lv_obj_get_style_max_width(lv_obj_t*, int) { return 0; }
+#ifndef LV_COORD_MAX
+#define LV_COORD_MAX ((1 << 29) - 1)
+#endif
+inline int lv_obj_get_style_max_width(lv_obj_t*, int) { return LV_COORD_MAX; }  // LVGL's default: none
 inline int lv_obj_get_style_min_width(lv_obj_t*, int) { return 0; }
 inline int lv_obj_get_style_pad_top(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padTop : 0; }
 

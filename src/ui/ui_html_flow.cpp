@@ -18,6 +18,7 @@
 
 #include "core/core.h"
 #include "ui/css_box.h"
+#include "ui/css_media.h"
 #include "ui/css_parser.h"
 #include "ui/css_values.h"
 #include "ui/dom.h"
@@ -29,9 +30,14 @@
 #include "utils/log_config.h"
 #include "widgets/widget_common.h"
 
+#include <LittleFS.h>
 #include <lvgl.h>
 #if LV_USE_SPAN
 #include "src/widgets/span/lv_span_private.h"  // a span's text, for textContent
+#endif
+#if !defined(LVGL_MOCK_ENABLED)
+#include "src/core/lv_obj_class_private.h"              // kHtmlBox, a class of its own
+#include "src/widgets/checkbox/lv_checkbox_private.h"  // its instance, an lv_checkbox's
 #endif
 
 #include <algorithm>
@@ -398,7 +404,7 @@ const char* impliedClose(const char* p, const char* end, const char* name) {
     return end;
 }
 
-bool readTag(const char* p, const char* end, TagRef& t) {
+[[gnu::noinline]] bool readTag(const char* p, const char* end, TagRef& t) {
     t = TagRef{};
     t.src = p;
     const char* q = p + 1;
@@ -551,6 +557,13 @@ struct Style {  // inline run style
     bool link() const { return !href.empty() || !onclick.empty(); }
 };
 
+// The style of a run that starts plain: one for every walk that starts so, not a temporary in the
+// frame of each function a page goes down through
+const Style& plainStyle() {
+    static const Style plain;
+    return plain;
+}
+
 struct TextLook {  // block text look
     int font = 0;
     bool bold = false;
@@ -603,7 +616,7 @@ int fontForHtmlSize(const P::String& size) {
 
 // blockFont: the font size of the text the run is in (h1: 48), 0 for the default.
 // uaFont: the size the element has when no rule of the page sizes it (an icon: 24), 0 for none.
-Style derive(const Style& base, const TagRef& t, uint8_t look, int blockFont, int uaFont = 0) {
+[[gnu::noinline]] Style derive(const Style& base, const TagRef& t, uint8_t look, int blockFont, int uaFont = 0) {
     Style s = base;
     // em and % in font-size, and <big>: of the font the run is in
     const float parentPx = static_cast<float>(base.font > 0 ? base.font : blockFont > 0 ? blockFont : UI::Font::SMALL);
@@ -695,9 +708,14 @@ bool isIconClass(std::string_view classes) {
 constexpr int kIconPx = 24;  // Google's style sheet sizes the icon classes so
 
 // ============ Registry: containers built by this layer ============
+//
+// The registries of this file are never destroyed, as s_margins and UI::Dom's tree (#67): at the
+// simulator's exit the app's objects go after the statics, and their LV_EVENT_DELETE erases them
+// from here
 
-std::unordered_set<lv_obj_t*> s_flow;                // every flow box
-std::unordered_map<lv_obj_t*, lv_obj_t*> s_rootOf;   // page/TelaOS container → its implicit flow root
+std::unordered_set<lv_obj_t*>& s_flow = *P::create<std::unordered_set<lv_obj_t*>>().release();  // every flow box
+// page/TelaOS container → its implicit flow root
+std::unordered_map<lv_obj_t*, lv_obj_t*>& s_rootOf = *P::create<std::unordered_map<lv_obj_t*, lv_obj_t*>>().release();
 int s_autoId = 0;
 
 // The decimal digits of n: "42", "-7" (std::to_string: the firmware has it already)
@@ -728,7 +746,7 @@ void track(lv_obj_t* box) {
 }
 
 // Element object → the box that holds its content (<li> row → body, <dialog> backdrop → window)
-std::unordered_map<lv_obj_t*, lv_obj_t*> s_contentOf;
+std::unordered_map<lv_obj_t*, lv_obj_t*>& s_contentOf = *P::create<std::unordered_map<lv_obj_t*, lv_obj_t*>>().release();
 
 void onContentOwnerDelete(lv_event_t* e) { s_contentOf.erase(static_cast<lv_obj_t*>(lv_event_get_user_data(e))); }
 
@@ -767,6 +785,15 @@ P::Map<const lv_obj_t*, BoxMargins>& s_margins = *P::create<P::Map<const lv_obj_
 
 void forgetMargins(const lv_obj_t* box) { s_margins.erase(box); }
 
+// While the flow builds a control in its lines: browserSized()
+int s_browserSized = 0;
+struct BrowserSized {
+    BrowserSized() { ++s_browserSized; }
+    ~BrowserSized() { --s_browserSized; }
+    BrowserSized(const BrowserSized&) = delete;
+    BrowserSized& operator=(const BrowserSized&) = delete;
+};
+
 // CSS: the largest of the positive margins plus the most negative of the negative ones
 int collapsed(int a, int b) { return std::max({a, b, 0}) + std::min({a, b, 0}); }
 
@@ -785,7 +812,7 @@ lv_obj_t* plainObj(lv_obj_t* parent) {
 }
 
 // A flow box: its children one under another, nothing between them but their margins
-lv_obj_t* newBox(lv_obj_t* parent) {
+[[gnu::noinline]] lv_obj_t* newBox(lv_obj_t* parent) {
     lv_obj_t* b = plainObj(parent);
     lv_obj_set_width(b, lv_pct(100));
     lv_obj_set_height(b, LV_SIZE_CONTENT);
@@ -819,6 +846,14 @@ void textDefaults(lv_obj_t* o) {
     fillWidth(o);
 }
 
+// The root box of host's HTML is a body, with the body's 8px margin: host is a page, a tab, or a
+// TelaOS container standing on its own (placed by TelaOS). A container in the flow of a page is a
+// browser's <div>: the body is around it already, it has no margin of its own
+bool hostsBody(lv_obj_t* host) {
+    lv_obj_t* const around = host ? lv_obj_get_parent(host) : nullptr;
+    return !(around && s_flow.count(around));
+}
+
 // HTML placed straight into a page or TelaOS container goes into its one implicit root box,
 // which also takes the container's TelaOS widgets that have no x/y/align (see parse_children)
 lv_obj_t* flowParent(lv_obj_t* parent) {
@@ -827,7 +862,7 @@ lv_obj_t* flowParent(lv_obj_t* parent) {
     if (it != s_rootOf.end()) return it->second;
     fillWidth(parent);
     lv_obj_t* root = newBox(parent);
-    lv_obj_set_style_pad_all(root, kBodyPad, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(root, hostsBody(parent) ? kBodyPad : 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(root, Font::get(UI::Font::SMALL), LV_PART_MAIN);
     lv_obj_set_style_text_color(root, lv_color_hex(kText), LV_PART_MAIN);
     s_rootOf[parent] = root;
@@ -872,7 +907,7 @@ void onActionClick(lv_event_t* e) {
 
 void onActionDelete(lv_event_t* e) { delete static_cast<Action*>(lv_event_get_user_data(e)); }
 
-void makeClickable(lv_obj_t* o, const P::String& href, const P::String& onclick) {
+[[gnu::noinline]] void makeClickable(lv_obj_t* o, const P::String& href, const P::String& onclick) {
     if (href.empty() && onclick.empty()) return;
     auto* a = new Action{href, onclick};
     lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
@@ -890,7 +925,7 @@ bool rtlIn(const TagRef& t, lv_obj_t* parent) {
 }
 
 
-P::String applyGlobal(const TagRef& t, lv_obj_t* o, const char* tplText = nullptr) {
+[[gnu::noinline]] P::String applyGlobal(const TagRef& t, lv_obj_t* o, const char* tplText = nullptr) {
     P::String id = attr(t, "id");
     P::String cls = attr(t, "class");
     P::String style = attr(t, "style");
@@ -957,7 +992,7 @@ void ownMargins(lv_obj_t* o, Margin& m) {
 }
 
 // o, new in box: its margins (under its address: what was there before is gone)
-void noteObj(lv_obj_t* box, lv_obj_t* o, uint8_t above, uint8_t below, float em = 0, bool keep = false) {
+[[gnu::noinline]] void noteObj(lv_obj_t* box, lv_obj_t* o, uint8_t above, uint8_t below, float em = 0, bool keep = false) {
     Margin m;
     m.ua[kAbove] = above;
     m.ua[kBelow] = below;
@@ -969,7 +1004,7 @@ void noteObj(lv_obj_t* box, lv_obj_t* o, uint8_t above, uint8_t below, float em 
 
 // The objects an element made in box, from child `from` on: the first takes a browser's margin
 // above, the last the one below. <body>, <html>: their content went into the box itself
-void noteBlock(const TagRef& t, lv_obj_t* box, uint32_t from, const Ctx& ctx) {
+[[gnu::noinline]] void noteBlock(const TagRef& t, lv_obj_t* box, uint32_t from, const Ctx& ctx) {
     if (is(t.name, "body") || is(t.name, "html")) return;
     const uint32_t n = lv_obj_get_child_count(box);
     const uint8_t ua = uaMargin(t.name, ctx.listDepth > 0);
@@ -994,7 +1029,7 @@ bool inList(lv_obj_t* box) {
     return false;
 }
 
-// The implicit root box of a page or TelaOS container: the body
+// The implicit root box of a page or TelaOS container: the body, or the inside of a <div> in the flow
 bool isRoot(const lv_obj_t* box) {
     for (const auto& kv : s_rootOf) {
         if (kv.second == box) return true;
@@ -1060,7 +1095,7 @@ void setPx(lv_obj_t* o, lv_style_prop_t prop, int v) {
 // next one's above, and that sum is the collapsed margin. The body's 8px margin joins its first
 // and last child's: its padding takes them. true: what comes out of the box changed, the box
 // around it needs its margins again
-bool collapse(lv_obj_t* box) {
+[[gnu::noinline]] bool collapse(lv_obj_t* box) {
     BoxMargins& bm = s_margins[box];
     const bool root = isRoot(box);
     const bool block = stacks(box);
@@ -1121,9 +1156,11 @@ bool collapse(lv_obj_t* box) {
         }
         bm.kids.swap(live);
     }
-    if (root) {  // the body's margin and its children's: one margin
-        setPx(box, LV_STYLE_PAD_TOP, collapsed(kBodyPad, in[kAbove]));
-        setPx(box, LV_STYLE_PAD_BOTTOM, collapsed(kBodyPad, in[kBelow]));
+    if (root) {  // the body's margin and its children's: one margin. A <div> in the flow has none of
+                 // its own: its children's stay inside it
+        const int own = hostsBody(lv_obj_get_parent(box)) ? kBodyPad : 0;
+        setPx(box, LV_STYLE_PAD_TOP, collapsed(own, in[kAbove]));
+        setPx(box, LV_STYLE_PAD_BOTTOM, collapsed(own, in[kBelow]));
     }
     const bool changed = in[0] != bm.in[0] || in[1] != bm.in[1] || out[0] != bm.out[0] || out[1] != bm.out[1];
     for (int s : {kAbove, kBelow}) {
@@ -1169,7 +1206,7 @@ public:
     bool empty() const { return items_.empty(); }
     P::Array<Item>& items() { return items_; }
 
-    void text(const char* s, const char* e, const Style& st) {
+    [[gnu::noinline]] void text(const char* s, const char* e, const Style& st) {
         P::String out;
         for (const char* p = s; p < e;) {
             if (*p == '&') {
@@ -1202,18 +1239,18 @@ public:
     // A segment read on behalf of `o` (<bdo>): spaces collapse across the boundary as in `o`
     void continueAfter(const Seg& o) { lastSpace_ = o.lastSpace_; }
 
-    void lineBreak() {
+    [[gnu::noinline]] void lineBreak() {
         trimTail();
         items_.push_back(Item{Item::BREAK, "\n", {}, {}});
         lastSpace_ = true;
     }
 
-    void atom(const TagRef& t) {
+    [[gnu::noinline]] void atom(const TagRef& t) {
         items_.push_back(Item{Item::ATOM, "", {}, t});
         lastSpace_ = false;
     }
 
-    void flush();
+    [[gnu::noinline]] void flush();
 
 private:
     void push(const P::String& out, const Style& st) {
@@ -1371,18 +1408,23 @@ void Seg::asSpans() {
     if (owner_ && memchr(owner_->cstart, '{', owner_->cend - owner_->cstart)) {
         const P::String tpl(owner_->cstart, owner_->cend - owner_->cstart);
         const Ctx ctx = ctx_;
-        auto update = [sg, ctx](const P::String& rendered) {
+        auto fill = [sg, ctx](const P::String& rendered) {
             UI::Dom::Pause again;  // its <b>, <a>... are recorded once, by the walk that read it first
             Seg tmp(nullptr, ctx);
-            walk(rendered.c_str(), rendered.c_str() + rendered.size(), tmp, Style{}, true);
+            walk(rendered.c_str(), rendered.c_str() + rendered.size(), tmp, plainStyle(), true);
             fillSpans(sg, tmp.items());
         };
-        update(render_template(tpl.c_str()));
+        fill(render_template(tpl.c_str()));  // in the page's build: the scopes of the paragraph are open
         auto elem = P::create<UI::Element>();
         elem->id = autoId();
         elem->w.handle = sg;
         elem->tpl = tpl;
-        elem->updateFn = update;
+        // later, when a {var} changes, the page is built: its rules see the paragraph's ancestors
+        // again (#now span, .card b), as they did
+        elem->updateFn = [sg, fill](const P::String& rendered) {
+            UI::Dom::Pause again;  // the scopes opened again are elements already recorded
+            UI::Dom::inScopesOf(sg, [&fill, &rendered] { fill(rendered); });
+        };
         g_core.app().elements.push_back(std::move(elem));
     } else {
         fillSpans(sg, items_);
@@ -1412,21 +1454,364 @@ size_t wordEnd(const P::String& text, size_t i) {
     return text.size();
 }
 
-// An RTL line keeps its (left-to-right) words in their order and sits at the right
-void alignWordsRow(lv_obj_t* row) {
-    if (lv_obj_get_style_base_dir(row, LV_PART_MAIN) != LV_BASE_DIR_RTL) return;
-    lv_obj_set_style_base_dir(row, LV_BASE_DIR_LTR, LV_PART_MAIN);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+// Where a row of words puts its words, as text-align puts a browser's line box: at the start,
+// the middle or the end. rtl: the row's line runs right to left, its start is at the right
+void placeWords(lv_obj_t* row, bool rtl) {
+    lv_flex_align_t place = rtl ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START;
+    switch (lv_obj_get_style_text_align(row, LV_PART_MAIN)) {  // the element's or inherited, as in CSS
+        case LV_TEXT_ALIGN_CENTER: place = LV_FLEX_ALIGN_CENTER; break;
+        case LV_TEXT_ALIGN_RIGHT: place = LV_FLEX_ALIGN_END; break;
+        case LV_TEXT_ALIGN_LEFT: place = LV_FLEX_ALIGN_START; break;
+        default: break;
+    }
+    if (lv_obj_get_style_flex_main_place(row, LV_PART_MAIN) != place) {  // else: its own change calls back
+        lv_obj_set_style_flex_main_place(row, place, LV_PART_MAIN);
+    }
 }
 
-// A word of a sup or sub run in a row of words: how far it moves from where the row puts it,
-// centered on the line, for its baseline to be `shift` px from the baseline of the text around it
-// (font: around), as a browser has it
-int baselineMove(const lv_font_t* around, const lv_font_t* own, int shift) {
-    if (!around || !own) return shift;
-    const int line = lv_font_get_line_height(around), ownLine = lv_font_get_line_height(own);
-    const int ascent = line - around->base_line, ownAscent = ownLine - own->base_line;
-    return ascent - ownAscent - (line - ownLine) / 2 + shift;
+// The spaces between two widgets of a row of words, as a margin: the first one's on its right, or
+// the second one's on its left where the first is as wide as a share of the line (LVGL takes a
+// margin off a width in %). After one as wide as the line, none: the line breaks after it, and a
+// browser's space at a break is gone
+void gapBetween(lv_obj_t* first, lv_obj_t* second, int32_t space) {
+    if (!first || !space)
+        return;
+    const int32_t width = lv_obj_get_style_width(first, LV_PART_MAIN);
+    const bool firstShares = LV_COORD_IS_PCT(width);
+    const bool secondShares = LV_COORD_IS_PCT(lv_obj_get_style_width(second, LV_PART_MAIN));
+    const bool limited = lv_obj_get_style_max_width(first, LV_PART_MAIN) != LV_COORD_MAX;  // max-width
+    const bool wholeLine = firstShares && LV_COORD_GET_PCT(width) >= 100 && !limited;
+    if (!firstShares) {
+        lv_obj_set_style_margin_right(first, lv_obj_get_style_margin_right(first, LV_PART_MAIN) + space, LV_PART_MAIN);
+    } else if (!wholeLine && !secondShares) {
+        lv_obj_set_style_margin_left(second, lv_obj_get_style_margin_left(second, LV_PART_MAIN) + space, LV_PART_MAIN);
+    }
+}
+
+#if !defined(LVGL_MOCK_ENABLED)
+// ---- The baseline of a line ----
+//
+// A browser lines up the words and the widgets of a line on their baselines (vertical-align:
+// baseline) and makes the line as high as what goes above the baseline and below it, its font's
+// too (the strut); a word of sup or sub sits off the baseline, and its line makes room for it;
+// the lines touch. LVGL's flex row puts every item at the top of its line (cross place START).
+// After each layout of a row of words, lineUpRow lines its lines up by the margins above and below
+// their items. A word in the row's font is in its place already: at the top of its line, its
+// baseline is the strut's. What rises above it goes up, by a margin above less than its own, even
+// below 0; the line before makes room for that (its items' margins below), the first line's row its
+// padding on top. So the words, most of a line, keep no style of theirs. Margins above and below
+// move nothing along a line: the next layout keeps the lines as they are, and finds nothing to
+// change.
+
+struct OwnMargins {
+    lv_obj_t* obj;
+    int32_t top, bottom;        // its own, before a line took them over
+    int32_t setTop, setBottom;  // what the line set: other margins are new own ones (CSS, a script)
+    int32_t shift;              // a word of sup or sub: how far off the baseline, px (down > 0)
+};
+// What lining up took over in a row of words: its items' margins and its own padding on top
+struct LinedRow {
+    P::Array<OwnMargins> items;
+    int32_t padTop = 0, setPadTop = 0;  // the row's own, and what its first line set
+    bool padded = false;
+};
+// row of words → what lining it up took over (forgetRow). Never destroyed, as s_margins: the
+// objects that go at the simulator's exit, after the statics, still find it
+P::Map<const lv_obj_t*, LinedRow>& s_linedRows = *P::create<P::Map<const lv_obj_t*, LinedRow>>().release();
+
+// A row settles at the second layout. One that would never settle stops lining up after a few
+// layouts, until LVGL's next round of timers: a watch that hangs in a layout is worse than a line
+// a pixel off
+constexpr uint8_t kLineUps = 8;
+P::Map<const lv_obj_t*, uint8_t>& s_lineUps = *P::create<P::Map<const lv_obj_t*, uint8_t>>().release();
+bool s_lineUpsCounted = false;  // a reset of s_lineUps is on its way
+
+void forgetLineUps(void*) {
+    s_lineUps.clear();
+    s_lineUpsCounted = false;
+}
+
+void forgetRow(const lv_obj_t* row) {
+    s_linedRows.erase(row);
+    s_lineUps.erase(row);
+}
+
+// The ascent of a font: its baseline from the top of its line
+int32_t ascentOf(const lv_font_t* f) { return f ? lv_font_get_line_height(f) - f->base_line : 0; }
+
+void onWordsRow(lv_event_t* e);
+
+// A row of words (asWords), in a line of another one: a <label> with a field in it
+bool isWordsRow(lv_obj_t* o) {
+    for (uint32_t i = 0; i < lv_obj_get_event_count(o); ++i) {
+        const lv_event_cb_t cb = lv_event_dsc_get_cb(lv_obj_get_event_dsc(o, i));
+        if (cb == onWordsRow)
+            return true;
+    }
+    return false;
+}
+
+// Where a browser puts the baseline of an item of a line, from the top of its border box. A word,
+// a run of formatted words: their font's. A field, a list, a button: their text's; a row of words:
+// its first line's. A box and a range: their bottom. progress and meter: 0.2em above their bottom
+// (a browser's style sheet has them 0.2em lower). A textarea (it scrolls, as an inline-block with
+// overflow), a picture and any other widget: their margin's bottom
+int32_t baselineOf(lv_obj_t* o, int32_t bottomMargin, int32_t em) {
+    const int32_t h = lv_obj_get_height(o);
+    lv_area_t box;
+    lv_obj_get_coords(o, &box);
+    if (lv_obj_check_type(o, &lv_label_class))
+        return ascentOf(lv_obj_get_style_text_font(o, LV_PART_MAIN));
+    if (lv_obj_check_type(o, &lv_spangroup_class)) {  // its spans are of its size: its font's
+        return lv_obj_get_style_pad_top(o, LV_PART_MAIN) + lv_obj_get_style_border_width(o, LV_PART_MAIN) +
+               ascentOf(lv_obj_get_style_text_font(o, LV_PART_MAIN));
+    }
+    if (isWordsRow(o)) {  // its first item's: the first line is lined up already (LVGL lays out children first)
+        for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+            lv_obj_t* c = lv_obj_get_child(o, static_cast<int32_t>(i));
+            const bool item = !lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN) && lv_obj_get_height(c) > 0;
+            if (!item)
+                continue;
+            lv_area_t at;
+            lv_obj_get_coords(c, &at);
+            return at.y1 - box.y1 + baselineOf(c, lv_obj_get_style_margin_bottom(c, LV_PART_MAIN), em);
+        }
+    }
+    if (lv_obj_check_type(o, &lv_slider_class))
+        return h;
+    if (lv_obj_check_type(o, &lv_bar_class))
+        return h - (em * 2 + 5) / 10;
+    if (lv_obj_has_class(o, &lv_checkbox_class)) {
+        const char* text = lv_checkbox_get_text(o);
+        if (!text || !*text)  // an HTML box
+            return h;
+        return lv_obj_get_style_pad_top(o, LV_PART_MAIN) + lv_obj_get_style_border_width(o, LV_PART_MAIN) +
+               ascentOf(lv_obj_get_style_text_font(o, LV_PART_MAIN));
+    }
+    if (lv_obj_check_type(o, &lv_textarea_class)) {
+        if (!lv_textarea_get_one_line(o))  // a textarea scrolls: a browser has its margin's bottom
+            return h + bottomMargin;
+        lv_area_t text;
+        lv_obj_get_coords(lv_textarea_get_label(o), &text);
+        return text.y1 - box.y1 + ascentOf(lv_obj_get_style_text_font(o, LV_PART_MAIN));
+    }
+    if (lv_obj_check_type(o, &lv_dropdown_class)) {
+        return lv_obj_get_style_pad_top(o, LV_PART_MAIN) + lv_obj_get_style_border_width(o, LV_PART_MAIN) +
+               ascentOf(lv_obj_get_style_text_font(o, LV_PART_MAIN));
+    }
+    if (lv_obj_check_type(o, &lv_button_class)) {  // its text's: a label, or words of HTML in it
+        for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+            lv_obj_t* c = lv_obj_get_child(o, static_cast<int32_t>(i));
+            const bool text = lv_obj_check_type(c, &lv_label_class) || lv_obj_check_type(c, &lv_spangroup_class);
+            if (!text)
+                continue;
+            lv_area_t at;
+            lv_obj_get_coords(c, &at);
+            return at.y1 - box.y1 + baselineOf(c, 0, em);
+        }
+    }
+    return h + bottomMargin;
+}
+
+// How far an item is moved off its place (translate_y: px or a share of its height, as flex has it)
+int32_t movedBy(lv_obj_t* o) {
+    const int32_t ty = lv_obj_get_style_translate_y(o, LV_PART_MAIN);
+    if (LV_COORD_IS_PCT(ty))
+        return lv_obj_get_height(o) * LV_COORD_GET_PCT(ty) / 100;
+    return ty;
+}
+
+constexpr size_t kNone = SIZE_MAX;
+
+// An item of a line of words
+struct LineItem {
+    lv_obj_t* obj;
+    int32_t top, bottom;  // its own margins
+    int32_t base, h;      // its baseline from its top, its height
+    int32_t shift;        // a word of sup or sub: how far off the baseline (down > 0)
+    size_t kept;          // its own margins in LinedRow::items, or kNone
+    bool moved;           // a word of sup or sub, moved still (translate_y)
+    bool placed;          // a word on the strut: in its place at the top of its line
+};
+
+// A line of a row of words: items [first, end), as high as `above` + `below` its baseline. rise:
+// how far its top is above the top of its track, where flex puts its words on the strut
+struct Line {
+    size_t first, end;
+    int32_t above, below, rise;
+};
+
+// The item `o` of a line, with its own margins (lined: what a line set them to was ours)
+LineItem lineItem(lv_obj_t* o, const LinedRow& lined, const lv_font_t* font) {
+    LineItem it{o, lv_obj_get_style_margin_top(o, LV_PART_MAIN), lv_obj_get_style_margin_bottom(o, LV_PART_MAIN), 0,
+                lv_obj_get_height(o), 0, kNone, false, false};
+    for (size_t k = 0; k < lined.items.size(); ++k) {
+        if (lined.items[k].obj == o)
+            it.kept = k;
+    }
+    if (it.kept != kNone) {
+        const OwnMargins& m = lined.items[it.kept];
+        it.shift = m.shift;
+        if (m.setTop == it.top && m.setBottom == it.bottom) {  // else: the margins are new, its own
+            it.top = m.top;
+            it.bottom = m.bottom;
+        }
+    }
+    // a word of sup or sub (vertical-align: asWords moves it): the line takes the move over into
+    // the margins (LVGL counts a word moved down into the row's height once more). A widget moved
+    // by CSS is not one: as a browser's transform, it takes no room
+    const int32_t moved = lv_obj_check_type(o, &lv_label_class) ? movedBy(o) : 0;
+    if (moved) {
+        it.shift = moved;
+        it.moved = true;
+    }
+    it.base = baselineOf(o, it.bottom, UI::Font::sizeOf(font));
+    const int32_t ascent = ascentOf(font), descent = font ? font->base_line : 0;
+    it.placed = it.base == ascent && it.h - it.base == descent && !it.top && !it.bottom && !it.shift;
+    return it;
+}
+
+// Give an item its margins in its line. true: they changed
+bool setMargins(LinedRow& lined, const LineItem& it, int32_t top, int32_t bottom) {
+    const bool same = top == lv_obj_get_style_margin_top(it.obj, LV_PART_MAIN) &&
+                      bottom == lv_obj_get_style_margin_bottom(it.obj, LV_PART_MAIN);
+    if (same && !it.moved)
+        return false;
+    const OwnMargins m{it.obj, it.top, it.bottom, top, bottom, it.shift};
+    if (it.kept != kNone) {
+        lined.items[it.kept] = m;
+    } else {
+        lined.items.push_back(m);
+    }
+    if (it.moved)
+        lv_obj_remove_local_style_prop(it.obj, LV_STYLE_TRANSLATE_Y, LV_PART_MAIN);
+    lv_obj_set_style_margin_top(it.obj, top, LV_PART_MAIN);
+    lv_obj_set_style_margin_bottom(it.obj, bottom, LV_PART_MAIN);
+    return true;
+}
+
+// Flex laid a row of words out: each of its lines on its baseline. Flex puts the items of a line
+// at its top, each below its margin: a line is the items that start where it starts, above where
+// it ends so far (where they would be unmoved); a line of nothing high (a <br>) is no line of text
+void lineUpRow(lv_obj_t* row) {
+    const auto counted = s_lineUps.find(row);
+    const bool spent = counted != s_lineUps.end() && counted->second >= kLineUps;
+    if (spent)
+        return;
+    const lv_font_t* font = lv_obj_get_style_text_font(row, LV_PART_MAIN);
+    const int32_t ascent = ascentOf(font), descent = font ? font->base_line : 0;
+    LinedRow& lined = s_linedRows[row];
+    P::Array<LineItem> items;
+    P::Array<Line> lines;
+    int32_t end = LV_COORD_MIN;  // the bottom of the line so far, with its margins
+    bool fresh = true;           // the next item starts a line
+    for (uint32_t i = 0; i < lv_obj_get_child_count(row); ++i) {
+        lv_obj_t* c = lv_obj_get_child(row, static_cast<int32_t>(i));
+        const bool out = lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN) || lv_obj_has_flag(c, LV_OBJ_FLAG_IGNORE_LAYOUT) ||
+                         lv_obj_has_flag(c, LV_OBJ_FLAG_FLOATING);
+        if (out)
+            continue;
+        lv_area_t a;
+        lv_obj_get_coords(c, &a);
+        const int32_t moved = movedBy(c);
+        const int32_t top = a.y1 - moved - lv_obj_get_style_margin_top(c, LV_PART_MAIN);
+        const int32_t bottom = a.y2 + 1 - moved + lv_obj_get_style_margin_bottom(c, LV_PART_MAIN);
+        if (top >= end) {  // a line of its own
+            fresh = true;
+            end = top;
+        }
+        end = std::max(end, bottom);
+        if (lv_obj_get_height(c) <= 0)  // nothing high: a <br> (its margins may be a line's, below 0)
+            continue;
+        if (fresh)
+            lines.push_back(Line{items.size(), items.size(), ascent, descent, 0});
+        fresh = false;
+        const LineItem it = lineItem(c, lined, font);
+        Line& line = lines.back();
+        line.above = std::max(line.above, it.top + it.base - it.shift);
+        line.below = std::max(line.below, it.h - it.base + it.bottom + it.shift);
+        items.push_back(it);
+        line.end = items.size();
+    }
+    bool changed = false;
+    for (size_t k = 0; k < lines.size(); ++k) {  // where a word on the strut holds the baseline
+        Line& line = lines[k];
+        for (size_t i = line.first; i < line.end; ++i) {
+            if (items[i].placed)
+                line.rise = line.above - ascent;
+        }
+    }
+    for (size_t k = 0; k < lines.size(); ++k) {
+        const Line& line = lines[k];
+        const int32_t next = k + 1 < lines.size() ? lines[k + 1].rise : 0;
+        const int32_t track = line.above + line.below - line.rise + next;  // with its rise and the next one's
+        // What makes the track as high: the items off the strut, each as high as it with its margins;
+        // in a line of words on the strut alone lower than the track (the next line rises into it),
+        // the last word's margin below
+        bool held = false;
+        for (size_t i = line.first; i < line.end; ++i)
+            held = held || !items[i].placed;
+        const bool low = !held && track > ascent + descent;
+        for (size_t i = line.first; i < line.end; ++i) {
+            const LineItem& it = items[i];
+            int32_t top = 0, bottom = low && i + 1 == line.end ? track - it.h : 0;
+            if (!it.placed) {
+                top = line.above - line.rise + it.shift - it.base;
+                bottom = track - top - it.h;
+            }
+            changed = setMargins(lined, it, top, bottom) || changed;
+        }
+    }
+    // the first line's rise: the row makes room on top
+    const int32_t pad = lv_obj_get_style_pad_top(row, LV_PART_MAIN);
+    const int32_t ownPad = lined.padded && lined.setPadTop == pad ? lined.padTop : pad;
+    const int32_t padTop = ownPad + (lines.empty() ? 0 : lines.front().rise);
+    if (padTop != pad) {
+        lined.padTop = ownPad;
+        lined.setPadTop = padTop;
+        lined.padded = true;
+        lv_obj_set_style_pad_top(row, padTop, LV_PART_MAIN);
+        changed = true;
+    }
+    if (lined.items.empty() && !lined.padded)
+        s_linedRows.erase(row);
+    if (!changed)
+        return;
+    ++s_lineUps[row];
+    if (!s_lineUpsCounted) {
+        s_lineUpsCounted = true;
+        lv_async_call(forgetLineUps, nullptr);
+    }
+    if (s_lineUps[row] == kLineUps)
+        LOG_W(Log::UI, "html: a line of words did not settle in %d layouts, left as it is", kLineUps);
+}
+#endif
+
+// What happens to a row of words: text-align of the row or above it changed (CSS applied later, a
+// script's el.style); flex laid it out; it goes. One handler for all, the row's only event: one
+// costs a row as much memory as a handful of words
+void onWordsRow(lv_event_t* e) {
+    lv_obj_t* row = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
+    if (lv_event_get_target(e) != row)  // a child's, bubbled up
+        return;
+    switch (lv_event_get_code(e)) {
+        case LV_EVENT_STYLE_CHANGED: placeWords(row, lv_event_get_user_data(e) != nullptr); break;
+#if !defined(LVGL_MOCK_ENABLED)
+        case LV_EVENT_LAYOUT_CHANGED: lineUpRow(row); break;
+        case LV_EVENT_DELETE: forgetRow(row); break;
+#endif
+        default: break;
+    }
+}
+
+// An RTL line keeps its (left-to-right) words in their order and starts at the right; any line
+// follows text-align, now and when it changes
+void alignWordsRow(lv_obj_t* row) {
+    const bool rtl = lv_obj_get_style_base_dir(row, LV_PART_MAIN) == LV_BASE_DIR_RTL;
+    if (rtl)
+        lv_obj_set_style_base_dir(row, LV_BASE_DIR_LTR, LV_PART_MAIN);
+    placeWords(row, rtl);
+    lv_obj_add_event_cb(row, onWordsRow, LV_EVENT_ALL, rtl ? row : nullptr);
 }
 
 // Text with widgets, several links or sup/sub: a row that wraps word by word, like an HTML line box
@@ -1435,17 +1820,41 @@ void Seg::asWords() {
     lv_obj_set_width(row, lv_pct(100));
     lv_obj_set_height(row, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_row(row, 4, LV_PART_MAIN);
+    // each item at the top of its line, and the lines touch, as a browser's; then lineUpRow puts
+    // each line on its baseline
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     UI::letOverflow(row);  // a line box clips nothing either; before the element's CSS (overflow: hidden)
     decorate(row);
     alignWordsRow(row);
-    int raise = 0;  // how far a sup goes above the line: the row makes room for it
-    for (const auto& it : items_) {
+    lv_obj_t* atom = nullptr;  // the widget made last, while only spaces came after it
+    int32_t space = 0;         // those spaces: the gap to the next widget
+    for (size_t k = 0; k < items_.size(); ++k) {
+        const Item& it = items_[k];
         if (it.type == Item::ATOM) {
+            const uint32_t before = lv_obj_get_child_count(row);
             renderAtom(it.atom, row);
+            if (lv_obj_get_child_count(row) == before + 1) {  // one made of nothing (type="hidden"):
+                lv_obj_t* made = lv_obj_get_child(row, -1);   // the spaces around it are one
+                gapBetween(atom, made, space);
+                atom = made;
+                space = 0;
+            }
             continue;
         }
+        // Only spaces between two widgets: a gap a browser drops where the line breaks between
+        // them. As a margin of one of the two it is a gap on one line and nothing at a break, where
+        // a word of its own would be a line of its own
+        const bool gap = atom && k + 1 < items_.size() && items_[k + 1].type == Item::ATOM &&
+                         it.type == Item::TEXT && it.text.find_first_not_of(' ') == P::String::npos;
+        if (gap) {
+            const lv_font_t* font = runFont(it.st, lv_obj_get_style_text_font(row, LV_PART_MAIN));
+            if (!font)
+                font = lv_obj_get_style_text_font(row, LV_PART_MAIN);
+            space = lv_font_get_glyph_width(font, ' ', 0);
+            continue;
+        }
+        atom = nullptr;
+        space = 0;
         if (it.type == Item::BREAK) {
             lv_obj_t* br = plainObj(row);
             lv_obj_set_size(br, lv_pct(100), 0);
@@ -1470,18 +1879,10 @@ void Seg::asWords() {
                     ((it.st.decor & kStrike) ? LV_TEXT_DECOR_STRIKETHROUGH : 0)), LV_PART_MAIN);
             }
 #endif
-            if (it.st.shift) {
-                const lv_font_t* own = lv_obj_get_style_text_font(w, LV_PART_MAIN);
-                const int dy = baselineMove(around, own, it.st.shift);
-                lv_obj_set_style_translate_y(w, dy, LV_PART_MAIN);
-                // Its top on its line, moved: above the line, the row makes room for it; below, LVGL
-                // takes the moved word into the row's height itself. The line is as high as the
-                // higher of the two fonts (a sup of <font size=6> makes it so)
-                const int ownLine = lv_font_get_line_height(own);
-                const int line = std::max(lv_font_get_line_height(around), ownLine);
-                const int top = (line - ownLine) / 2 + dy;
-                if (-top > raise) raise = -top;
-            }
+            // a word of sup or sub: off the baseline; its line takes the move over and makes room
+            // for it (lineUpRow)
+            if (it.st.shift)
+                lv_obj_set_style_translate_y(w, it.st.shift, LV_PART_MAIN);
             makeClickable(w, it.st.href, it.st.onclick);
             if (live) {  // {var}: the TelaOS binding mechanism keeps the word up to date
                 TagRef none;
@@ -1491,12 +1892,11 @@ void Seg::asWords() {
             }
         }
     }
-    if (raise) lv_obj_set_style_pad_top(row, raise, LV_PART_MAIN);
 }
 
 // ============ Walking content ============
 
-bool hasBlockOrAtom(const char* p, const char* end) {
+[[gnu::noinline]] bool hasBlockOrAtom(const char* p, const char* end) {
     while (p < end) {
         p = static_cast<const char*>(memchr(p, '<', end - p));
         if (!p) return false;
@@ -1535,7 +1935,7 @@ P::String reversedText(const P::String& text) {
 }
 
 // <bdo dir="rtl">: its characters go right to left (a bidi override does just that)
-void bdoRtl(const TagRef& t, Seg& seg, const Style& st) {
+[[gnu::noinline]] void bdoRtl(const TagRef& t, Seg& seg, const Style& st) {
     Seg inner(nullptr, seg.ctx());
     inner.continueAfter(seg);
     walk(t.cstart, t.cend, inner, st, true);
@@ -1551,7 +1951,7 @@ void bdoRtl(const TagRef& t, Seg& seg, const Style& st) {
 // <span class="material-symbols-outlined">home</span>, <i class="material-icons">home</i>: in a
 // browser the icon font turns the name into the icon; here the name is looked up. An unknown name
 // stays text, as it does without the font. False: not an icon, t renders as usual.
-bool iconTag(const TagRef& t, Seg& seg, const Style& st) {
+[[gnu::noinline]] bool iconTag(const TagRef& t, Seg& seg, const Style& st) {
     if (!t.cstart || t.cend <= t.cstart) return false;
     std::string_view classes;
     if (!UI::Css::findAttr(rawAttrs(t), "class", classes) || !isIconClass(classes)) return false;
@@ -1590,9 +1990,51 @@ void inlineTag(const TagRef& t, const TagInfo* ti, Seg& seg, const Style& st) {
     if (look == L_QUOTE) seg.text("\xE2\x80\x9D", "\xE2\x80\x9D" + 3, s);  // ”
 }
 
-void parseStyleTag(const TagRef& t) {
+[[gnu::noinline]] void parseStyleTag(const TagRef& t) {
     UI::Css::instance().parse(std::string_view(t.cstart, t.cend - t.cstart));
     LOG_D(Log::UI, "html: <style> in body parsed");
+}
+
+// rel="stylesheet": one of the words of rel. "alternate stylesheet" is off until chosen, as in a
+// browser
+bool linksStylesheet(std::string_view rel) {
+    bool sheet = false;
+    bool alternate = false;
+    size_t i = 0;
+    while (i < rel.size()) {
+        while (i < rel.size() && isspace(static_cast<unsigned char>(rel[i])))
+            ++i;
+        const size_t from = i;
+        while (i < rel.size() && !isspace(static_cast<unsigned char>(rel[i])))
+            ++i;
+        const std::string_view word = rel.substr(from, i - from);
+        if (sameNoCase(word, "stylesheet"))
+            sheet = true;
+        else if (sameNoCase(word, "alternate"))
+            alternate = true;
+    }
+    return sheet && !alternate;
+}
+
+// <link> on a page: its stylesheet counts from here on, as a <style> here would. It draws nothing
+[[gnu::noinline]] void linkTag(const TagRef& t) {
+    linkStylesheet(attr(t, "rel"), attr(t, "href"), attr(t, "media"), has(t, "disabled"));
+}
+
+// An inline element wrapping blocks or widgets (<a><img></a>): a tappable box. A function of its
+// own: its style and segment are on the stack only when there is one
+[[gnu::noinline]] void inlineBox(const TagRef& t, const TagInfo* ti, Seg& seg, const Style& st) {
+    seg.flush();
+    lv_obj_t* b = newBox(seg.box());
+    Style s = derive(st, t, ti->look, seg.look().font);
+    makeClickable(b, s.href, s.onclick);
+    applyGlobal(t, b);
+    Inside in(t);
+    Seg inner(b, seg.ctx());
+    walk(t.cstart, t.cend, inner, s, false);
+    inner.flush();
+    collapse(b);
+    noteObj(seg.box(), b, 0, 0);
 }
 
 void handleTag(const TagRef& t, Seg& seg, const Style& st, bool inlineOnly) {
@@ -1602,6 +2044,10 @@ void handleTag(const TagRef& t, Seg& seg, const Style& st, bool inlineOnly) {
         return;
     }
     if (is(n, "wbr")) return;
+    if (is(n, "link")) {
+        linkTag(t);
+        return;
+    }
     const TagInfo* ti = info(n);
     if (ti && ti->kind == Kind::Hidden) return;
     if (is(n, "style")) {
@@ -1615,17 +2061,7 @@ void handleTag(const TagRef& t, Seg& seg, const Style& st, bool inlineOnly) {
     if (ti && ti->kind == Kind::Inline) {
         // an inline element wrapping blocks or widgets (<a><img></a>) becomes a tappable box
         if (!inlineOnly && hasBlockOrAtom(t.cstart, t.cend)) {
-            seg.flush();
-            lv_obj_t* b = newBox(seg.box());
-            Style s = derive(st, t, ti->look, seg.look().font);
-            makeClickable(b, s.href, s.onclick);
-            applyGlobal(t, b);
-            Inside in(t);
-            Seg inner(b, seg.ctx());
-            walk(t.cstart, t.cend, inner, s, false);
-            inner.flush();
-            collapse(b);
-            noteObj(seg.box(), b, 0, 0);
+            inlineBox(t, ti, seg, st);
             return;
         }
         inlineTag(t, ti, seg, st);
@@ -1678,7 +2114,7 @@ void walk(const char* p, const char* end, Seg& seg, const Style& st, bool inline
 void renderInto(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     Inside in(t);
     Seg seg(box, ctx);
-    walk(t.cstart, t.cend, seg, Style{}, false);
+    walk(t.cstart, t.cend, seg, plainStyle(), false);
     seg.flush();
     collapse(box);  // its children are all there: their margins
 }
@@ -1695,12 +2131,30 @@ void delegate(const TagRef& t, lv_obj_t* box) {  // a TelaOS tag inside HTML con
     }
 }
 
-void textElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
+// The fieldset being rendered, and its rendered legend: the first <legend> right in it, which a
+// browser draws on its top border (legendOnBorder)
+struct Fieldset {
+    lv_obj_t* box = nullptr;
+    lv_obj_t* legend = nullptr;
+};
+Fieldset s_fieldset;
+
+void textBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx);
+
+[[gnu::noinline]] void textElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
+    const bool legend = is(t.name, "legend") && box == s_fieldset.box && !s_fieldset.legend;
+    const auto before = lv_obj_get_child_count(box);
+    textBlock(t, box, ctx);
+    if (legend && lv_obj_get_child_count(box) == before + 1)
+        s_fieldset.legend = lv_obj_get_child(box, -1);
+}
+
+[[gnu::noinline]] void textBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     const TextLook look = lookFor(t.name, UI::Font::sizeOf(lv_obj_get_style_text_font(box, LV_PART_MAIN)));
     if (!hasBlockOrAtom(t.cstart, t.cend)) {
         Inside in(t);  // its runs and widgets are inside it; its own style ignores this (see CssScope)
         Seg seg(box, ctx, &t, look);
-        walk(t.cstart, t.cend, seg, Style{}, true);
+        walk(t.cstart, t.cend, seg, plainStyle(), true);
         if (seg.empty() && !attr(t, "id").empty()) {  // empty but addressable: keep a label for ui.setText
             lv_obj_t* l = newTextLabel(box, "");
             applyLook(l, look);
@@ -1718,7 +2172,82 @@ void textElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
 
 void disableControls(lv_obj_t* o);
 
-void blockElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
+#if !defined(LVGL_MOCK_ENABLED)
+// A fieldset's border with its legend on it, as a browser draws it: the top line through the
+// middle of the legend, stopped either side of it. The border is the fieldset's own, as CSS and the
+// theme give it, drawn three times clipped: left of the legend, right of it and below it
+void drawFieldsetBorder(lv_event_t* e) {
+    auto* fs = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
+    lv_draw_rect_dsc_t frame;
+    lv_draw_rect_dsc_init(&frame);
+    lv_obj_init_draw_rect_dsc(fs, LV_PART_MAIN, &frame);
+    if (frame.border_width <= 0 || frame.border_opa <= LV_OPA_MIN)
+        return;
+    frame.bg_opa = LV_OPA_TRANSP;  // the rest of the fieldset lv_obj has drawn
+    frame.bg_image_src = nullptr;
+    frame.shadow_width = 0;
+    frame.outline_width = 0;
+    frame.border_side = LV_BORDER_SIDE_FULL;
+    lv_area_t area;
+    lv_obj_get_coords(fs, &area);
+    lv_layer_t* layer = lv_event_get_layer(e);
+    auto* legend = static_cast<lv_obj_t*>(lv_event_get_user_data(e));
+    bool shown = false;  // the legend may have gone (ui.remove) or be hidden: then the whole border
+    for (uint32_t i = 0; i < lv_obj_get_child_count(fs) && !shown; ++i) {
+        shown = lv_obj_get_child(fs, static_cast<int32_t>(i)) == legend && !lv_obj_has_flag(legend, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (!shown) {
+        lv_draw_rect(layer, &frame, &area);
+        return;
+    }
+    lv_area_t lg;
+    lv_obj_get_coords(legend, &lg);
+    area.y1 = (lg.y1 + lg.y2 + 1) / 2 - frame.border_width / 2;
+    const lv_area_t clip = layer->_clip_area;  // as LVGL's widgets clip a part of what they draw
+    const lv_area_t parts[] = {{LV_COORD_MIN, LV_COORD_MIN, lg.x1 - 1, LV_COORD_MAX},
+                               {lg.x2 + 1, LV_COORD_MIN, LV_COORD_MAX, LV_COORD_MAX},
+                               {lg.x1, lg.y2 + 1, lg.x2, LV_COORD_MAX}};
+    for (const lv_area_t& part : parts) {
+        const lv_area_t c = {LV_MAX(clip.x1, part.x1), LV_MAX(clip.y1, part.y1), LV_MIN(clip.x2, part.x2),
+                             LV_MIN(clip.y2, part.y2)};
+        if (c.x1 > c.x2 || c.y1 > c.y2)
+            continue;
+        layer->_clip_area = c;
+        lv_draw_rect(layer, &frame, &area);
+    }
+    layer->_clip_area = clip;
+}
+#endif
+
+// A fieldset's rendered legend, as a browser lays it out: on the top border, as wide as its text
+// with 2px aside (no wider than the fieldset), the fieldset's padding above under it. LVGL draws
+// none of the border, drawFieldsetBorder all of it: its width goes into the padding of the three
+// sides below the legend, so what is inside stays where the border left it
+void legendOnBorder(lv_obj_t* fs, lv_obj_t* legend) {
+    lv_obj_set_width(legend, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_width(legend, lv_pct(100), LV_PART_MAIN);
+    lv_obj_set_style_pad_left(legend, 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_right(legend, 2, LV_PART_MAIN);
+    const int32_t padTop = lv_obj_get_style_pad_top(fs, LV_PART_MAIN);
+    const int32_t bw = lv_obj_get_style_border_width(fs, LV_PART_MAIN);
+    lv_obj_set_style_pad_top(fs, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_left(fs, lv_obj_get_style_pad_left(fs, LV_PART_MAIN) + bw, LV_PART_MAIN);
+    lv_obj_set_style_pad_right(fs, lv_obj_get_style_pad_right(fs, LV_PART_MAIN) + bw, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(fs, lv_obj_get_style_pad_bottom(fs, LV_PART_MAIN) + bw, LV_PART_MAIN);
+    lv_obj_set_style_border_side(fs, LV_BORDER_SIDE_NONE, LV_PART_MAIN);
+    // The padding under the legend is not a margin that joins the next one's: the legend keeps it
+    // as its own, and what comes after keeps its margin above (collapse writes them)
+    Margin& m = s_margins[fs].kids[legend];
+    m.keep = true;
+    m.own[kAbove] = 0;
+    m.own[kBelow] = static_cast<int16_t>(padTop);
+    collapse(fs);
+#if !defined(LVGL_MOCK_ENABLED)
+    lv_obj_add_event_cb(fs, drawFieldsetBorder, LV_EVENT_DRAW_MAIN, legend);
+#endif
+}
+
+[[gnu::noinline]] void blockElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     const char* n = t.name.c_str();
     if (is(n, "body")) {  // the flow root already is the body
         applyDir(box, attr(t, "dir").c_str());
@@ -1751,8 +2280,18 @@ void blockElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
         lv_obj_set_style_text_align(b, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     }
     applyGlobal(t, b);
+    if (!is(n, "fieldset")) {
+        renderInto(t, b, ctx);
+        return;
+    }
+    const Fieldset outer = s_fieldset;  // a fieldset in a fieldset
+    s_fieldset = {b, nullptr};
     renderInto(t, b, ctx);
-    if (is(n, "fieldset") && has(t, "disabled")) disableControls(b);  // every control inside is off
+    if (s_fieldset.legend)
+        legendOnBorder(b, s_fieldset.legend);
+    s_fieldset = outer;
+    if (has(t, "disabled"))  // every control inside is off
+        disableControls(b);
 }
 
 // ---- Lists ----
@@ -1789,7 +2328,7 @@ void markerRoom(lv_event_t* e) { lv_event_set_ext_draw_size(e, kListPad + kMarke
 
 // An item: its marker outside it, in the list's padding, as a browser's list-style-position:
 // outside; the item is as wide as the list's content
-void listItem(const TagRef& li, lv_obj_t* parent, const Ctx& ctx, const P::String& marker) {
+[[gnu::noinline]] void listItem(const TagRef& li, lv_obj_t* parent, const Ctx& ctx, const P::String& marker) {
     lv_obj_t* row = plainObj(parent);
     lv_obj_set_width(row, lv_pct(100));
     lv_obj_set_height(row, LV_SIZE_CONTENT);
@@ -1817,13 +2356,25 @@ void listItem(const TagRef& li, lv_obj_t* parent, const Ctx& ctx, const P::Strin
     renderInto(li, body, inner);
 }
 
-void listElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
+// An entry of a list as listElement builds it: the tag and, for an <li>, its marker. Read before any
+// of them is built, so that the strings and tags of the reading are not on the stack while the items
+// build theirs, nested lists among them
+struct ListEntry {
+    TagRef tag;
+    P::String marker;  // empty: not an <li>, a list nested straight in the list or other content
+};
+
+[[gnu::noinline]] lv_obj_t* listBox(const TagRef& t, lv_obj_t* box) {
     lv_obj_t* lb = newBox(box);
     s_margins[lb].list = true;
     // 40px on the side its lines start, every list, nested ones too: the markers sit in it
     if (rtlIn(t, box)) lv_obj_set_style_pad_right(lb, kListPad, LV_PART_MAIN);
     else lv_obj_set_style_pad_left(lb, kListPad, LV_PART_MAIN);
     applyGlobal(t, lb);
+    return lb;
+}
+
+[[gnu::noinline]] P::Array<ListEntry> listEntries(const TagRef& t, const Ctx& ctx) {
     const bool ordered = is(t.name, "ol");
     P::String type = attr(t, "type");
     const char ty = type.empty() ? '1' : type[0];
@@ -1846,27 +2397,41 @@ void listElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     int n = static_cast<int>(attrNum(t.astart, t.aend, "start", reversed ? count : 1));
     // • – › : glyphs the Ubuntu fonts have (no ◦ or ▪ in flash)
     static const char* const kBullets[] = {"\xE2\x80\xA2", "\xE2\x80\x93", "\xE2\x80\xBA"};
+    P::Array<ListEntry> entries;
+    for (const auto& c : items) {
+        if (!is(c.name, "li")) {
+            entries.push_back(ListEntry{c, {}});
+            continue;
+        }
+        if (!attr(c, "value").empty())
+            n = atoi(attr(c, "value").c_str());
+        entries.push_back(ListEntry{c, ordered ? olMarker(n, ty) : P::String(kBullets[ctx.listDepth % 3])});
+        n += reversed ? -1 : 1;
+    }
+    return entries;
+}
+
+[[gnu::noinline]] void listElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
+    lv_obj_t* lb = listBox(t, box);
+    const P::Array<ListEntry> entries = listEntries(t, ctx);
     Inside in(t);
     Ctx inside = ctx;
     inside.listDepth = ctx.listDepth + 1;
-    for (const auto& c : items) {
-        if (!is(c.name, "li")) {  // a list nested straight in a list, or other content
+    for (const ListEntry& e : entries) {
+        if (e.marker.empty()) {  // a list nested straight in a list, or other content
             const uint32_t from = lv_obj_get_child_count(lb);
-            renderBlock(c, lb, ctx);
-            noteBlock(c, lb, from, inside);
+            renderBlock(e.tag, lb, ctx);
+            noteBlock(e.tag, lb, from, inside);
             continue;
         }
-        if (!attr(c, "value").empty()) n = atoi(attr(c, "value").c_str());
-        const P::String marker = ordered ? olMarker(n, ty) : P::String(kBullets[ctx.listDepth % 3]);
-        listItem(c, lb, ctx, marker);
-        n += reversed ? -1 : 1;
+        listItem(e.tag, lb, ctx, e.marker);
     }
     collapse(lb);
 }
 
 // ---- Rules, images, preformatted ----
 
-void hrElement(const TagRef& t, lv_obj_t* box) {
+[[gnu::noinline]] void hrElement(const TagRef& t, lv_obj_t* box) {
     lv_obj_t* hr = plainObj(box);
     lv_obj_set_size(hr, lv_pct(100), 1);
     lv_obj_set_style_bg_color(hr, lv_color_hex(kRule), LV_PART_MAIN);
@@ -1874,7 +2439,7 @@ void hrElement(const TagRef& t, lv_obj_t* box) {
     applyGlobal(t, hr);
 }
 
-void imgElement(const TagRef& t, lv_obj_t* parent) {
+[[gnu::noinline]] void imgElement(const TagRef& t, lv_obj_t* parent) {
     P::String src = attr(t, "src");
     if (src.empty()) {
         P::String alt = attr(t, "alt");
@@ -1900,7 +2465,7 @@ void imgElement(const TagRef& t, lv_obj_t* parent) {
     create_image(a.c_str(), a.c_str() + a.size(), parent);
 }
 
-void preElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
+[[gnu::noinline]] void preElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     const char* s = t.cstart;
     if (s < t.cend && *s == '\r') ++s;
     if (s < t.cend && *s == '\n') ++s;  // a newline right after <pre> is not content
@@ -1909,7 +2474,7 @@ void preElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
         pre.pre = true;
         Inside in(t);
         Seg seg(box, pre, &t, TextLook{});
-        walk(s, t.cend, seg, Style{}, true);
+        walk(s, t.cend, seg, plainStyle(), true);
         seg.flush();
         return;
     }
@@ -1919,11 +2484,11 @@ void preElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     applyGlobal(t, l);
 }
 
-void marqueeElement(const TagRef& t, lv_obj_t* box) {
+[[gnu::noinline]] void marqueeElement(const TagRef& t, lv_obj_t* box) {
     Seg tmp(nullptr, Ctx{});
     {
         Inside in(t);
-        walk(t.cstart, t.cend, tmp, Style{}, true);
+        walk(t.cstart, t.cend, tmp, plainStyle(), true);
     }
     P::String text;
     for (const auto& it : tmp.items()) text += it.text;
@@ -1942,7 +2507,7 @@ struct Toggle {  // checkbox / radio
     P::String name;  // radio group
     bool radio = false;
 };
-std::unordered_map<lv_obj_t*, Toggle> s_toggles;
+std::unordered_map<lv_obj_t*, Toggle>& s_toggles = *P::create<std::unordered_map<lv_obj_t*, Toggle>>().release();
 
 void onToggleDelete(lv_event_t* e) { s_toggles.erase(static_cast<lv_obj_t*>(lv_event_get_user_data(e))); }
 
@@ -1970,15 +2535,130 @@ void onToggleChanged(lv_event_t* e) {
     if (!tg.onchange.empty() && g_onclick_handler) g_onclick_handler(tg.onchange.c_str());
 }
 
-void checkboxElement(const TagRef& t, lv_obj_t* parent, bool radio) {
+#if !defined(LVGL_MOCK_ENABLED)
+// The box of a checkbox or radio HTML lays out, as a browser draws it: it fills the input, 13x13
+// unless CSS sizes it (a box that is not square is the square of its smaller side, in the
+// middle), and its mark, a tick or in a radio a dot, is drawn to its size. lv_checkbox's own box
+// is the line of its font beside a text, and its mark a glyph of the theme's font, 8px. The look
+// of the box is the theme's and CSS's for the indicator: lv_checkbox is the base class
+void drawHtmlBox(lv_event_t* e) {
+    auto* cb = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
+    lv_area_t box;
+    lv_obj_get_content_coords(cb, &box);  // inside a border and padding CSS gives the input
+    const int32_t w = lv_area_get_width(&box), h = lv_area_get_height(&box), side = LV_MIN(w, h);
+    if (side <= 0)
+        return;
+    box.x1 += (w - side) / 2;
+    box.y1 += (h - side) / 2;
+    box.x2 = box.x1 + side - 1;
+    box.y2 = box.y1 + side - 1;
+    lv_area_increase(&box, lv_obj_get_style_transform_width(cb, LV_PART_INDICATOR),
+                     lv_obj_get_style_transform_height(cb, LV_PART_INDICATOR));  // the theme's, pressed
+    lv_layer_t* layer = lv_event_get_layer(e);
+    lv_draw_rect_dsc_t look;
+    lv_draw_rect_dsc_init(&look);
+    lv_obj_init_draw_rect_dsc(cb, LV_PART_INDICATOR, &look);
+    look.bg_image_src = nullptr;  // the theme's mark
+    lv_draw_rect(layer, &look, &box);
+    if (!lv_obj_has_state(cb, LV_STATE_CHECKED))
+        return;
+
+    const int32_t s = lv_area_get_width(&box);
+    const lv_color_t color = lv_obj_get_style_text_color_filtered(cb, LV_PART_INDICATOR);  // the glyph's
+    const lv_opa_t opa = lv_obj_get_style_opa_recursive(cb, LV_PART_INDICATOR);
+    const auto tg = s_toggles.find(cb);
+    if (tg != s_toggles.end() && tg->second.radio) {
+        const int32_t r = LV_MAX(1, s / 5), cx = (box.x1 + box.x2) / 2, cy = (box.y1 + box.y2) / 2;
+        lv_draw_rect_dsc_t dot;
+        lv_draw_rect_dsc_init(&dot);
+        dot.bg_color = color;
+        dot.bg_opa = opa;
+        dot.radius = LV_RADIUS_CIRCLE;
+        const lv_area_t a = {cx - r, cy - r, cx + r, cy + r};
+        lv_draw_rect(layer, &dot, &a);
+        return;
+    }
+    lv_draw_line_dsc_t tick;
+    lv_draw_line_dsc_init(&tick);
+    tick.color = color;
+    tick.opa = opa;
+    tick.width = LV_MAX(2, s / 6);
+    tick.round_start = 1;
+    tick.round_end = 1;
+    const auto at = [&](int32_t x, int32_t y) {  // in hundredths of the box
+        return lv_point_precise_t{static_cast<lv_value_precise_t>(box.x1 + s * x / 100),
+                                  static_cast<lv_value_precise_t>(box.y1 + s * y / 100)};
+    };
+    tick.p1 = at(25, 52);
+    tick.p2 = at(43, 70);
+    lv_draw_line(layer, &tick);
+    tick.p1 = tick.p2;
+    tick.p2 = at(76, 32);
+    lv_draw_line(layer, &tick);
+}
+
+void htmlBoxEvent(const lv_obj_class_t* cls, lv_event_t* e);
+
+// lv_checkbox, drawn as a browser's box: its size and drawing are the class's, so a box costs
+// nothing more than an lv_checkbox
+const lv_obj_class_t kHtmlBox = [] {
+    lv_obj_class_t c{};
+    c.base_class = &lv_checkbox_class;
+    c.event_cb = htmlBoxEvent;
+    c.name = "checkbox";  // as lv_checkbox's, in the trees of the screens
+    c.width_def = 13;
+    c.height_def = 13;
+    c.instance_size = sizeof(lv_checkbox_t);
+    c.theme_inheritable = LV_OBJ_CLASS_THEME_INHERITABLE_TRUE;  // the theme's look of a checkbox
+    return c;
+}();
+
+void htmlBoxEvent(const lv_obj_class_t* cls, lv_event_t* e) {
+    (void)cls;
+    const lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_DRAW_MAIN) {  // the input as lv_obj draws it (CSS's background, border), then the box
+        if (lv_obj_event_base(&lv_checkbox_class, e) == LV_RESULT_OK)
+            drawHtmlBox(e);
+        return;
+    }
+    if (lv_obj_event_base(&kHtmlBox, e) != LV_RESULT_OK)  // lv_checkbox's
+        return;
+    if (code == LV_EVENT_GET_SELF_SIZE) {  // width: auto, as in a browser
+        auto* p = static_cast<lv_point_t*>(lv_event_get_param(e));
+        p->x = 13;
+        p->y = 13;
+    }
+}
+#endif
+
+// A checkbox or radio without label=: a browser's box (kHtmlBox), no text
+lv_obj_t* htmlBox(lv_obj_t* parent) {
+#if !defined(LVGL_MOCK_ENABLED)
+    lv_obj_t* cb = lv_obj_class_create_obj(&kHtmlBox, parent);
+    lv_obj_class_init_obj(cb);
+    lv_checkbox_set_text_static(cb, "");
+#else
     lv_obj_t* cb = lv_checkbox_create(parent);
+    lv_obj_set_size(cb, 13, 13);
+    lv_checkbox_set_text(cb, "");
+#endif
+    return cb;
+}
+
+void checkboxElement(const TagRef& t, lv_obj_t* parent, bool radio) {
     const P::String label = attr(t, "label");
-    lv_checkbox_set_text(cb, label.c_str());
-    if (label.empty()) {
-        // The input is its box, as in HTML: the gap LVGL keeps for the text moves outside it, so the
-        // text after it stays where it was, and an outline or a border from CSS goes round the box
-        lv_obj_set_style_margin_right(cb, lv_obj_get_style_pad_column(cb, LV_PART_MAIN), LV_PART_MAIN);
-        lv_obj_set_style_pad_column(cb, 0, LV_PART_MAIN);
+    lv_obj_t* cb = label.empty() ? htmlBox(parent) : lv_checkbox_create(parent);
+    if (!label.empty()) {
+        lv_checkbox_set_text(cb, label.c_str());
+    } else {
+        // The input is its box, as in HTML, and a browser's: 13x13, 3px 3px 3px 4px of margin
+        // around a checkbox, 3px 3px 0 5px around a radio. An outline or a border from CSS goes
+        // round the box; a finger has 15px more
+        lv_obj_set_style_margin_top(cb, 3, LV_PART_MAIN);
+        lv_obj_set_style_margin_right(cb, 3, LV_PART_MAIN);
+        lv_obj_set_style_margin_bottom(cb, radio ? 0 : 3, LV_PART_MAIN);
+        lv_obj_set_style_margin_left(cb, radio ? 5 : 4, LV_PART_MAIN);
+        fingerRoom(cb, ClickArea::CHECKBOX, true);
     }
     if (radio) lv_obj_set_style_radius(cb, LV_RADIUS_CIRCLE, LV_PART_MAIN);  // its ring is round too
     Toggle tg;
@@ -2043,8 +2723,10 @@ void activate(lv_obj_t* target) {
     }
 }
 
-std::unordered_map<lv_obj_t*, P::String> s_labelFor;        // label -> id of its control
-std::unordered_map<lv_obj_t*, lv_obj_t*> s_labelControl;    // label -> the control inside it
+// label -> id of its control
+std::unordered_map<lv_obj_t*, P::String>& s_labelFor = *P::create<std::unordered_map<lv_obj_t*, P::String>>().release();
+// label -> the control inside it
+std::unordered_map<lv_obj_t*, lv_obj_t*>& s_labelControl = *P::create<std::unordered_map<lv_obj_t*, lv_obj_t*>>().release();
 
 void onLabelClick(lv_event_t* e) {
     if (UI::Dom::defaultPrevented(e)) return;  // a listener keeps the tap from its box
@@ -2140,7 +2822,7 @@ void inputElement(const TagRef& t, lv_obj_t* parent) {
     }
     // text-like: text, password, email, search, tel, url, number, date, time, color, file...
     P::String a = keepAttrs(t, {"id", "class", "bind", "placeholder", "onchange", "oninput", "onenter", "onblur",
-                                "w", "h", "bgcolor", "color", "maxlength"}) +
+                                "w", "h", "bgcolor", "color", "maxlength", "size"}) +
                   flagFor(t, "readonly") + flagFor(t, "disabled");
     if (type == "password") a += " password=\"true\"";
     {
@@ -2153,15 +2835,11 @@ void inputElement(const TagRef& t, lv_obj_t* parent) {
 }
 
 void textareaElement(const TagRef& t, lv_obj_t* parent) {
-    P::String a = keepAttrs(t, {"id", "class", "bind", "placeholder", "onchange", "oninput", "onblur", "w",
-                                "bgcolor", "color", "maxlength"}) +
+    // the size: a browser's, from cols= and rows= (create_input), unless w= or h= says
+    P::String a = keepAttrs(t, {"id", "class", "bind", "placeholder", "onchange", "oninput", "onblur", "w", "h",
+                                "bgcolor", "color", "maxlength", "cols", "rows"}) +
                   flagFor(t, "readonly") + flagFor(t, "disabled");
     a += " multiline=\"true\"";
-    P::String h = attr(t, "h");
-    if (h.empty() && !attr(t, "rows").empty()) {
-        h = decimal(atoi(attr(t, "rows").c_str()) * 20 + 16);
-    }
-    if (!h.empty()) a += " h=\"" + h + "\"";
     {
         UI::Dom::As as(t.name, rawAttrs(t));
         create_input(a.c_str(), a.c_str() + a.size(), "", parent);
@@ -2181,9 +2859,13 @@ void textareaElement(const TagRef& t, lv_obj_t* parent) {
 void barElement(const TagRef& t, lv_obj_t* parent, bool meter) {
     lv_obj_t* b = lv_bar_create(parent);
     P::String w = attr(t, "width");
-    if (w.empty()) w = attr(t, "w");
-    // inline, browser default size: progress 10em, meter 5em
-    lv_obj_set_size(b, w.empty() ? (meter ? 80 : 160) : parse_size(w.c_str()), 10);
+    if (w.empty())
+        w = attr(t, "w");
+    // inline, a browser's size: progress 10em, meter 5em, both 1em high. The bar is drawn 10px high
+    // in the middle of its 16 (transform_height), as before
+    lv_obj_set_size(b, w.empty() ? (meter ? 80 : 160) : parse_size(w.c_str()), 16);
+    lv_obj_set_style_transform_height(b, -3, LV_PART_MAIN);
+    lv_obj_set_style_transform_height(b, -3, LV_PART_INDICATOR);
     const double mn = meter ? attrNum(t.astart, t.aend, "min", 0) : 0;
     const double mx = attrNum(t.astart, t.aend, "max", meter ? 1 : 1);
     const double v = attrNum(t.astart, t.aend, "value", mn);
@@ -2262,7 +2944,7 @@ void summaryMarker(lv_obj_t* marker, lv_obj_t* text, bool rtl) {
                  lv_obj_get_style_pad_top(text, LV_PART_MAIN));
 }
 
-void detailsElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
+[[gnu::noinline]] void detailsElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     lv_obj_t* d = newBox(box);
     applyGlobal(t, d);
     const bool open = has(t, "open");
@@ -2287,7 +2969,7 @@ void detailsElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     if (hasSummary) {
         Inside inSummary(sum);
         Seg seg(title, ctx, &sum, TextLook{});
-        walk(sum.cstart, sum.cend, seg, Style{}, true);
+        walk(sum.cstart, sum.cend, seg, plainStyle(), true);
         seg.flush();
     } else {
         newTextLabel(title, "Details");
@@ -2298,10 +2980,10 @@ void detailsElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     if (!open) lv_obj_add_flag(body, LV_OBJ_FLAG_HIDDEN);
     Seg seg(body, ctx);
     if (hasSummary) {
-        walk(t.cstart, sum.src, seg, Style{}, false);
-        walk(sum.next, t.cend, seg, Style{}, false);
+        walk(t.cstart, sum.src, seg, plainStyle(), false);
+        walk(sum.next, t.cend, seg, plainStyle(), false);
     } else {
-        walk(t.cstart, t.cend, seg, Style{}, false);
+        walk(t.cstart, t.cend, seg, plainStyle(), false);
     }
     seg.flush();
     collapse(title);
@@ -2332,7 +3014,7 @@ void closeButtons(lv_obj_t* o, lv_obj_t* back) {  // <form method="dialog">: any
 #endif
 }
 
-void dialogElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
+[[gnu::noinline]] void dialogElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     lv_obj_t* host = hostOf(box);
     lv_obj_t* back = plainObj(host);
     lv_obj_set_size(back, lv_pct(100), lv_pct(100));
@@ -2383,13 +3065,13 @@ void placeholder(const TagRef& t, lv_obj_t* box) {
     applyGlobal(t, p);
 }
 
-void fallbackElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
+[[gnu::noinline]] void fallbackElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     if (!is(t.name, "svg") && !is(t.name, "math")) {
         // fallback content = what a browser without the feature shows (sources/tracks excluded)
         Seg probe(nullptr, ctx);
         {
             UI::Dom::Pause dry;  // its elements are recorded when it is built, below
-            walk(t.cstart, t.cend, probe, Style{}, true);
+            walk(t.cstart, t.cend, probe, plainStyle(), true);
         }
         bool text = false;
         for (const auto& it : probe.items()) {
@@ -2444,12 +3126,33 @@ void thElement(const TagRef& t, lv_obj_t* parent) {
 
 void renderAtom(const TagRef& t, lv_obj_t* parent) {
     const char* n = t.name.c_str();
+    BrowserSized sized;
     if (is(n, "img")) imgElement(t, parent);
     else if (is(n, "input") && isHtmlInput(t.astart, t.aend)) inputElement(t, parent);
     else if (is(n, "textarea")) textareaElement(t, parent);
     else if (is(n, "progress")) barElement(t, parent, false);
     else if (is(n, "meter")) barElement(t, parent, true);
     else delegate(t, parent);
+}
+
+// The cases of renderBlock with a segment or a tag of their own: functions of their own, so that
+// renderBlock, which every block of a page goes through, has none of them in its frame
+[[gnu::noinline]] void inlineAlone(const TagRef& t, const TagInfo* ti, lv_obj_t* box, const Ctx& ctx) {
+    Seg seg(box, ctx);
+    inlineTag(t, ti, seg, plainStyle());
+    seg.flush();
+}
+
+[[gnu::noinline]] void atomAlone(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
+    Seg seg(box, ctx);
+    seg.atom(t);
+    seg.flush();
+}
+
+[[gnu::noinline]] void pictureElement(const TagRef& t, lv_obj_t* box) {
+    TagRef img;
+    if (findChild(t, "img", img))
+        imgElement(img, box);
 }
 
 void renderBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
@@ -2465,27 +3168,24 @@ void renderBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
         case Kind::List: listElement(t, box, ctx); return;
         case Kind::Item: listItem(t, box, ctx, "\xE2\x80\xA2"); return;
         case Kind::Fallback: fallbackElement(t, box, ctx); return;
-        case Kind::Hidden: return;
-        case Kind::Inline: {
-            Seg seg(box, ctx);
-            inlineTag(t, ti, seg, Style{});
-            seg.flush();
+        case Kind::Hidden:
+            if (is(n, "link"))
+                linkTag(t);
             return;
-        }
+        case Kind::Inline:
+            inlineAlone(t, ti, box, ctx);
+            return;
         case Kind::Special: break;
     }
     if (is(n, "hr")) hrElement(t, box);
     else if (is(n, "img") || is(n, "input") || is(n, "textarea") || is(n, "progress") || is(n, "meter")) {
-        Seg seg(box, ctx);
-        seg.atom(t);
-        seg.flush();
+        atomAlone(t, box, ctx);
     } else if (is(n, "pre") || is(n, "xmp") || is(n, "listing") || is(n, "plaintext")) preElement(t, box, ctx);
     else if (is(n, "details")) detailsElement(t, box, ctx);
     else if (is(n, "dialog")) dialogElement(t, box, ctx);
     else if (is(n, "marquee")) marqueeElement(t, box);
     else if (is(n, "picture")) {
-        TagRef img;
-        if (findChild(t, "img", img)) imgElement(img, box);
+        pictureElement(t, box);
     } else if (is(n, "html")) {
         applyDir(box, attr(t, "dir").c_str());  // <html dir="rtl">: the whole document
         renderInto(t, box, ctx);
@@ -2512,6 +3212,43 @@ bool isNestable(const char* tag) { return handles(tag) && !isVoidName(tag) && !i
 
 bool isHtmlInput(const char* astart, const char* aend) { return !getAttr(astart, aend, "type").empty(); }
 
+void setTextColor(lv_obj_t* host, uint32_t rgb, uint8_t opa) {
+    const auto it = s_rootOf.find(host);
+    if (it == s_rootOf.end())
+        return;
+    lv_obj_set_style_text_color(it->second, lv_color_hex(rgb), LV_PART_MAIN);
+    if (opa < LV_OPA_COVER)
+        lv_obj_set_style_text_opa(it->second, opa, LV_PART_MAIN);
+}
+
+void linkStylesheet(std::string_view rel, std::string_view href, std::string_view media, bool disabled) {
+    if (disabled || href.empty() || !linksStylesheet(rel))
+        return;
+    if (!media.empty() && !UI::cssMediaMatches(media)) {  // another screen's
+        LOG_D(Log::UI, "<link>: %.*s is for media %.*s", static_cast<int>(href.size()), href.data(),
+              static_cast<int>(media.size()), media.data());
+        return;
+    }
+    // A browser would fetch it; the watch reads only its own files
+    const bool remote = href.find("://") != std::string_view::npos || href.substr(0, 2) == "//";
+    if (remote) {
+        LOG_W(Log::UI, "<link>: %.*s is not a file of the watch, left out", static_cast<int>(href.size()),
+              href.data());
+        return;
+    }
+    const P::String path = resolve_resource_path(P::String(href));
+    if (!LittleFS.exists(path.c_str())) {  // a browser leaves out a stylesheet that does not load
+        LOG_W(Log::UI, "<link>: no file %s, left out", path.c_str());
+        return;
+    }
+    File f = LittleFS.open(path.c_str(), "r");
+    P::String css(f.size(), '\0');
+    css.resize(f.readBytes(&css[0], css.size()));
+    f.close();
+    UI::Css::instance().parse(css);
+    LOG_I(Log::UI, "<link>: %s, %d bytes", path.c_str(), static_cast<int>(css.size()));
+}
+
 void create(const char* tag, const char* astart, const char* aend, const char* content, lv_obj_t* parent) {
     TagRef t = refFrom(tag, astart, aend, content);
     // Table context: these live inside TelaOS table/tr containers, not in a flow box
@@ -2527,6 +3264,10 @@ void create(const char* tag, const char* astart, const char* aend, const char* c
         textElement(t, parent, Ctx{});
         return;
     }
+    if (is(tag, "link")) {
+        linkTag(t);
+        return;
+    }
     const TagInfo* ti = info(tag);
     if (!ti || ti->kind == Kind::Hidden) return;
     if (is(tag, "style")) {
@@ -2535,7 +3276,7 @@ void create(const char* tag, const char* astart, const char* aend, const char* c
     }
     lv_obj_t* box = flowParent(parent);
     Seg seg(box, Ctx{});
-    handleTag(t, seg, Style{}, false);
+    handleTag(t, seg, plainStyle(), false);
     seg.flush();
     collapseOut(box);  // the page's elements come one by one; or a script's, into a block
     LOG_D(Log::UI, "html: <%s>", tag);
@@ -2662,6 +3403,8 @@ bool isPositioned(const char* tag, const char* astart, const char* aend) {
 lv_obj_t* flowBox(lv_obj_t* parent) { return flowParent(parent); }
 
 bool inFlow(lv_obj_t* box) { return s_flow.count(box) != 0; }
+
+bool browserSized() { return s_browserSized > 0; }
 
 bool setText(lv_obj_t* obj, const char* text) {
     if (!obj) return false;
@@ -2795,7 +3538,7 @@ lv_obj_t* richText(lv_obj_t* parent, const char* s, const char* e, bool fit) {
     owner.cend = e;
     const uint32_t before = lv_obj_get_child_count(parent);
     Seg seg(parent, Ctx{}, &owner, TextLook{});
-    walk(s, e, seg, Style{}, true);
+    walk(s, e, seg, plainStyle(), true);
     seg.flush();
     if (lv_obj_get_child_count(parent) == before) return nullptr;  // nothing to show
     lv_obj_t* o = lv_obj_get_child(parent, -1);
@@ -2824,7 +3567,7 @@ const char* inlineRun(const char* p, const char* end, lv_obj_t* parent) {
     if (!any) return p;
     LOG_D(Log::UI, "html: inline run, %d bytes", static_cast<int>(e - p));
     Seg seg(flowParent(parent), Ctx{});
-    walk(p, e, seg, Style{}, false);
+    walk(p, e, seg, plainStyle(), false);
     seg.flush();
     return e;
 }
@@ -2855,7 +3598,7 @@ void renderContent(const char* html, size_t len, lv_obj_t* container) {
     textDefaults(container);
     if (!s_flow.count(container)) track(container);
     Seg seg(container, Ctx{});
-    walk(html, html + len, seg, Style{}, false);
+    walk(html, html + len, seg, plainStyle(), false);
     seg.flush();
     collapseOut(container);
 }
