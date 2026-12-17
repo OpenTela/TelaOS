@@ -10,14 +10,23 @@ trees of every screen (the same pixels over another tree: changed unseen), and w
 
     out/report.md        the PR comment: what changed, in words and in pictures
                          (images from --image-url, if given), the watch's memory on every
-                         screen, how much C is left in src/, how the pages of JUDGED lay out
-                         against Chromium (judge.py), and with --pages N: N random pages
-                         through both builds (sim_pages.py)
+                         screen, what the screens redraw at rest (idle_report.py), how much C
+                         is left in src/, how the pages of JUDGED lay out
+                         against Chromium (judge.py), without the watch style and with it
+                         (STYLED: JUDGED with /system/tela.css), how the animations of ANIMATED move
+                         against it (anim_judge.py), and with --pages N: N random pages
+                         through both builds (sim_pages.py) and N random pages of plain
+                         HTML and CSS laid out by both and by Chromium (judge_pages.py)
     out/judge.json       the judge's verdict on every element of those pages
+    out/judge_tela.json  and with the watch style
+    out/fixtures/        the fixtures the screens are shot with: sim/tests/fixtures and STYLED
+    out/anim_judge.json  and on every value of those animations, frame by frame
     out/publish/         before/ after/ diff/ — only the screens that changed
     out/status.json      machine-readable summary
     out/shots-base/ out/shots-head/ out/tests/   everything, for artifacts (a .png and the
-                         widget tree .json of every screen)
+                         widget tree .json of every screen, and .idle.json: what it redrew
+                         at rest)
+    out/anim-base/ out/anim-head/   the frames of the animations (the robot's trees)
 
 Exit code 1 if --head does not build or a robot test fails. A changed screen is not a
 failure: it is what a reviewer looks at. Python standard library only; the judge takes
@@ -37,7 +46,10 @@ import zlib
 from pathlib import Path
 
 from code_meter import measure as measure_code, summary as code_summary
+import anim_judge
+import idle_report
 import judge
+import judge_pages
 import mem_report
 import sim_pages
 from tree_diff import describe
@@ -47,32 +59,71 @@ SAME_TREE = "Виджеты те же — изменились только цв
 BOOT_MS = 500     # virtual ms before the first command: the launcher is up
 LAUNCH_MS = 1000  # after "app launch": the app's default page is drawn
 NAV_MS = 400      # after "ui nav": the page is drawn
+IDLE_MS = 2000    # after each screen's picture: at rest, what it redraws by itself (idle_report.py)
+BASE_STACK = 1 << 20  # the base's simulator: a stack of a megabyte (roomy())
 MAX_ROWS = 30     # screens with pictures in the comment; the rest by name
 JUDGED = "html_tags"  # the fixture app whose pages Chromium judges (judge.py)
+STYLED = judge.STYLED  # JUDGED with the watch style: a <link> to /system/tela.css in its <app>
+ANIMATED = "anim_tags"  # and whose animations it judges, frame by frame (anim_judge.py)
+STYLED_TITLE = (f"**Со стилем часов:** {JUDGED} и `/system/tela.css` против Chromium с тем же файлом, "
+                f"рамки элементов ±{judge.TOLERANCE} px")
 
 
 # ============ Firmware: build, list apps, run ============
 
-def build(sim_dir, telaos_dir, build_dir, log):
-    """Configure and build telaos_sim for telaos_dir; returns the binary or None."""
+def styled_fixtures(fixtures, out):
+    """out/fixtures: the fixtures and one more app, STYLED — JUDGED, its <app> linking the watch
+    style first, as an app would (its own CSS after it wins). Its screens are shot and judged as
+    JUDGED's are, so the report shows the style on every tag, and against Chromium"""
+    copy = Path(out) / "fixtures"
+    shutil.rmtree(copy, ignore_errors=True)
+    shutil.copytree(fixtures, copy)
+    app = copy / "apps" / STYLED
+    shutil.copytree(copy / "apps" / JUDGED, app)
+    (app / f"{JUDGED}.bax").rename(app / f"{STYLED}.bax")
+    bax = app / f"{STYLED}.bax"
+    link = '\n  <link rel="stylesheet" href="/system/tela.css">'
+    text, n = re.subn(r"(<app\b[^>]*>)", lambda m: m.group(1) + link, bax.read_text("utf-8"), count=1)
+    if n != 1:
+        raise ValueError(f"{bax}: no <app>")
+    bax.write_bytes(text.encode("utf-8"))
+    return copy
+
+
+def executable(build_dir):
+    return Path(build_dir) / ("telaos_sim.exe" if os.name == "nt" else "telaos_sim")
+
+
+def build(sim_dir, telaos_dir, build_dir, log, options=()):
+    """Configure and build telaos_sim for telaos_dir; returns the binary or None.
+    options: more cmake -D..., -DTELA_SIM_ASAN=ON say (sim_asan.py)"""
     cfg = ["cmake", "-S", str(sim_dir), "-B", str(build_dir), f"-DTELAOS_DIR={telaos_dir}",
-           "-DCMAKE_BUILD_TYPE=Release"]
+           "-DCMAKE_BUILD_TYPE=Release", *options]
     if shutil.which("ccache"):
         cfg += ["-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"]
     if shutil.which("ninja"):
         cfg += ["-G", "Ninja"]
-    with open(log, "w") as f:
+    with open(log, "w", encoding="utf-8") as f:
         for cmd in (cfg, ["cmake", "--build", str(build_dir), "-j", str(os.cpu_count() or 2)]):
             f.write("$ " + " ".join(cmd) + "\n")
             f.flush()
             if subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT).returncode != 0:
                 return None
-    binary = Path(build_dir) / "telaos_sim"
+    binary = executable(build_dir)
     return binary if binary.exists() else None
 
 
+def roomy(binary):
+    """The base's simulator on a stack of a megabyte, not on 4/5 of its watch's: the base is drawn to
+    be compared with, and it may need more stack than its watch has (the PR that fixes that, say).
+    Its trees still say how much it used (sim/sim_stack.h)."""
+    return (str(binary), "--stack", str(BASE_STACK))
+
+
 def run_sim(binary, out_dir, script=None, run=None, extra_data=None, timeout=300):
-    cmd = [str(binary), "--headless", "--out", str(out_dir)]
+    """Run a simulator path or an executable with preset arguments."""
+    cmd = list(binary) if isinstance(binary, (tuple, list)) else [str(binary)]
+    cmd += ["--headless", "--out", str(out_dir)]
     if extra_data and Path(extra_data).is_dir():
         cmd += ["--extra-data", str(extra_data)]
     if script:
@@ -135,8 +186,9 @@ def bax_pages(app, roots):
 
 
 def snap(name):
-    """The picture of a screen and its widget tree, taken at the same moment."""
-    return [f"shot {name}", f"tree {name}"]
+    """The picture of a screen and its widget tree, taken at the same moment; then IDLE_MS
+    without a touch, and what the screen redrew by itself meanwhile."""
+    return [f"shot {name}", f"tree {name}", f"idle {name} {IDLE_MS}"]
 
 
 def screens_script(app, first, pages):
@@ -159,9 +211,9 @@ def shoot(binary, roots, extra_data, out_dir, work):
     def one(job):
         name, text = job
         script = work / f"{name}.sim"
-        script.write_text(text)
+        script.write_text(text, encoding="utf-8")
         rc, log = run_sim(binary, out_dir, script=script, extra_data=extra_data)
-        (work / f"{name}.log").write_text(log)
+        (work / f"{name}.log").write_text(log, encoding="utf-8")
         return name, rc
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as ex:
@@ -169,12 +221,19 @@ def shoot(binary, roots, extra_data, out_dir, work):
     return [name for name, rc in results if rc != 0]
 
 
+def anim_frames(binary, fixtures, out_dir):
+    """The frames of ANIMATED's animations into out_dir (anim_judge.py); the pages the simulator
+    stopped on"""
+    return anim_judge.shoot(Path(fixtures) / "apps" / ANIMATED, out_dir,
+                            lambda script, out: run_sim(binary, out, script=script, extra_data=fixtures))
+
+
 def run_tests(binary, tests_dir, extra_data, out_dir):
     results = []
     for script in sorted(Path(tests_dir).glob("*.sim")):
         shots = out_dir / script.stem
         rc, log = run_sim(binary, shots, script=script, extra_data=extra_data)
-        (out_dir / f"{script.stem}.log").write_text(log)
+        (out_dir / f"{script.stem}.log").write_text(log, encoding="utf-8")
         m = re.search(r"robot: (\d+) passed, (\d+) failed", log)
         passed, failed = (int(m.group(1)), int(m.group(2))) if m else (0, 1)
         fails = [l.split("✗", 1)[1].strip() for l in log.splitlines() if "✗" in l]
@@ -382,7 +441,11 @@ def report(entries, tests, meta, url):
     if meta.get("code"):
         out += [code_summary(*meta["code"]), ""]
     out += meta.get("judge", [])
+    out += meta.get("judge_tela", [])
+    out += meta.get("judge_pages", [])
+    out += meta.get("motion", [])
     out += meta.get("memory", [])
+    out += meta.get("idle", [])
     out += meta.get("pages", [])
 
     in_words = [e for e in changed if e.get("changes")]
@@ -442,7 +505,8 @@ def main():
     head = Path(args.head).resolve()
     base = Path(args.base).resolve() if args.base else None
     out = Path(args.out).resolve()
-    shutil.rmtree(out / "publish", ignore_errors=True)
+    for old in ("publish", "anim-head", "anim-base"):  # nothing of an earlier run is judged again
+        shutil.rmtree(out / old, ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)
     sim_dir = Path(args.sim).resolve() if args.sim else head / "sim"
     fixtures = sim_dir / "tests" / "fixtures"
@@ -450,11 +514,11 @@ def main():
     print("[screens] building the simulator for head ...", flush=True)
     head_bin = build(sim_dir, head, out / "build-head", out / "build-head.log")
     if not head_bin:
-        sys.stdout.write((out / "build-head.log").read_text()[-4000:])
+        sys.stdout.write((out / "build-head.log").read_text("utf-8", errors="replace")[-4000:])
         print("[screens] head does not build", flush=True)
         (out / "status.json").write_text(json.dumps({"ok": False, "head_built": False}))
         (out / "report.md").write_text(f"{MARKER}\n## Экраны в симуляторе\n\n❌ PR не собирается в симуляторе: "
-                                      "лог — в артефакте `sim-screens`.\n")
+                                      "лог — в артефакте `sim-screens`.\n", encoding="utf-8")
         return 1
     base_bin = None
     if base:
@@ -462,17 +526,27 @@ def main():
         base_bin = build(sim_dir, base, out / "build-base", out / "build-base.log")
         if not base_bin:
             print("[screens] base does not build: showing head screens only", flush=True)
+        else:
+            base_bin = roomy(base_bin)
 
     print("[screens] shooting every screen ...", flush=True)
-    head_errors = shoot(head_bin, [head / "data", fixtures], fixtures, out / "shots-head", out / "work-head")
+    styled = styled_fixtures(fixtures, out)
+    head_errors = shoot(head_bin, [head / "data", styled], styled, out / "shots-head", out / "work-head")
     if base_bin:
-        shoot(base_bin, [base / "data", fixtures], fixtures, out / "shots-base", out / "work-base")
+        shoot(base_bin, [base / "data", styled], styled, out / "shots-base", out / "work-base")
+    print("[screens] frames of the animations ...", flush=True)
+    anim_errors = anim_frames(head_bin, fixtures, out / "anim-head")
+    if base_bin:
+        anim_frames(base_bin, fixtures, out / "anim-base")
 
     print("[screens] robot tests ...", flush=True)
     tests = run_tests(head_bin, sim_dir / "tests", fixtures, out / "tests")
     for name in head_errors:
         tests.append({"name": f"screens:{name}", "passed": 0, "failed": 1, "ok": False,
                       "errors": ["the simulator stopped (see work-head/%s.log)" % name]})
+    for page in anim_errors:
+        tests.append({"name": f"anim:{page}", "passed": 0, "failed": 1, "ok": False,
+                      "errors": ["the simulator stopped (see anim-head/%s.log)" % page]})
 
     print("[screens] comparing ...", flush=True)
     entries = compare(out / "shots-base", out / "shots-head", out / "publish")
@@ -484,12 +558,31 @@ def main():
     print("[screens] Chromium judges the pages of %s ..." % JUDGED, flush=True)
     verdict, verdict_base = judge.check(fixtures / "apps" / JUDGED, out / "shots-head", out / "shots-base")
     if verdict:
-        (out / "judge.json").write_text(json.dumps(verdict, indent=1, ensure_ascii=False))
+        (out / "judge.json").write_text(json.dumps(verdict, indent=1, ensure_ascii=False), encoding="utf-8")
+    print("[screens] ... and with the watch style, %s ..." % STYLED, flush=True)
+    styled_verdict, styled_base = judge.check(styled / "apps" / STYLED, out / "shots-head", out / "shots-base",
+                                              system=head / "data" / "system")
+    if styled_verdict:
+        (out / "judge_tela.json").write_text(json.dumps(styled_verdict, indent=1, ensure_ascii=False), encoding="utf-8")
+    random_judged = (None, None)
+    if args.pages:
+        print(f"[screens] Chromium judges {args.pages} random pages of plain HTML ...", flush=True)
+        random_judged = judge_pages.check(head_bin, out / "judge-pages", args.pages, args.pages_seed, base_bin)
+    print("[screens] Chromium judges the animations of %s ..." % ANIMATED, flush=True)
+    motion, motion_base = anim_judge.check(fixtures / "apps" / ANIMATED, out / "anim-head", out / "anim-base")
+    if motion:
+        (out / "anim_judge.json").write_text(json.dumps(motion, indent=1, ensure_ascii=False))
     mem_base, mem_head = mem_report.load(out / "shots-base"), mem_report.load(out / "shots-head")
+    idle_base, idle_head = idle_report.load(out / "shots-base"), idle_report.load(out / "shots-head")
     meta = {"base": args.base_label, "head": args.head_label, "base_built": base_bin is not None or not base,
             "code": code, "memory": mem_report.lines(mem_base, mem_head),
-            "judge": judge.lines(verdict, verdict_base) or judge.unmeasured(), "pages": sim_pages.lines(pages)}
-    (out / "report.md").write_text(report(entries, tests, meta, args.image_url.rstrip("/")))
+            "idle": idle_report.lines(idle_base, idle_head),
+            "judge": judge.lines(verdict, verdict_base) or judge.unmeasured(),
+            "judge_tela": judge.lines(styled_verdict, styled_base, title=STYLED_TITLE),
+            "judge_pages": judge_pages.lines(*random_judged),
+            "motion": anim_judge.lines(motion, motion_base) or anim_judge.unmeasured(),
+            "pages": sim_pages.lines(pages)}
+    (out / "report.md").write_text(report(entries, tests, meta, args.image_url.rstrip("/")), encoding="utf-8")
     ok = all(t["ok"] for t in tests)
     counts = {s: sum(1 for e in entries if e["status"] == s)
               for s in ("changed", "unseen", "added", "removed", "same")}
@@ -497,8 +590,15 @@ def main():
                                                  "screens": counts, "tests": tests, "entries": entries,
                                                  "code": {"head": code[0], "base": code[1]},
                                                  "memory": {"head": mem_head, "base": mem_base},
+                                                 "idle": {"head": idle_head, "base": idle_base},
                                                  "judge": {"head": judge.summary(verdict),
                                                            "base": judge.summary(verdict_base)},
+                                                 "judge_tela": {"head": judge.summary(styled_verdict),
+                                                                "base": judge.summary(styled_base)},
+                                                 "judge_pages": {"head": judge.summary(random_judged[0]),
+                                                                 "base": judge.summary(random_judged[1])},
+                                                 "motion": {"head": anim_judge.summary(motion),
+                                                            "base": anim_judge.summary(motion_base)},
                                                  "pages": sim_pages.summary(pages)},
                                                 indent=1, ensure_ascii=False))
     print(f"[screens] {counts} · tests " + ", ".join(f"{t['name']} {t['passed']}/{t['failed']}" for t in tests))

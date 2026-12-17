@@ -4,7 +4,7 @@
 #include <vector>
 
 /**
- * BfEngine - Brainfuck interpreter for EvolutionOS.
+ * BfEngine - Brainfuck interpreter for TelaOS.
  * 
  * Output ('.' command) writes to state._stdout.
  * Input (',' command) reads from state._stdin (default: zeros).

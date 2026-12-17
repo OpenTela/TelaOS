@@ -397,15 +397,23 @@ static void parse_script(const UI::ParsedElement& root) {
     }
 }
 
-// Parse <style> section
+// <style> and <link rel="stylesheet"> of <app>, in their order: of two rules alike, the later one
+// wins, as in a browser. Of the <style> sections, the first one counts, as before
 static void parse_style(const UI::ParsedElement& root) {
-    auto style = root.find("style");
-    if (!style) return;
-    
-    // Get CSS content
-    if (!style->text.empty()) {
-        UI::Css::instance().parse(style->text);
-        LOG_D(Log::UI, "style: parsed CSS");
+    bool styled = false;
+    for (const UI::ParsedElement& child : root.children) {
+        if (child.is("link")) {
+            HtmlFlow::linkStylesheet(child.get("rel"), child.get("href"), child.get("media"),
+                                     child.has("disabled"));
+            continue;
+        }
+        if (!child.is("style") || styled)
+            continue;
+        styled = true;
+        if (!child.text.empty()) {
+            UI::Css::instance().parse(child.text);
+            LOG_D(Log::UI, "style: parsed CSS");
+        }
     }
 }
 
@@ -850,8 +858,9 @@ static P::String expand_all_templates(const P::String& html) {
     return result;
 }
 
-// Full pre-expansion: @for first, then templates, repeat until stable
-static P::String preprocess_html(const char* html, int len) {
+// Full pre-expansion: @for first, then templates, repeat until stable. Not inlined into
+// parse_children: its strings would be on the stack at every level of a page (sim_stack.h)
+__attribute__((noinline)) static P::String preprocess_html(const char* html, int len) {
     P::String current(html, len);
     
     // Max iterations to prevent infinite loops
@@ -1334,6 +1343,26 @@ static bool isInsideGroup(const char* html, const char* pos) {
     return false;
 }
 
+// html {} and body {} on a page, as a browser puts them on its canvas: the background (unless
+// the page has its own bgcolor=""), square, and the color its text inherits, TelaOS widgets' and
+// HTML's. After the page's content: a <style> or <link> in it counts too, as it does for what
+// comes after it
+static void apply_canvas(lv_obj_t* page, std::string_view attrs) {
+    const UI::Css::Canvas c = UI::Css::instance().canvas();
+    const bool own = !getAttr(attrs.data(), attrs.data() + attrs.size(), "bgcolor").empty();
+    if (c.hasBackground && !own) {
+        lv_obj_set_style_bg_color(page, lv_color_hex(c.background), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(page, c.backgroundOpa, LV_PART_MAIN);
+        lv_obj_set_style_radius(page, 0, LV_PART_MAIN);
+    }
+    if (c.hasColor) {
+        lv_obj_set_style_text_color(page, lv_color_hex(c.color), LV_PART_MAIN);
+        if (c.colorOpa < LV_OPA_COVER)
+            lv_obj_set_style_text_opa(page, c.colorOpa, LV_PART_MAIN);
+        HtmlFlow::setTextColor(page, c.color, c.colorOpa);
+    }
+}
+
 // Create a fullscreen transparent page container
 static lv_obj_t* createPageObj(lv_obj_t* parent) {
     lv_obj_t *scr = lv_obj_create(parent);
@@ -1492,6 +1521,15 @@ const char* ui_get_current_page_id() {
 //   <tab title="Preview">...widgets...</tab>
 // </tabs>
 
+// When a scroll of the tabs ends, LVGL finds the tab it ended on by dividing by the width of their
+// content (lv_tabview.c, cont_scroll_end_event_cb). Tabs laid out 0 wide (100% of a table cell as
+// wide as its content) would divide by zero: an exception that restarts the watch. Before LVGL's
+// handler, this one skips it then: with no room there is no tab to find
+static void tabsWithoutRoom(lv_event_t* e) {
+    lv_obj_t* cont = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
+    if (lv_obj_get_content_width(cont) <= 0 || lv_obj_get_content_height(cont) <= 0) lv_event_stop_processing(e);
+}
+
 void create_tabs(const char* astart, const char* aend, const char* content, lv_obj_t* parent) {
     using namespace UI::XmlUtils;
     
@@ -1531,6 +1569,10 @@ void create_tabs(const char* astart, const char* aend, const char* content, lv_o
     
     // Style content area
     lv_obj_t* cont = lv_tabview_get_content(tv);
+    if (cont) {
+        lv_obj_add_event_cb(cont, tabsWithoutRoom, static_cast<lv_event_code_t>(LV_EVENT_SCROLL_END | LV_EVENT_PREPROCESS),
+                            nullptr);
+    }
     if (!bgcolorAttr.empty()) {
         uint32_t bgc = parse_color(bgcolorAttr.c_str());
         lv_obj_set_style_bg_color(cont, lv_color_hex(bgc), 0);
@@ -1618,12 +1660,22 @@ bool needsExpansion(std::string_view html) {
 // Id for an element the author left without one, when the engine must find it later
 P::String autoId(std::string_view prefix, int n) {
     P::String id(prefix);
-    id += P::String(std::to_string(n));
+    UI::StringUtils::appendInt(id, n);  // std::to_string of the watch's GCC 8 is vsnprintf
     return id;
 }
 
-// <div>: a general container; flex= lays its children out in a row or a column
-void build_div(const UI::StartTag& tag, const P::String& content, lv_obj_t* host, lv_obj_t* parent) {
+// What build_div keeps for the content of a <div>: the rest is done before the content is built
+struct DivBox {
+    lv_obj_t* container = nullptr;
+    bool flex = false;             // flex= given: the content is not an HTML flow of its own
+    bool stretchChildren = false;  // align="stretch"
+    bool stretchIsWidth = false;
+};
+
+// A <div> without its content: the container, its attributes, CSS and element. Not inlined into
+// build_div: its strings are gone before the content builds, as the content's own will be. A page
+// nests, and every level of it would hold them on the stack (sim_stack.h)
+__attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* host, lv_obj_t* parent) {
     const UI::Attrs& a = tag.attrs;
     lv_obj_t *container = lv_obj_create(host);
     lv_obj_remove_style_all(container);
@@ -1760,11 +1812,23 @@ void build_div(const UI::StartTag& tag, const P::String& content, lv_obj_t* host
     LOG_I(Log::UI, "<div> id=%s flex=%s", idAttr.empty() ? "-" : idAttr.c_str(),
              flexAttr.empty() ? "-" : flexAttr.c_str());
 
+    return DivBox{container, !flexAttr.empty(), stretchChildren, stretchIsWidth};
+}
+
+// <div>: a general container; flex= lays its children out in a row or a column
+void build_div(const UI::StartTag& tag, const P::String& content, lv_obj_t* host, lv_obj_t* parent) {
+    const UI::Attrs& a = tag.attrs;
+    const DivBox box = make_div(tag, host, parent);
+    lv_obj_t* const container = box.container;
+    const bool stretchChildren = box.stretchChildren;
+    const bool stretchIsWidth = box.stretchIsWidth;
+
     if (!content.empty()) {
         UI::CssScope inside("div", a.text(), std::string_view(content.c_str(), content.length()));  // .card label {}
         // Direct text (<div>Hello</div>) used to be dropped; render it as HTML flow
         if (HtmlFlow::hasFlowContent(content.c_str(), content.length())) {
-            if (flexAttr.empty()) HtmlFlow::makeFlow(container);
+            if (!box.flex)
+                HtmlFlow::makeFlow(container);
             HtmlFlow::renderContent(content.c_str(), content.length(), container);
         } else {
             parse_children(content.c_str(), content.length(), container);
@@ -1786,8 +1850,9 @@ void build_div(const UI::StartTag& tag, const P::String& content, lv_obj_t* host
     }
 }
 
-// <table>, <tr>, <td>: a table is a column of rows, a row is a row of cells
-void build_table_part(const UI::StartTag& tag, const P::String& content, lv_obj_t* host, lv_obj_t* parent) {
+// <table>, <tr>, <td> without their content: the container, its size, CSS and element. Not inlined
+// into build_table_part, for the reason of make_div
+__attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_obj_t* host, lv_obj_t* parent) {
     using UI::TagId;
     const UI::Attrs& a = tag.attrs;
     lv_obj_t *container = lv_obj_create(host);
@@ -1912,6 +1977,15 @@ void build_table_part(const UI::StartTag& tag, const P::String& content, lv_obj_
              idAttr.empty() ? "-" : idAttr.c_str(),
              classAttr.empty() ? "-" : classAttr.c_str(),
              visAttr.empty() ? "-" : visAttr.c_str());
+
+    return container;
+}
+
+// <table>, <tr>, <td>: a table is a column of rows, a row is a row of cells
+void build_table_part(const UI::StartTag& tag, const P::String& content, lv_obj_t* host, lv_obj_t* parent) {
+    using UI::TagId;
+    const UI::Attrs& a = tag.attrs;
+    lv_obj_t* const container = make_table_part(tag, host, parent);
 
     // Recursive parse children; direct cell text (<td>Moscow</td>) renders as HTML flow
     if (!content.empty()) {
@@ -2255,9 +2329,12 @@ int ui_html_render_internal(const char *html) {
     for (int i = 0; i < content_count; i++) {
         LOG_I(Log::UI, "  page[%d]: len=%d parent=%p", i, contents[i].len, contents[i].parent);
         UI::Dom::element(contents[i].parent, "page", contents[i].attrs);
-        UI::CssScope page("page", contents[i].attrs,  // #settings button {} sees its page
-                          std::string_view(contents[i].start, static_cast<size_t>(contents[i].len)));
-        parse_children(contents[i].start, contents[i].len, contents[i].parent);
+        {
+            UI::CssScope page("page", contents[i].attrs,  // #settings button {} sees its page
+                              std::string_view(contents[i].start, static_cast<size_t>(contents[i].len)));
+            parse_children(contents[i].start, contents[i].len, contents[i].parent);
+        }
+        apply_canvas(contents[i].parent, contents[i].attrs);
     }
     UI::Dom::end();
     

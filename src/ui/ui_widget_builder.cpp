@@ -26,10 +26,14 @@
 #include "utils/string_utils.h"
 #include "utils/log_config.h"
 #include <algorithm>
+#include <array>
 #include <string>
 #include <cctype>
 
 #include "esp_heap_caps.h"
+#if !defined(LVGL_MOCK_ENABLED)
+#include "src/core/lv_obj_event_private.h"  // lv_hit_test_info_t: the point of a hit test and its answer
+#endif
 
 static const char* TAG = "ui_builder";
 
@@ -55,7 +59,7 @@ namespace Defaults {
 
 // ============ Helpers ============
 
-static P::String resolve_resource_path(const P::String& src) {
+P::String resolve_resource_path(const P::String& src) {
     if (src.empty()) return src;
     
     // Already absolute path (starts with / or A:)
@@ -65,8 +69,10 @@ static P::String resolve_resource_path(const P::String& src) {
     
     // Relative path - prepend app resources folder
     if (!g_core.app().appPath().empty()) {
-        char buf[128]; snprintf(buf, sizeof(buf), "%s/resources/%s", g_core.app().appPath().c_str(), src.c_str());
-        return buf;
+        P::String path = g_core.app().appPath();  // not snprintf: a widget is built deep in the stack
+        path += "/resources/";
+        path += src;
+        return path;
     }
     
     return src;
@@ -111,6 +117,55 @@ static CommonAttrs parseCommonAttrs(const char *astart, const char *aend) {
 // Auto-generate id if needed for dynamic bindings
 // Static disabled, disabled="true" / disabled="1" (no binding): grey the widget out at
 // creation time. Dynamic "{var}" initial state is handled in addElement().
+// ---- The finger's room around a control (ClickArea) ----
+// LVGL gives a point to the last control that has it in its room, so the room of a neighbour took
+// a tap right on a small button (two browser-sized buttons, one under the other). In HTML a point
+// in the room and off the control is the control's only when no other control is right under it.
+// Apps without HTML keep LVGL's hit test, and their memory: the check is an event callback each
+#if !defined(LVGL_MOCK_ENABLED)
+static bool s_onlyRightOn = false;  // while the control right under a point is looked for
+
+static bool isAncestorOf(const lv_obj_t* a, const lv_obj_t* o) {
+    for (const lv_obj_t* p = o ? lv_obj_get_parent(o) : nullptr; p; p = lv_obj_get_parent(p)) {
+        if (p == a) return true;
+    }
+    return false;
+}
+
+static void roomHitTest(lv_event_t* e) {
+    lv_hit_test_info_t* hit = lv_event_get_hit_test_info(e);
+    lv_obj_t* self = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
+    lv_area_t a;
+    lv_obj_get_coords(self, &a);
+    const lv_point_t* pt = hit->point;
+    if (pt->x >= a.x1 && pt->x <= a.x2 && pt->y >= a.y1 && pt->y <= a.y2) return;  // right on it
+    if (s_onlyRightOn) {
+        hit->res = false;
+        return;
+    }
+    s_onlyRightOn = true;
+    lv_point_t p = *hit->point;
+    lv_display_t* d = lv_obj_get_display(self);
+    lv_obj_t* under = lv_indev_search_obj(lv_display_get_layer_top(d), &p);
+    if (!under) under = lv_indev_search_obj(lv_display_get_screen_active(d), &p);
+    s_onlyRightOn = false;
+    // another control right there takes it; the page or a box this one is in does not
+    if (under && under != self && !isAncestorOf(under, self)) hit->res = false;
+}
+#endif
+
+// html: a control HTML lays out (HtmlFlow::browserSized(), or right in a flow box)
+void fingerRoom(lv_obj_t* o, int px, bool html) {
+    lv_obj_set_ext_click_area(o, px);
+#if !defined(LVGL_MOCK_ENABLED)
+    if (!html) return;
+    lv_obj_add_flag(o, LV_OBJ_FLAG_ADV_HITTEST);
+    lv_obj_add_event_cb(o, roomHitTest, LV_EVENT_HIT_TEST, nullptr);
+#else
+    (void)html;
+#endif
+}
+
 static void applyStaticDisabled(lv_obj_t* obj, const CommonAttrs& attrs) {
     if (attrs.disabledNow) lv_obj_add_state(obj, LV_STATE_DISABLED);
 }
@@ -139,8 +194,8 @@ static void forget_widget_state(lv_event_t* e) {
 static void ensureId(CommonAttrs& attrs, const char* prefix, bool hasDynamicContent = false) {
     if (attrs.id.empty() && (hasDynamicContent || attrs.hasDynamicClass || attrs.hasDynamicVisible || attrs.hasDynamicDisabled)) {
         static int auto_id = 0;
-        char buf[32]; snprintf(buf, sizeof(buf), "%s%d", prefix, auto_id++);
-        attrs.id = buf;
+        attrs.id = prefix;
+        UI::StringUtils::appendInt(attrs.id, auto_id++);  // not snprintf: a widget is built deep in the stack
     }
 }
 
@@ -976,7 +1031,26 @@ void create_button(const char *astart, const char *aend, const char *content, lv
     
     _unique_id(btn, attrs.id.c_str());  // For testing mock
     
-    lv_obj_set_ext_click_area(btn, ClickArea::BUTTON);
+    // A button HTML lays out (in a line of text, or a block of an HTML page), as a browser's:
+    // 13.33px text (drawn at 14), 1px 6px of padding, a 2px border (transparent: the button's
+    // color shows through it). CSS comes after it. One placed by x, y or align, or in a TelaOS
+    // container's own layout, stays as TelaOS draws it
+    const bool browser = (HtmlFlow::browserSized() || HtmlFlow::inFlow(parent)) && getAttr(astart, aend, "x").empty() &&
+                         getAttr(astart, aend, "y").empty() && align.empty();
+    fingerRoom(btn, ClickArea::BUTTON, browser);  // a browser-sized one has it too
+    if (browser) {
+        lv_obj_set_style_text_font(btn, UI::Font::get(14), LV_PART_MAIN);
+        lv_obj_set_style_pad_left(btn, 6, LV_PART_MAIN);
+        lv_obj_set_style_pad_right(btn, 6, LV_PART_MAIN);
+        lv_obj_set_style_pad_top(btn, 1, LV_PART_MAIN);
+        lv_obj_set_style_pad_bottom(btn, 1, LV_PART_MAIN);
+        lv_obj_set_style_border_width(btn, 2, LV_PART_MAIN);
+        lv_obj_set_style_border_opa(btn, LV_OPA_TRANSP, LV_PART_MAIN);
+        // its text in the button's font, not in the label's own 16px: CSS sizes the button
+        if (widget.label.handle && fontSize == 0) {
+            lv_obj_remove_local_style_prop(widget.label.handle, LV_STYLE_TEXT_FONT, LV_PART_MAIN);
+        }
+    }
     
     // 1. CSS cascade (tag < .class < tag.class < #id)
     {
@@ -1006,9 +1080,10 @@ void create_button(const char *astart, const char *aend, const char *content, lv
         }
     }
     
-    // Apply HTML default font on label, then override if font attr specified
+    // Apply HTML default font on label, then override if font attr specified (a browser-sized
+    // button's label takes the button's font: its 14px, or its CSS)
     if (widget.label.handle) {
-        lv_obj_set_style_text_font(widget.label.handle, UI::Font::get(), LV_PART_MAIN);
+        if (!browser) lv_obj_set_style_text_font(widget.label.handle, UI::Font::get(), LV_PART_MAIN);
         if (fontSize > 0) {
             widget.label.applyFont(fontSize);
         }
@@ -1103,7 +1178,7 @@ void create_switch(const char *astart, const char *aend, lv_obj_t *parent) {
     widget.create(parent);
     auto *sw = widget.handle;
     
-    lv_obj_set_ext_click_area(sw, ClickArea::SWITCH);
+    fingerRoom(sw, ClickArea::SWITCH, HtmlFlow::browserSized() || HtmlFlow::inFlow(parent));
     
     // CSS first, then inline overrides
     {
@@ -1124,6 +1199,22 @@ void create_switch(const char *astart, const char *aend, lv_obj_t *parent) {
     int idx = g_core.app().addElement(sd);
     
     widget.on(LV_EVENT_VALUE_CHANGED, switch_event_handler, idx);
+}
+
+// A range HTML lays out, as Chromium has it with the watch's font: 129x16 (w= keeps its width),
+// a margin of 2px. LVGL draws a slider's track and filling in the whole box: transform_height
+// draws them 4px high in its middle; the knob, as high as the box, is 16
+static void browserRange(lv_obj_t* s, bool ownWidth) {
+    if (!ownWidth)
+        lv_obj_set_width(s, 129);
+    lv_obj_set_height(s, 16);
+    lv_obj_set_style_margin_top(s, 2, LV_PART_MAIN);
+    lv_obj_set_style_margin_right(s, 2, LV_PART_MAIN);
+    lv_obj_set_style_margin_bottom(s, 2, LV_PART_MAIN);
+    lv_obj_set_style_margin_left(s, 2, LV_PART_MAIN);
+    lv_obj_set_style_transform_height(s, -6, LV_PART_MAIN);
+    lv_obj_set_style_transform_height(s, -6, LV_PART_INDICATOR);
+    lv_obj_set_style_pad_all(s, 0, LV_PART_KNOB);
 }
 
 void create_slider(const char *astart, const char *aend, lv_obj_t *parent) {
@@ -1158,7 +1249,15 @@ void create_slider(const char *astart, const char *aend, lv_obj_t *parent) {
     widget.create(parent);
     auto *slider = widget.handle;
     
+    // as before: a slider's own hit test (LV_OBJ_FLAG_ADV_HITTEST) would take only its knob
     lv_obj_set_ext_click_area(slider, ClickArea::SLIDER);
+
+    // A range HTML lays out (<input type="range">, or a slider in a line of text) is a browser's;
+    // one placed by x or y stays as TelaOS draws it
+    const bool browser = (HtmlFlow::browserSized() || HtmlFlow::inFlow(parent)) && getAttr(astart, aend, "x").empty() &&
+                         getAttr(astart, aend, "y").empty();
+    if (browser)
+        browserRange(slider, !getAttr(astart, aend, "w").empty());
     
     // CSS first, then inline overrides
     {
@@ -1184,6 +1283,53 @@ void create_slider(const char *astart, const char *aend, lv_obj_t *parent) {
     
     widget.on(LV_EVENT_VALUE_CHANGED, slider_event_handler, idx);
     widget.on(LV_EVENT_RELEASED, slider_event_handler, idx);
+}
+
+// HTML's size=, cols=, rows=: a whole number above 0, or else the default
+static int htmlCount(const char* astart, const char* aend, const char* name, int def) {
+    const int n = getAttrInt(astart, aend, name, def);
+    return n > 0 ? n : def;
+}
+
+// A field HTML lays out, as Chromium draws it with the watch's font: 13.33px text (drawn at 14);
+// a text input 1px 2px of padding in a 2px border, 8px a character of size= (20) and 50 more, 21
+// high; a textarea 2px in 1px, 8px a character of cols= (20) and 22 more, 15 a line of rows= (2)
+// and 6 more. CSS comes after it
+static int32_t browserField(lv_obj_t* ta, bool multiline, const char* astart, const char* aend) {
+    lv_obj_set_style_text_font(ta, UI::Font::get(14), LV_PART_MAIN);
+    lv_obj_set_style_border_width(ta, multiline ? 1 : 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_left(ta, 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_right(ta, 2, LV_PART_MAIN);
+    // a line of LVGL's 14px is 2px higher than Chromium's: the one line of an input takes them
+    // from its padding, so the text stays whole in the same 21px
+    lv_obj_set_style_pad_top(ta, multiline ? 2 : 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(ta, multiline ? 2 : 0, LV_PART_MAIN);
+    const int32_t h = multiline ? 15 * htmlCount(astart, aend, "rows", 2) + 6 : 21;
+    if (multiline)
+        lv_obj_set_size(ta, 8 * htmlCount(astart, aend, "cols", 20) + 22, h);
+    else
+        lv_obj_set_size(ta, 8 * htmlCount(astart, aend, "size", 20) + 50, h);
+    return h;
+}
+
+// A field whose font CSS changed (font-size): as high as a browser makes it with that font, its
+// lines (rows=, or one) and its padding and border. LVGL's line of a font is a browser's, but for
+// the 14px that stands for a browser's 13.33px (browserField): a field in it keeps its size
+static void fieldHeightForFont(lv_obj_t* ta, bool multiline, const char* astart, const char* aend) {
+    const lv_font_t* font = lv_obj_get_style_text_font(ta, LV_PART_MAIN);
+    if (!font || font == UI::Font::get(14))
+        return;
+    // the one line of a field gave its 1px above and below to LVGL's taller 14px: in a font of its
+    // own it has them back, unless CSS gave it a padding
+    const bool lent = lv_obj_get_style_pad_top(ta, LV_PART_MAIN) == 0 && lv_obj_get_style_pad_bottom(ta, LV_PART_MAIN) == 0;
+    if (!multiline && lent) {
+        lv_obj_set_style_pad_top(ta, 1, LV_PART_MAIN);
+        lv_obj_set_style_pad_bottom(ta, 1, LV_PART_MAIN);
+    }
+    const int32_t lines = multiline ? htmlCount(astart, aend, "rows", 2) : 1;
+    const int32_t border = lv_obj_get_style_border_width(ta, LV_PART_MAIN);
+    lv_obj_set_height(ta, lines * lv_font_get_line_height(font) + lv_obj_get_style_pad_top(ta, LV_PART_MAIN) +
+                              lv_obj_get_style_pad_bottom(ta, LV_PART_MAIN) + 2 * border);
 }
 
 void create_input(const char *astart, const char *aend, const char *content, lv_obj_t *parent) {
@@ -1245,13 +1391,28 @@ void create_input(const char *astart, const char *aend, const char *content, lv_
         lv_obj_set_style_text_color(ta, lv_color_hex(c), 0);
     }
     
+    // A field HTML lays out (in a line of text, or a block of an HTML page) is a browser's; one
+    // placed by x or y stays as TelaOS draws it
+    const bool browser = (HtmlFlow::browserSized() || HtmlFlow::inFlow(parent)) && getAttr(astart, aend, "x").empty() &&
+                         getAttr(astart, aend, "y").empty();
+    const int32_t browserHeight = browser ? browserField(ta, isMultiline, astart, aend) : 0;
+
     // CSS first, then inline overrides
     {
         P::String renderedClass = attrs.hasDynamicClass ? render_template(attrs.cssClass.c_str()) : attrs.cssClass;
         Widget{ta}.applyCss("input", attrs.id.c_str(), renderedClass.c_str(), std::string_view(astart, static_cast<size_t>(aend - astart)));
     }
     set_pos(ta, x, y);
-    set_size(ta, w, h);
+    if (!browser) {
+        set_size(ta, w, h);
+    } else {  // the browser's size, or CSS's; w= and h= over them, as inline values
+        if (lv_obj_get_style_height(ta, LV_PART_MAIN) == browserHeight)  // CSS gave no height
+            fieldHeightForFont(ta, isMultiline, astart, aend);
+        if (!getAttr(astart, aend, "w").empty())
+            lv_obj_set_width(ta, w);
+        if (!getAttr(astart, aend, "h").empty())
+            lv_obj_set_height(ta, h);
+    }
     
     ElementDesc ind;
     ind.id          = attrs.id.c_str();
@@ -1330,7 +1491,7 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent) {
     // Make clickable if onclick specified
     if (!onclick.empty()) {
         lv_obj_add_flag(img, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_ext_click_area(img, ClickArea::IMAGE);
+        fingerRoom(img, ClickArea::IMAGE, HtmlFlow::browserSized() || HtmlFlow::inFlow(parent));
         ensureId(attrs, "_img", true);
         
         ElementDesc imd;
@@ -1785,6 +1946,46 @@ static SelectOptions parse_options(const char* content) {
     return out;
 }
 
+// The arrow of a <select>: expand_more of the icons behind every font. LVGL's own, LV_SYMBOL_DOWN,
+// is a glyph of its symbol font, which the watch's fonts have not: it was drawn as an empty box.
+// Without the icons, no arrow
+static const char* select_arrow() {
+    static std::array<char, 4> arrow{};
+    if (!arrow[0]) {
+        const uint32_t c = UI::Font::iconCode("expand_more");
+        if (c >= 0x800 && c <= 0xFFFF) {  // three bytes of UTF-8, as every icon of the font
+            arrow[0] = static_cast<char>(0xE0 | (c >> 12));
+            arrow[1] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            arrow[2] = static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return arrow[0] ? arrow.data() : nullptr;
+}
+
+// A <select> HTML lays out, as Chromium draws it with the watch's font: 13.33px text (drawn at
+// 14, as a field's), a 1px border, 19 high (LVGL's line of 14px takes all of it), and as wide as
+// its longest option at 13.33px with 22 more for its arrow and padding. CSS comes after it
+static void browserSelect(lv_obj_t* dd, const SelectOptions& opts) {
+    const lv_font_t* font = UI::Font::get(14);
+    lv_obj_set_style_text_font(dd, font, LV_PART_MAIN);
+    lv_obj_set_style_text_font(dd, font, LV_PART_INDICATOR);  // the arrow
+    lv_obj_set_style_border_width(dd, 1, LV_PART_MAIN);
+    lv_obj_set_style_pad_top(dd, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(dd, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_left(dd, 4, LV_PART_MAIN);
+    lv_obj_set_style_pad_right(dd, 4, LV_PART_MAIN);
+    int32_t widest = 0;
+#if !defined(LVGL_MOCK_ENABLED)
+    for (const P::String& label : opts.labels) {
+        widest = std::max(widest, lv_text_get_width(label.c_str(), static_cast<uint32_t>(label.size()), font, 0));
+    }
+#else
+    (void)opts;
+#endif
+    // the text is measured at 14px: 20/21 of it is Chromium's 13.33, rounded up as Chromium does
+    lv_obj_set_size(dd, (widest * 20 + 20) / 21 + 22, 19);
+}
+
 void create_select(const char *astart, const char *aend, const char *content, lv_obj_t *parent) {
     auto attrs    = parseCommonAttrs(astart, aend);
     auto bind     = getAttr(astart, aend, "bind");
@@ -1805,6 +2006,11 @@ void create_select(const char *astart, const char *aend, const char *content, lv
 
     lv_obj_t* dd = lv_dropdown_create(parent);
     lv_dropdown_set_options(dd, opts.lvglStr.c_str());
+    lv_dropdown_set_symbol(dd, select_arrow());
+    // Its list opens on the screen, out of the page: in the watch's font, not the theme's 8px
+    // Montserrat a child of the screen has
+    if (lv_obj_t* list = lv_dropdown_get_list(dd))
+        lv_obj_set_style_text_font(list, UI::Font::get(), LV_PART_MAIN);
 
     // Initial selection: the state, else <option selected>, else the first option that can be chosen
     int initIdx = opts.selected;
@@ -1820,6 +2026,12 @@ void create_select(const char *astart, const char *aend, const char *content, lv
         while (initIdx + 1 < (int)opts.disabled.size() && opts.disabled[initIdx]) ++initIdx;
     }
     lv_dropdown_set_selected(dd, (uint16_t)initIdx);
+
+    // A <select> HTML lays out is a browser's; one placed by x or y stays as TelaOS draws it
+    const bool browser = (HtmlFlow::browserSized() || HtmlFlow::inFlow(parent)) && getAttr(astart, aend, "x").empty() &&
+                         getAttr(astart, aend, "y").empty();
+    if (browser)
+        browserSelect(dd, opts);
 
     set_pos(dd, x, y);
     if (w != 0) lv_obj_set_width(dd, w);
