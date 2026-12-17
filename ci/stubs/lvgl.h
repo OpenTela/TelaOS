@@ -896,6 +896,9 @@ inline lv_border_side_t lv_obj_get_style_border_side(lv_obj_t* obj, int) {
     return static_cast<lv_border_side_t>(side < 0 ? LV_BORDER_SIDE_FULL : side);
 }
 inline int lv_obj_get_style_border_width(lv_obj_t* obj, int) { return MOCK_GET(borderWidth, 0); }
+inline int lv_obj_get_style_margin_right(lv_obj_t* obj, int) { return MOCK_GET(marginRight, 0); }
+inline int lv_obj_get_style_margin_left(lv_obj_t* obj, int) { return MOCK_GET(marginLeft, 0); }
+inline uint16_t lv_font_get_glyph_width(const lv_font_t*, uint32_t, uint32_t) { return 4; }  // a space
 inline void lv_obj_mark_layout_as_dirty(lv_obj_t*) {}  // the mock lays nothing out
 inline int lv_obj_get_style_height(lv_obj_t* obj, int) { return MOCK_GET(h, 0); }
 inline void lv_obj_set_style_translate_x(lv_obj_t* obj, int v, int sel) { MOCK_STYLE("translate_x", translateX, v); }
@@ -1228,6 +1231,8 @@ inline void lv_textarea_set_one_line(lv_obj_t*, bool) {}
 inline void lv_textarea_set_max_length(lv_obj_t*, uint32_t) {}
 #endif
 inline void lv_dropdown_open(lv_obj_t*) {}
+inline void lv_dropdown_set_symbol(lv_obj_t*, const void*) {}
+inline lv_obj_t* lv_dropdown_get_list(lv_obj_t*) { return nullptr; }
 inline const char* lv_textarea_get_text(lv_obj_t* obj) {
     if (obj && obj->mock_widget) return obj->mock_widget->text.c_str();
     return "";
@@ -1327,6 +1332,7 @@ inline uint32_t lv_tick_get() { return 0; }
 
 // Display
 inline void lv_init() {}
+inline bool lv_is_initialized() { return true; }
 inline lv_display_t* lv_display_create(int, int) { return nullptr; }
 inline void lv_display_set_flush_cb(lv_display_t*, lv_display_flush_cb_t) {}
 inline void lv_display_set_buffers(lv_display_t*, void*, void*, int, int) {}
@@ -1464,7 +1470,10 @@ inline void lv_obj_set_style_transform_height(lv_obj_t*, int, int) {}
 inline int lv_obj_get_style_pad_bottom(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padBottom : 0; }
 inline int lv_obj_get_style_max_height(lv_obj_t*, int) { return 0; }
 inline int lv_obj_get_style_min_height(lv_obj_t*, int) { return 0; }
-inline int lv_obj_get_style_max_width(lv_obj_t*, int) { return 0; }
+#ifndef LV_COORD_MAX
+#define LV_COORD_MAX ((1 << 29) - 1)
+#endif
+inline int lv_obj_get_style_max_width(lv_obj_t*, int) { return LV_COORD_MAX; }  // LVGL's default: none
 inline int lv_obj_get_style_min_width(lv_obj_t*, int) { return 0; }
 inline int lv_obj_get_style_pad_top(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padTop : 0; }
 

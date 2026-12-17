@@ -4,6 +4,7 @@
     Flashed by the simulator with --extra-data; driven by tests/tela_html.sim.
     No TelaOS coordinates below: everything is placed by HTML flow.
   -->
+  <link rel="stylesheet" href="html_tags.css">
   <ui default="/home">
 
     <page id="home">
@@ -148,7 +149,7 @@
         <p><input type="radio" id="r1" name="size" checked> Small
            <input type="radio" id="r2" name="size"> Medium</p>
         <input type="range" id="vol" min="0" max="10" value="4">
-        <textarea id="notes" rows="2">Hello &amp; welcome</textarea>
+        <textarea id="notes" rows="2" style="margin-bottom: 4px">Hello &amp; welcome</textarea>
         <p>Load <progress id="load" value="70" max="100"></progress></p>
         <p>Disk <meter id="disk" value="0.9" low="0.2" high="0.8"></meter></p>
         <select id="city" bind="city">
@@ -168,6 +169,7 @@
         <label id="nick">Nickname <i>(optional)</i></label>
         <label id="remember"><input type="checkbox" id="remcb"> Remember me</label>
         <button id="richBtn"><b>Save</b> now</button>
+        <p><input type="text" id="bigText" style="font-size: 20px; width: 300px"></p>
         <p id="home_forms"><a href="/home">Home</a></p>
       </form>
     </page>
@@ -218,6 +220,17 @@
         <map name="m"><area shape="rect" href="/home"></map>
         <p>Unknown <blink>element</blink> shows its content.</p>
         <p id="home_media"><a href="/home">Home</a></p>
+      </section>
+    </page>
+
+    <page id="styles">
+      <link rel="stylesheet" href="styles.css">
+      <section>
+        <h2>Styles</h2>
+        <p id="fromApp" class="app-file">From the file of the app</p>
+        <p id="fromPage" class="page-file">From the file of the page</p>
+        <p id="fromBoth" class="app-file page-file">From both: the later one wins</p>
+        <p id="home_styles"><a href="/home">Home</a></p>
       </section>
     </page>
 
