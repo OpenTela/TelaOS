@@ -13,10 +13,12 @@
 #include "sim_window.h"
 #include "sim_heap.h"
 #include "sim_stack.h"
+#include "sim_stack_report.h"
 
 #include "Arduino.h"
 #include "core/core.h"
 #include "ui/dom.h"
+#include "../src/utils/timezone.h"  // also when TELAOS_DIR points to the PR base
 
 #include <SDL.h>
 
@@ -74,6 +76,7 @@ bool parseArgs(int argc, char** argv, Options& o) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    SDL_SetMainReady();
     Options opt;
     if (!parseArgs(argc, argv, opt)) {
         std::printf("TelaOS simulator: --headless | --script <file> | --run \"<cmds>\" | --out <dir> | "
@@ -81,6 +84,12 @@ int main(int argc, char** argv) {
                     "--stack <bytes>\n");
         return 2;
     }
+#if defined(_WIN32) && !defined(SIM_ASAN)
+    if (opt.stack_bytes != 0) {
+        if (const auto monitored = SimStack::monitor())
+            std::_Exit(*monitored);
+    }
+#endif
 #ifndef SIM_ASAN  // ASan's frames are its own, larger: the firmware stays on the PC's stack there
     // The firmware's stack: 4/5 of the watch's loop task, for the frames that are larger there
     // (sim_stack.h). A deeper call stops the simulator
@@ -89,8 +98,7 @@ int main(int argc, char** argv) {
     SimStack::init(static_cast<size_t>(stack), watch);
 #endif
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    setenv("TZ", "UTC0", 1);  // like the watch before its first BLE time sync
-    tzset();
+    setLocalTimezone("UTC0");  // like the watch before its first BLE time sync
 
     Sim::Panel panel;
     Sim::PanelConfig pc;
@@ -224,6 +232,7 @@ int main(int argc, char** argv) {
     for (const auto& r : opt.runs) {
         if (ok && !robot.quitRequested() && !closed) ok = robot.runText(r);
     }
+    SimStack::setScenario("", "");
 
     if (has_window && !closed && !robot.quitRequested()) {
         while (advance(100)) {

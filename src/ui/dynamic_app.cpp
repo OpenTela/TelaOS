@@ -10,11 +10,14 @@
 static const char* TAG = "DynamicApp";
 
 DynamicApp::~DynamicApp() {
-    // Clean LVGL widgets FIRST — they reference iconPaths/imagePaths
-    lv_obj_t* scr = lv_screen_active();
-    if (scr) {
-        lv_obj_clean(scr);
-        lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    // Clean LVGL widgets FIRST — they reference iconPaths/imagePaths. Only once LVGL started: the
+    // simulator destroys its static g_core at exit even where the firmware never ran (an unknown key)
+    if (lv_is_initialized()) {
+        lv_obj_t* scr = lv_screen_active();
+        if (scr) {
+            lv_obj_clean(scr);
+            lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+        }
     }
     UI::Dom::clear();  // its elements went with the widgets
     // Then all vectors, strings, maps auto-destroyed by default destructors

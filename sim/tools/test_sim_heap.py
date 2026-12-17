@@ -14,6 +14,8 @@ from pathlib import Path
 
 SIM = Path(__file__).resolve().parent.parent
 TLSF = SIM / "third_party" / "tlsf"
+EXE = ".exe" if os.name == "nt" else ""
+HEAP_LINK = ["-static-libstdc++", "-static-libgcc", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free"]
 CC, CXX = shutil.which("cc") or shutil.which("gcc"), shutil.which("c++") or shutil.which("g++")
 
 TLSF_FUZZ = r"""
@@ -170,23 +172,23 @@ class SimHeap(unittest.TestCase):
     def test_tlsf_stays_consistent_on_this_host(self):
         """the 64-bit fix in control_construct: tlsf_check on a fresh heap and under load"""
         (self.dir / "fuzz.c").write_text(TLSF_FUZZ)
-        rc, out = run([CC, "-std=c11", "-O1", "-I", str(TLSF), "fuzz.c", str(TLSF / "tlsf.c"), "-o", "fuzz"],
+        rc, out = run([CC, "-std=c11", "-O1", "-I", str(TLSF), "fuzz.c", str(TLSF / "tlsf.c"), "-o", "fuzz" + EXE],
                       self.dir)
         self.assertEqual(rc, 0, out)
-        rc, out = run(["./fuzz"], self.dir)
+        rc, out = run([str(self.dir / ("fuzz" + EXE))], self.dir)
         self.assertEqual((rc, out.strip()), (0, "ok 0"))
 
     def test_heap_model(self):
-        (self.dir / "model.cpp").write_text(HEAP_MODEL)
+        (self.dir / "model.cpp").write_text(HEAP_MODEL, encoding="utf-8")
         (self.dir / "tlsf.o").unlink(missing_ok=True)
         rc, out = run([CC, "-std=c11", "-O1", "-c", "-I", str(TLSF), str(TLSF / "tlsf.c"), "-o", "tlsf.o"],
                       self.dir)
         self.assertEqual(rc, 0, out)
         # -fno-builtin: the compiler may drop a malloc/free pair it can see through
         rc, out = run([CXX, "-std=c++17", "-O1", "-fno-builtin", "-I", str(SIM), "-I", str(SIM / "shim"),
-                       "-I", str(TLSF), "model.cpp", str(SIM / "sim_heap.cpp"), "tlsf.o", "-o", "model"], self.dir)
+                       "-I", str(TLSF), "model.cpp", str(SIM / "sim_heap.cpp"), "tlsf.o", *HEAP_LINK, "-o", "model" + EXE], self.dir)
         self.assertEqual(rc, 0, out)
-        rc, out = run(["./model"], self.dir)
+        rc, out = run([str(self.dir / ("model" + EXE))], self.dir)
         self.assertEqual((rc, out.strip()), (0, "ok"), out)
 
     def sizes(self, args, loop_stack=None):
@@ -197,9 +199,9 @@ class SimHeap(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         defs = [f"-DLOOP_STACK={loop_stack}"] if loop_stack else []
         rc, out = run([CXX, "-std=c++17", "-O1", *defs, "-I", str(SIM), "-I", str(SIM / "shim"), "-I", str(TLSF),
-                       "sizes.cpp", str(SIM / "sim_heap.cpp"), "tlsf.o", "-o", "sizes"], self.dir)
+                       "sizes.cpp", str(SIM / "sim_heap.cpp"), "tlsf.o", *HEAP_LINK, "-o", "sizes" + EXE], self.dir)
         self.assertEqual(rc, 0, out)
-        rc, out = run(["./sizes", *args], self.dir)
+        rc, out = run([str(self.dir / ("sizes" + EXE)), *args], self.dir)
         self.assertEqual(rc, 0, out)
         dram, psram = (int(n) for n in out.split())
         return dram / 1024, psram / 1024
