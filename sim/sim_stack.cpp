@@ -4,6 +4,8 @@
 #include "sim_stack.h"
 #include "sim_stack_report.h"
 
+#include "freertos/task.h"
+
 #include <boost/context/fiber.hpp>
 
 #ifdef _WIN32
@@ -375,3 +377,8 @@ std::string json() {
 }
 
 }  // namespace SimStack
+
+// `sys info` on the watch: the loop task's least free stack since boot (freertos/task.h)
+UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t) {
+    return static_cast<UBaseType_t>(SimStack::size() - SimStack::used());
+}
