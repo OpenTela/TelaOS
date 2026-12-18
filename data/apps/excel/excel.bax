@@ -287,7 +287,9 @@
     function kAbc() focus("edit") end
     function kDel()
       local v = state.val
-      if #v > 0 then state.val = string.sub(v, 1, -2)
+      local last = utf8.offset(v, -1)
+      if last then
+        state.val = string.sub(v, 1, last - 1)
         if state.cell ~= "" then D[state.cell] = string.upper(state.val); refreshCell(state.cell) end
       end
     end

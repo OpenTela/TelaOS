@@ -35,7 +35,7 @@ void fill(SDL_Renderer* renderer, const SDL_Rect& area, uint8_t r, uint8_t g, ui
 
 }  // namespace
 
-int Window::toolbarHeight() const { return fullscreen() ? 0 : barHeight; }
+int Window::toolbarHeight() const { return fullscreen() ? 0 : barHeight * menuScale_; }
 
 int Window::menuRowHeight(const MenuItem& item) {
     return item.kind == MenuItem::Kind::Divider ? dividerHeight : rowHeight;
@@ -116,7 +116,8 @@ bool Window::menuClick(int x, int y) {
         return false;
     const auto rows = menuItems();
     const MenuItem* selected = nullptr;
-    if (x >= 0 && x < std::min(menuWidth, panel_->width())) {
+    const int width = std::min(menuWidth, panel_->width() / menuScale_);
+    if (x >= 0 && x < width) {
         int bottom = barHeight;
         for (const auto& row : rows) {
             bottom += menuRowHeight(row);
@@ -138,7 +139,8 @@ bool Window::menuClick(int x, int y) {
 void Window::drawMenu() {
     if (!toolbarHeight() || !lv_is_initialized())
         return;
-    fill(ren_, {0, 0, panel_->width(), barHeight}, 35, 40, 51);
+    const int barWidth = (panel_->width() + menuScale_ - 1) / menuScale_;
+    fill(ren_, {0, 0, barWidth, barHeight}, 35, 40, 51);
     int left = 0;
     for (const auto& tab : tabs) {
         drawHostText(ren_, tab.label, left + 6, 19, tab.right, textColor);
@@ -147,7 +149,7 @@ void Window::drawMenu() {
     const auto rows = menuItems();
     if (rows.empty())
         return;
-    const int width = std::min(menuWidth, panel_->width());
+    const int width = std::min(menuWidth, barWidth);
     int menuHeight = 0;
     for (const auto& row : rows)
         menuHeight += menuRowHeight(row);

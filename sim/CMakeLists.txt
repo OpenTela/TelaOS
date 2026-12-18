@@ -147,6 +147,7 @@ if(APPLE)
   target_link_libraries(telaos_sim PRIVATE "${APPKIT_FRAMEWORK}")
   set_target_properties(telaos_sim PROPERTIES
     OBJCXX_STANDARD 20 MACOSX_BUNDLE TRUE OUTPUT_NAME TelaOS
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/TelaOS-Info.plist.in"
     MACOSX_BUNDLE_BUNDLE_NAME TelaOS MACOSX_BUNDLE_GUI_IDENTIFIER org.opentela.simulator)
   set(resource_dir "${resource_dir}/TelaOS.app/Contents/Resources")
 endif()
@@ -184,7 +185,7 @@ else()
     string(APPEND tela_revision "-local")
   endif()
 endif()
-target_compile_definitions(telaos_sim PRIVATE "TELA_BUILD_REVISION=\"${tela_revision}\"")
+set_property(SOURCE sim_desktop.cpp APPEND PROPERTY COMPILE_DEFINITIONS "TELA_BUILD_REVISION=\"${tela_revision}\"")
 # shim/freertos/timers.h comes before TelaCI's stub of the same name. A compiler cache that took the
 # objects built against the stub would not see the new header: the flag changes every command line
 target_compile_definitions(telaos_sim PRIVATE SIM_FREERTOS_TIMERS=1)

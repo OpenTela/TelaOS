@@ -877,7 +877,7 @@ __attribute__((noinline)) static P::String preprocess_html(const char* html, int
 }
 
 // Parse metadata sections (config, state, timer, script, style) from <app>
-static void parse_head(const char *html) {
+static void parse_head(const char *html, bool initializeState) {
     // Clear previous CSS
     UI::Css::instance().clear();
     
@@ -894,7 +894,8 @@ static void parse_head(const char *html) {
     if (!app) {
         LOG_W(Log::UI, "No <app> found, using root");
         // Fallback: use root
-        parse_state(doc);
+        if (initializeState)
+            parse_state(doc);
         parse_timers(doc);
         parse_script(doc);
         parse_style(doc);
@@ -943,7 +944,8 @@ static void parse_head(const char *html) {
         LOG_D(Log::UI, "App icon: %s", g_core.app().appIcon().c_str());
     }
     
-    parse_state(*app);
+    if (initializeState)
+        parse_state(*app);
     parse_templates(html);  // after state, so @for can check conflicts
     parse_timers(*app);
     parse_script(*app);
@@ -2103,7 +2105,7 @@ void parse_children(const char *html, int len, lv_obj_t *parent) {
     }
 }
 
-int ui_html_render_internal(const char *html) {
+int ui_html_render_internal(const char *html, bool initializeState) {
     if (!html) return INVALID_INDEX;
     
     LOG_D(Log::UI, "render_internal: starting");
@@ -2115,7 +2117,7 @@ int ui_html_render_internal(const char *html) {
     
     // Pass 0: Parse <head>/<app> sections
     LOG_D(Log::UI, "render_internal: parse_head...");
-    parse_head(html);
+    parse_head(html, initializeState);
     LOG_D(Log::UI, "render_internal: parse_head done");
     
     if (!g_core.app().appVersion().empty() && g_core.app().appVersion() != "0.0") {

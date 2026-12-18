@@ -71,8 +71,12 @@ bool Window::open(Panel& panel, int zoom, const char* title) {
         return false;
     }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");  // nearest: crisp pixels when zoomed
+    uint32_t flags = SDL_WINDOW_SHOWN;
+#ifdef __APPLE__
+    flags |= SDL_WINDOW_ALLOW_HIGHDPI;
+#endif
     win_ = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                            panel.width() * zoom_, panel.height() * zoom_, SDL_WINDOW_SHOWN);
+                            panel.width() * zoom_, panel.height() * zoom_, flags);
     if (!win_) {
         std::fprintf(stderr, "[sim] SDL_CreateWindow failed: %s\n", SDL_GetError());
         return false;
@@ -213,11 +217,9 @@ bool Window::pushKeyboard(bool text, std::string_view input) {
     // The dummy video driver has no desktop focus manager.
     const bool needsDummyFocus = std::string_view(SDL_GetCurrentVideoDriver()) == "dummy" && !textWindowFocused_;
     if (needsDummyFocus) {
-        SDL_Event focus{};
-        focus.window.type = SDL_WINDOWEVENT;
-        focus.window.windowID = id;
-        focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
-        SDL_PushEvent(&focus);
+        // Text commits below are synchronous and would overtake a queued focus event.
+        textWindowFocused_ = true;
+        syncTextInput();
     }
     if (text) {
         // Use the SDL_TEXTINPUT commit handler directly: SDL2-compat can crash on pushed text events.
@@ -326,7 +328,8 @@ bool Window::pump() {
                     break;
                 if (ev.button.button == SDL_BUTTON_LEFT) {
 #ifndef _WIN32
-                    if (menuClick(ev.button.x, ev.button.y))
+                    const int menuX = ev.button.x / menuScale_;
+                    if (menuClick(menuX, ev.button.y / menuScale_))
                         break;
 #endif
                     const int y = ev.button.y - toolbarHeight();
@@ -374,7 +377,13 @@ void Window::present() {
         drawHostText(ren_, composition_, x + 5, y + 17, frame.w - 4, {240, 244, 250, 255});
     }
 #ifndef _WIN32
+    float sx, sy;
+    SDL_RenderGetScale(ren_, &sx, &sy);
+    if (menuScale_ > 1)
+        SDL_RenderSetScale(ren_, sx * menuScale_, sy * menuScale_);
     drawMenu();
+    if (menuScale_ > 1)
+        SDL_RenderSetScale(ren_, sx, sy);
 #endif
     SDL_RenderPresent(ren_);
 }
@@ -404,7 +413,18 @@ WindowAction Window::nextAction() {
     return action;
 }
 
-bool Window::configurePanel(PanelConfig config, int zoom) {
+int Window::backingScale() const {
+#ifdef __APPLE__
+    int points = 0, pixels = 0;
+    SDL_GetWindowSize(win_, &points, nullptr);
+    SDL_GetRendererOutputSize(ren_, &pixels, nullptr);
+    if (points > 0 && pixels >= points)
+        return std::clamp((pixels + points / 2) / points, 1, 3);
+#endif
+    return 1;
+}
+
+bool Window::configurePanel(PanelConfig config, int zoom, bool desktop) {
     const auto width = config.width;
     const auto height = config.height;
     uint32_t format = SDL_PIXELFORMAT_RGB565;
@@ -428,32 +448,43 @@ bool Window::configurePanel(PanelConfig config, int zoom) {
         tex_ = next;
     }
     zoom_ = zoom;
+    desktop_ = desktop;
+    // Enhanced panels are already rendered in backing pixels. Device zoom
+    // stays in window points so switching modes keeps the same apparent size.
+    menuScale_ = desktop ? backingScale() : 1;
     const int windowHeight = height + toolbarHeight();
     SDL_RenderSetLogicalSize(ren_, width, windowHeight);
     SDL_RenderSetIntegerScale(ren_, SDL_TRUE);
-    if (!fullscreen())
-        SDL_SetWindowSize(win_, width * zoom_, windowHeight * zoom_);
+    if (!fullscreen()) {
+        const auto points = [&](int px) { return (px * zoom_ + menuScale_ - 1) / menuScale_; };
+        SDL_SetWindowSize(win_, points(width), points(windowHeight));
+    }
     force_present_ = true;
     return true;
 }
 
-int Window::maxScale(PanelConfig size) const {
+int Window::maxScale(PanelConfig size, bool desktop) const {
     SDL_Rect bounds{};
     const bool gotBounds = SDL_GetDisplayUsableBounds(SDL_GetWindowDisplayIndex(win_), &bounds) == 0;
     if (!gotBounds)
         return 100;
     int top = 0, left = 0, bottom = 0, right = 0;
     SDL_GetWindowBordersSize(win_, &top, &left, &bottom, &right);
-    const int horizontal = (bounds.w - left - right) * 100 / size.width;
-    const int vertical = (bounds.h - top - bottom) * 100 / (size.height + toolbarHeight());
+    const int scale = desktop ? backingScale() : 1;
+    const int bar = toolbarHeight() / menuScale_;
+    const int horizontal = (bounds.w - left - right) * scale * 100 / size.width;
+    const int vertical = desktop ? (bounds.h - top - bottom - bar) * scale * 100 / size.height
+                                 : (bounds.h - top - bottom) * 100 / (size.height + bar);
     return std::clamp(std::min(horizontal, vertical), 25, 300);
 }
 
-int Window::fitZoom(PanelConfig size) const { return std::max(1, maxScale(size) / 100); }
+int Window::fitZoom(PanelConfig size) const { return std::max(1, maxScale(size, false) / 100); }
 
 int Window::desktopScale() const {
 #ifdef _WIN32
     return nativeWindowScale(win_);
+#elif defined(__APPLE__)
+    return backingScale() * 100;
 #else
     float dpi = 0.0f;
     const bool gotDpi = SDL_GetDisplayDPI(SDL_GetWindowDisplayIndex(win_), nullptr, &dpi, nullptr) == 0;
@@ -477,7 +508,7 @@ bool Window::toggleFullscreen() {
     if (!fullscreen())
         nativeMenuVisible(win_, true);
 #endif
-    configurePanel(panel_->config(), zoom_);
+    configurePanel(panel_->config(), zoom_, desktop_);
     return ok;
 }
 

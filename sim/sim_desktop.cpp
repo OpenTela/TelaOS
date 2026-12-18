@@ -8,6 +8,10 @@
 
 #include "core/app_manager.h"
 #include "hal/display_hal.h"
+#ifdef TELA_APP_RELAYOUT
+#include "engines/lua/lua_dom.h"
+#include "LittleFS.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -260,7 +264,7 @@ bool Desktop::applyDisplay(bool running, WindowCommand change) {
             if (zoom_) {
                 zoom = zoom_;
             } else {
-                const int systemZoom = std::max(1, window_.desktopScale() / 100);
+                const int systemZoom = std::max(1, window_.desktopScale() / (100 * window_.backingScale()));
                 zoom = std::min(systemZoom, window_.fitZoom(board_));
             }
         }
@@ -271,7 +275,23 @@ bool Desktop::applyDisplay(bool running, WindowCommand change) {
     const bool sizeChanged = next.width != panel_.width() || next.height != panel_.height();
     const bool panelChanged = sizeChanged || next.format != previous.format;
     const bool rebuild = sizeChanged || density != appliedDensity_;
-    if (!window_.configurePanel(next, zoom))
+#ifdef TELA_APP_RELAYOUT
+    std::string markup;
+    if (running && rebuild) {
+        const auto& manager = App::Manager::instance();
+        if (!manager.inLauncher()) {
+            // The Lua DOM handles belong to this exact tree. Never silently
+            // invalidate them or restart the application on a display change.
+            if (LuaDom::hasIssuedHandles() || manager.currentApp().empty())
+                return false;
+            const auto file = LittleFS.files.find(manager.currentApp().c_str());
+            if (file == LittleFS.files.end() || file->second.empty())
+                return false;
+            markup.assign(file->second.begin(), file->second.end());
+        }
+    }
+#endif
+    if (!window_.configurePanel(next, zoom, desktop_))
         return false;
 #ifdef TELA_DISPLAY_CONFIGURE_RESOLUTION
     const auto configure = [&] {
@@ -291,7 +311,7 @@ bool Desktop::applyDisplay(bool running, WindowCommand change) {
         });
     }
     if (!configured) {
-        window_.configurePanel(previous, appliedZoom_);
+        window_.configurePanel(previous, appliedZoom_, appliedDensity_ > 0);
         return false;
     }
 #endif
@@ -316,8 +336,12 @@ bool Desktop::applyDisplay(bool running, WindowCommand change) {
             SimHeap::Firmware firmware;
             auto& manager = App::Manager::instance();
             if (rebuild || (iconSourceChanged && manager.inLauncher())) {
+#ifdef TELA_APP_RELAYOUT
+                if (!markup.empty()) {
+                    manager.relayout(markup.c_str());
+                } else
+#elif defined(TELA_APP_PREVIEW)
                 const auto current = manager.currentApp();
-#ifdef TELA_APP_PREVIEW
                 if (!current.empty()) {
                     manager.launchPreview(current);
                 } else
@@ -459,7 +483,7 @@ bool Desktop::pumpActions() {
             zoom_ = previousZoom;
             percent_ = previousPercent;
             colorBits_ = previousColorBits;
-            window_.report("Cannot apply the display settings");
+            window_.report("Не удалось изменить режим экрана. Вернитесь на главный экран и повторите попытку.");
         } else {
             save();
         }

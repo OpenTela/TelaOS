@@ -758,6 +758,14 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         if (!need(2)) return fail("wait <ms>");
         return advance_(argMs(1, 0));
     }
+    if (cmd == "mode") {
+        const bool valid = a.size() == 2 && (a[1] == "desktop" || a[1] == "device");
+        if (!valid || !hooks_.displayMode)
+            return fail("mode device|desktop needs a simulator window");
+        if (!hooks_.displayMode(a[1] == "desktop"))
+            return fail("cannot switch display mode");
+        return advance_(100);
+    }
     if (cmd == "type" || cmd == "key") {
         if (a.size() != 2 || !hooks_.keyboard)
             return fail(cmd + " needs one argument and a simulator window");

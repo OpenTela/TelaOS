@@ -48,7 +48,7 @@ extern void (*g_state_change_handler)(const char* var_name, const char* value);
 
 void ui_set_text_internal(const char* id, const char* text);
 void ui_show_page_internal(const char* path);
-int  ui_html_render_internal(const char* html);
+int  ui_html_render_internal(const char* html, bool initializeState = true);
 
 const char* get_state_value(const char* name);
 P::String extractBindVar(const char* bindStr);

@@ -101,3 +101,44 @@ execute_process(
 if(NOT status STREQUAL "0")
   message(FATAL_ERROR "Keyboard test failed (${status})\n${log}\n${err}")
 endif()
+
+# Start without Tab to exercise the first text commit. Exit with live TTF labels.
+file(WRITE "${root}/excel.sim" [=[
+wait 300
+> app launch excel
+wait 800
+tap @A1
+tap "Abc"
+type "=2+3"
+key Return
+expect @A1 "5"
+mode device
+expect @A1 "5"
+tap @B1
+tap "Abc"
+type "=A1+"
+mode desktop
+type "4"
+key Return
+expect @B1 "9"
+expect @A1 "5"
+tap @B1
+tap "Abc"
+key Shortcut+A
+type "Проверка"
+key Shift+Left
+key Backspace
+key Return
+expect @B1 "Проверк"
+tap "<-"
+expect @B1 "Провер"
+quit
+]=])
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
+    "${SIMULATOR}" --desktop-scale 100 --ephemeral
+    --script "${root}/excel.sim" --out "${root}/excel-out"
+  RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_VARIABLE err TIMEOUT 15)
+if(NOT status STREQUAL "0")
+  message(FATAL_ERROR "Desktop spreadsheet test failed (${status})\n${log}\n${err}")
+endif()

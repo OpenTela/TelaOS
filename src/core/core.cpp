@@ -55,10 +55,14 @@ bool callFunction(const char* funcName) {
 
 // ============ Lifecycle ============
 
-void Core::initDynamicApp(const char* appPath) {
+void Core::resetWidgets() {
     s_focusedTextarea = nullptr;
     m_app.~DynamicApp();
     new (&m_app) DynamicApp();
+}
+
+void Core::initDynamicApp(const char* appPath) {
+    resetWidgets();
     m_store.clear();
     m_app.setAppPath(appPath ? appPath : "");
     if (appPath) {
@@ -75,6 +79,60 @@ void Core::resetUI() {
 int Core::render(const char* html) {
     return ui_html_render_internal(html);
 }
+
+#ifdef TELAOS_SIM
+void Core::relayout(const char* html) {
+    const auto path = m_app.appPath();
+    P::String page = currentPageId();
+    const int group = m_app.currentGroup();
+    if (group >= 0 && group < m_app.groupsCount())
+        page = m_app.group(group).id + "/" + page;
+
+    struct Input {
+        P::String id;
+        P::String text;
+        uint32_t cursor;
+        bool focused;
+    };
+    P::Array<Input> inputs;
+    for (const auto& element : m_app.elements) {
+        auto* obj = element->obj();
+        if (!obj || !lv_obj_check_type(obj, &lv_textarea_class))
+            continue;
+        bool focused = false;
+        for (int i = 0; i < m_app.pagesCount(); ++i) {
+            auto* kb = m_app.keyboard(i);
+            if (kb && !lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN))
+                focused |= lv_keyboard_get_textarea(kb) == obj;
+        }
+        inputs.push_back({element->id, lv_textarea_get_text(obj), lv_textarea_get_cursor_pos(obj), focused});
+    }
+
+    // Keep the store live while rebuilding templates, lists and their bindings.
+    resetWidgets();
+    m_app.setAppPath(path);
+    ui_html_render_internal(html, false);
+    if (!page.empty())
+        showPage(page.c_str());
+    syncWidgetValues();
+    for (const auto& entry : m_store.variables()) {
+        const auto& key = entry.first;
+        const auto value = m_store.getAsString(key);
+        ui_update_bindings(key.c_str(), value.c_str());
+    }
+    m_app.beginBinding();
+    for (const auto& input : inputs) {
+        auto* obj = get(input.id.c_str());
+        if (!obj || !lv_obj_check_type(obj, &lv_textarea_class))
+            continue;
+        lv_textarea_set_text(obj, input.text.c_str());
+        if (input.focused)
+            UI::focusInput(input.id.c_str());
+        lv_textarea_set_cursor_pos(obj, input.cursor);
+    }
+    m_app.endBinding();
+}
+#endif
 
 // ============ Element access ============
 

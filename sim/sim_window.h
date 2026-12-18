@@ -40,9 +40,10 @@ public:
     void close();
     void post(WindowAction action);
     WindowAction nextAction();
-    bool configurePanel(PanelConfig config, int zoom);
+    bool configurePanel(PanelConfig config, int zoom, bool desktop = false);
     int fitZoom(PanelConfig size) const;
-    int maxScale(PanelConfig size) const;
+    int maxScale(PanelConfig size, bool desktop = true) const;
+    int backingScale() const;
     int desktopScale() const;
     bool fullscreen() const;
     bool toggleFullscreen();
@@ -74,7 +75,6 @@ private:
     bool menuClick(int x, int y);
     void drawMenu();
     std::vector<MenuItem> menuItems() const;
-    bool desktop_ = false;
     bool smoothing_ = true;
     int scale_ = 0;
     int colorBits_ = 0;
@@ -89,6 +89,8 @@ private:
     FsViewer files_;
     FsStatsWindow storageStats_;
     int zoom_ = 1;
+    bool desktop_ = false;
+    int menuScale_ = 1;
     bool mouse_down_ = false;
     bool force_present_ = true;
     bool textWindowFocused_ = false;

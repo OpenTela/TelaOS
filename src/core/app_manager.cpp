@@ -701,6 +701,24 @@ bool Manager::launch(const P::String& name) {
     return false;
 }
 
+static void addBubbling(lv_obj_t* obj) {
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_EVENT_BUBBLE);
+    const auto count = lv_obj_get_child_count(obj);
+    for (uint32_t i = 0; i < count; ++i)
+        addBubbling(lv_obj_get_child(obj, i));
+}
+
+#ifdef TELA_APP_RELAYOUT
+void Manager::relayout(const char* html) {
+    // Keep the running script, its timers and the screen's gesture handlers.
+    hideCloseConfirm();
+    WidgetCallbacks::cleanup();
+    g_core.relayout(html);
+    addBubbling(lv_screen_active());
+}
+#endif
+
 #ifdef TELA_APP_PREVIEW
 bool Manager::launchPreview(const P::String& path) {
     if (!LittleFS.exists(path.c_str()))
@@ -795,14 +813,6 @@ bool Manager::loadApp(const P::String& path) {
     lv_obj_t* scr = lv_screen_active();
     lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
     
-    std::function<void(lv_obj_t*)> addBubbling = [&](lv_obj_t* obj) {
-        lv_obj_add_flag(obj, LV_OBJ_FLAG_GESTURE_BUBBLE);
-        lv_obj_add_flag(obj, LV_OBJ_FLAG_EVENT_BUBBLE);
-        uint32_t cnt = lv_obj_get_child_count(obj);
-        for (uint32_t i = 0; i < cnt; i++) {
-            addBubbling(lv_obj_get_child(obj, i));
-        }
-    };
     addBubbling(scr);
     
     lv_obj_add_event_cb(scr, [](lv_event_t* e) {

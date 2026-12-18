@@ -52,6 +52,7 @@ struct RobotHooks {
     std::function<bool(const std::string& var, std::string& value)> stateVar;
     std::function<void(const std::string& line)> console;
     std::function<bool(bool text, const std::string& value)> keyboard;
+    std::function<bool(bool desktop)> displayMode;
     // The id the app gave this object, or "" (generated ids are not names)
     std::function<std::string(const lv_obj_t* obj)> nameOf;
     // The watch's heaps: JSON for `tree` and `mem`, one figure for `expect mem.<figure>`

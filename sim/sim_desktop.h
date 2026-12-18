@@ -10,6 +10,7 @@ public:
     void start(const std::filesystem::path& profile, int requestedZoom, bool boardRequested, bool smoothing,
                int requestedPercent, int requestedColorBits, bool allowEmbeddedIcons);
     bool pumpActions();
+    bool desktopMode() const { return desktop_; }
     bool open(const std::filesystem::path& path);
 
 private:

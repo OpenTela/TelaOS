@@ -39,7 +39,9 @@ Focus focus() {
     const auto& app = g_core.app();
     for (int i = 0; i < app.pagesCount(); ++i) {
         auto* keyboard = app.keyboard(i);
-        if (keyboard && lv_obj_is_visible(keyboard)) {
+        // A newly focused keyboard has no layout until the next refresh.
+        // Its field's ancestors tell us whether the page is active.
+        if (keyboard && !lv_obj_has_flag(keyboard, LV_OBJ_FLAG_HIDDEN)) {
             auto* field = lv_keyboard_get_textarea(keyboard);
             if (editable(field))
                 return {field, keyboard};

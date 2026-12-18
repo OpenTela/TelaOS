@@ -399,6 +399,10 @@ int main(int argc, char** argv) {
         hooks.keyboard = [&window](bool text, const std::string& input) {
             return window.pushKeyboard(text, input);
         };
+        hooks.displayMode = [&window, &desktop](bool enhanced) {
+            window.post({enhanced ? Sim::WindowCommand::Desktop : Sim::WindowCommand::Board});
+            return desktop.pumpActions() && desktop.desktopMode() == enhanced;
+        };
     }
     // Ids the author wrote; generated ones ("_html_3", "_sw1") change from run to run
     hooks.nameOf = [](const lv_obj_t* o) -> std::string {
@@ -507,6 +511,13 @@ int main(int argc, char** argv) {
                     SimStack::size(), SimStack::watch());
 #endif
     std::printf("[sim] robot: %d passed, %d failed\n", robot.passed(), robot.failed());
+    // Deleting animated labels can still read their fonts. Retire the screen
+    // before static destruction can release the TTF data borrowed by LVGL.
+    SimStack::run([] {
+        SimHeap::Firmware firmware;
+        if (auto* screen = lv_screen_active())
+            lv_obj_clean(screen);
+    });
     if (has_window) {
         SimTela::setDelayHook({});
         window.close();
