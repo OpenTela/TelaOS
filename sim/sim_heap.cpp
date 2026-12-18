@@ -17,6 +17,12 @@
 #include <cstring>
 #include <thread>
 
+#ifdef __APPLE__
+// Mach-O needs definitions for TLSF's optional ESP-IDF heap poisoning hooks.
+extern "C" void block_absorb_post_hook(void*, size_t, bool) {}
+extern "C" bool tlsf_check_hook(void*, size_t, bool) { return true; }
+#endif
+
 #ifndef SIM_NATIVE_RUNTIME
 extern "C" {
 void* __real_malloc(size_t);
