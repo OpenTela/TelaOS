@@ -140,7 +140,7 @@ lv_obj_t* Launcher::loadIcon(lv_obj_t* cell, const LauncherAppInfo& app, size_t 
     
 #ifdef USE_BUILTIN_ICONS
     // 1. Builtin app icon (with staleness check)
-    {
+    if (embeddedIconsEnabled()) {
         const BuiltinIcon* entry = findBuiltinEntry(app.name.c_str());
         if (entry) {
             // Verify icon hasn't changed on FS since build
@@ -162,7 +162,7 @@ lv_obj_t* Launcher::loadIcon(lv_obj_t* cell, const LauncherAppInfo& app, size_t 
     }
     
     // 2. Builtin system icon (with staleness check)
-    if (!iconSrc) {
+    if (!iconSrc && embeddedIconsEnabled()) {
         const char* sysPrefix = SYS_LVGL_PREFIX SYS_ICONS;
         if (strncmp(app.iconPath.c_str(), sysPrefix, strlen(sysPrefix)) == 0) {
             const char* nameStart = app.iconPath.c_str() + strlen(sysPrefix);
@@ -217,7 +217,7 @@ lv_obj_t* Launcher::loadIcon(lv_obj_t* cell, const LauncherAppInfo& app, size_t 
 
 #ifdef USE_BUILTIN_ICONS
     // 5. Builtin category icon
-    if (!iconSrc && !app.category.empty()) {
+    if (!iconSrc && embeddedIconsEnabled() && !app.category.empty()) {
         iconSrc = findCategoryIcon(app.category.c_str());
     }
 #endif
@@ -253,7 +253,7 @@ lv_obj_t* Launcher::loadIcon(lv_obj_t* cell, const LauncherAppInfo& app, size_t 
     char txt[2] = {(char)toupper(app.title[0]), 0};
     lv_label_set_text(letter, txt);
     lv_obj_set_style_text_color(letter, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(letter, &Ubuntu_48px, 0);
+    lv_obj_set_style_text_font(letter, Font::get(48), 0);
     lv_obj_align(letter, LV_ALIGN_TOP_MID, 0, LAUNCHER_LETTER_TOP_OFFSET);
     return nullptr;  // Letter is not an icon widget
 }
@@ -302,7 +302,7 @@ void Launcher::onCellClickStatic(lv_event_t* e) {
     // Filter swipes
     int dx = abs(p.x - self->m_touchStartX);
     int dy = abs(p.y - self->m_touchStartY);
-    const int SWIPE_THRESHOLD = SCREEN_WIDTH * 8 / 100;
+    const int SWIPE_THRESHOLD = display_get_width() * 8 / 100;
     
     if (dx > SWIPE_THRESHOLD || dy > SWIPE_THRESHOLD) {
         self->m_touchStartX = -1;
@@ -422,7 +422,7 @@ void Launcher::createBigClock(lv_obj_t* page) {
     lv_obj_t* bigTime = lv_label_create(page);
     lv_label_set_text(bigTime, getTimeStr());
     lv_obj_set_style_text_color(bigTime, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(bigTime, &Ubuntu_72px, 0);
+    lv_obj_set_style_text_font(bigTime, Font::get(72), 0);
     lv_obj_align(bigTime, LV_ALIGN_TOP_MID, 0, CLOCK_TOP_OFFSET);
     lv_obj_add_flag(bigTime, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(bigTime, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -434,7 +434,7 @@ void Launcher::createBigClock(lv_obj_t* page) {
     lv_obj_t* bigDate = lv_label_create(page);
     lv_label_set_text(bigDate, dateBuf);
     lv_obj_set_style_text_color(bigDate, lv_color_hex(0x888899), 0);
-    lv_obj_set_style_text_font(bigDate, &Ubuntu_16px, 0);
+    lv_obj_set_style_text_font(bigDate, Font::get(16), 0);
     lv_obj_align(bigDate, LV_ALIGN_TOP_MID, 0, DATE_TOP_OFFSET);
     lv_obj_add_flag(bigDate, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(bigDate, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -447,7 +447,7 @@ void Launcher::createCompactClock(lv_obj_t* page) {
     lv_obj_t* compactTime = lv_label_create(page);
     lv_label_set_text(compactTime, getTimeStr());
     lv_obj_set_style_text_color(compactTime, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(compactTime, &Ubuntu_32px, 0);
+    lv_obj_set_style_text_font(compactTime, Font::get(32), 0);
     lv_obj_set_pos(compactTime, SCALED(130), SCALED_H(22));
     lv_obj_add_flag(compactTime, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(compactTime, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -456,7 +456,7 @@ void Launcher::createCompactClock(lv_obj_t* page) {
     lv_obj_t* compactDay = lv_label_create(page);
     lv_label_set_text(compactDay, getDayNameLower());
     lv_obj_set_style_text_color(compactDay, lv_color_hex(0x888899), 0);
-    lv_obj_set_style_text_font(compactDay, &Ubuntu_16px, 0);
+    lv_obj_set_style_text_font(compactDay, Font::get(16), 0);
     lv_obj_set_pos(compactDay, SCALED(250), SCALED_H(19));
     lv_obj_add_flag(compactDay, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(compactDay, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -465,7 +465,7 @@ void Launcher::createCompactClock(lv_obj_t* page) {
     lv_obj_t* compactDate = lv_label_create(page);
     lv_label_set_text(compactDate, getDateLower());
     lv_obj_set_style_text_color(compactDate, lv_color_hex(0x666677), 0);
-    lv_obj_set_style_text_font(compactDate, &Ubuntu_16px, 0);
+    lv_obj_set_style_text_font(compactDate, Font::get(16), 0);
     lv_obj_set_pos(compactDate, SCALED(250), SCALED_H(38));
     lv_obj_add_flag(compactDate, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(compactDate, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -505,17 +505,26 @@ void Launcher::createAppCell(lv_obj_t* pageObj, size_t appIdx, int x, int y, int
     
     // Title
     lv_obj_t* label = lv_label_create(cell);
-#ifdef LAUNCHER_TITLE_MAX_CHARS
-    P::String displayTitle = truncateTitle(app.title, LAUNCHER_TITLE_MAX_CHARS);
-    lv_label_set_text(label, displayTitle.c_str());
-#else
-    lv_label_set_text(label, app.title.c_str());
-#endif
+    const int maxTitleChars = LAUNCHER_TITLE_MAX_CHARS;
+    if (maxTitleChars > 0) {
+        P::String displayTitle = truncateTitle(app.title, maxTitleChars);
+        lv_label_set_text(label, displayTitle.c_str());
+    } else {
+        lv_label_set_text(label, app.title.c_str());
+    }
     lv_obj_set_style_text_color(label, lv_color_hex(0xaaaaaa), 0);
-    lv_obj_set_style_text_font(label, &Ubuntu_16px, 0);
+    lv_obj_set_style_text_font(label, Font::get(16), 0);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(label, CELL_WIDTH);
-    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, LAUNCHER_LABEL_TOP_OFFSET);
+    int titleOffset = LAUNCHER_LABEL_TOP_OFFSET;
+#ifdef TELA_DESKTOP_FONTS
+    if (!iconWidget) {
+        const auto* letterFont = Font::get(48);
+        if (letterFont != &Ubuntu_48px)
+            titleOffset = std::max(titleOffset, LAUNCHER_LETTER_TOP_OFFSET + letterFont->line_height + 4);
+    }
+#endif
+    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, titleOffset);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
 }
 

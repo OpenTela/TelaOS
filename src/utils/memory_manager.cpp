@@ -58,7 +58,7 @@ size_t MemoryManager::optimizeDRAM(size_t minFree) {
     int currentLines = display_get_buffer_lines();
     
     for (int i = 0; i < 3; i++) {
-        int targetLines = static_cast<int>(steps[i]);
+        int targetLines = display_buffer_lines(steps[i]);
         if (targetLines >= currentLines) continue;  // skip larger or equal
         
         Serial.printf("[MemMgr] DRAM pressure: %u < %u, shrink buffer %d -> %d lines\n",

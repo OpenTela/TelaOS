@@ -1,15 +1,71 @@
 // sim_window.cpp — SDL2 presenter for the virtual panel.
 #include "sim_window.h"
+#include "sim_host_path.h"
+#include "sim_sdl_text.h"
+#ifdef _WIN32
+#include "sim_win_menu.h"
+#endif
 
 #include <SDL.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <utility>
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
 
 namespace Sim {
+#ifdef __APPLE__
+std::filesystem::path chooseMacFile(bool save);
+#endif
+
+namespace {
+
+#ifdef __APPLE__
+constexpr auto hostShortcut = KMOD_LGUI;
+#else
+constexpr auto hostShortcut = KMOD_LCTRL;
+#endif
+
+bool shortcutModifier(uint16_t modifiers) {
+#ifdef __APPLE__
+    return (modifiers & KMOD_GUI) != 0;
+#else
+    return (modifiers & KMOD_CTRL) != 0 && (modifiers & (KMOD_ALT | KMOD_MODE)) == 0;
+#endif
+}
+
+bool wordModifier(uint16_t modifiers) {
+#ifdef __APPLE__
+    return (modifiers & KMOD_ALT) != 0;
+#else
+    return shortcutModifier(modifiers);
+#endif
+}
+
+}  // namespace
+
+#ifdef _WIN32
+int Window::toolbarHeight() const { return 0; }
+#endif
 
 bool Window::open(Panel& panel, int zoom, const char* title) {
     panel_ = &panel;
     zoom_ = zoom < 1 ? 1 : zoom;
+#ifdef _WIN32
+    // This SDL window has a native menu bar and uses the Win32 access keys.
+    SDL_SetHint("SDL_WINDOWS_ENABLE_MENU_MNEMONICS", "1");
+#endif
+    SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
+#if SDL_VERSION_ATLEAST(2, 0, 22)
+    SDL_SetHint(SDL_HINT_IME_SUPPORT_EXTENDED_TEXT, "1");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         std::fprintf(stderr, "[sim] SDL_Init failed: %s\n", SDL_GetError());
         return false;
@@ -27,12 +83,13 @@ bool Window::open(Panel& panel, int zoom, const char* title) {
         std::fprintf(stderr, "[sim] SDL_CreateRenderer failed: %s\n", SDL_GetError());
         return false;
     }
-    tex_ = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING,
-                             panel.width(), panel.height());
-    if (!tex_) {
-        std::fprintf(stderr, "[sim] SDL_CreateTexture failed: %s\n", SDL_GetError());
+    if (!configurePanel(panel.config(), zoom_))
         return false;
-    }
+    textWindowFocused_ = (SDL_GetWindowFlags(win_) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    SDL_StopTextInput();
+#ifdef _WIN32
+    nativeMenuAttach(win_, *this);
+#endif
     SDL_RendererInfo info{};
     SDL_GetRendererInfo(ren_, &info);
     std::printf("[sim] window %dx%d (zoom %d), SDL video '%s', renderer '%s'\n",
@@ -41,33 +98,258 @@ bool Window::open(Panel& panel, int zoom, const char* title) {
     return true;
 }
 
+void Window::setComposition(std::string text) {
+    if (composition_ != text) {
+        composition_ = std::move(text);
+        force_present_ = true;
+    }
+}
+
+void Window::commitText(std::string text) {
+    if (!inputBounds_)
+        return;
+    setComposition({});
+    post({WindowCommand::Edit, 0, {}, {EditKey::Text, false, false, std::move(text)}});
+}
+
+void Window::syncTextInput(bool reposition) {
+    auto bounds = textWindowFocused_ ? keyboardInputBounds() : std::nullopt;
+    if (bounds == inputBounds_ && !reposition)
+        return;
+    if (!bounds) {
+        if (inputBounds_)
+            SDL_StopTextInput();
+        inputBounds_.reset();
+        setComposition({});
+        return;
+    }
+    const bool newField = inputBounds_ && inputBounds_->field != bounds->field;
+    if (newField) {
+        SDL_StopTextInput();
+        setComposition({});
+    }
+    if (!inputBounds_ || newField)
+        SDL_StartTextInput();
+    inputBounds_ = bounds;
+    int x = bounds->x * zoom_;
+    int y = (bounds->y + toolbarHeight()) * zoom_;
+    int right = x + bounds->width * zoom_;
+    int bottom = y + bounds->height * zoom_;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+    SDL_RenderLogicalToWindow(ren_, bounds->x, bounds->y + toolbarHeight(), &x, &y);
+    SDL_RenderLogicalToWindow(ren_, bounds->x + bounds->width,
+                              bounds->y + bounds->height + toolbarHeight(), &right, &bottom);
+#endif
+    const SDL_Rect candidate{x, y, std::max(1, right - x), std::max(1, bottom - y)};
+    SDL_SetTextInputRect(&candidate);
+}
+
+bool Window::editKey(const SDL_KeyboardEvent& event) {
+    if (!composition_.empty())
+        return true;  // Leave navigation, Enter and Escape to the host IME while it is composing.
+    const auto sym = event.keysym.sym;
+    if (!inputBounds_ && sym != SDLK_TAB)
+        return false;
+    const bool modifiedTab = sym == SDLK_TAB && (event.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI));
+    if (modifiedTab)
+        return false;
+
+    WindowAction action{WindowCommand::Edit};
+    auto& edit = action.edit;
+    const bool shortcut = shortcutModifier(event.keysym.mod);
+    edit.shift = (event.keysym.mod & KMOD_SHIFT) != 0;
+    edit.word = wordModifier(event.keysym.mod);
+    switch (sym) {
+        case SDLK_LEFT: edit.key = EditKey::Left; break;
+        case SDLK_RIGHT: edit.key = EditKey::Right; break;
+        case SDLK_UP: edit.key = EditKey::Up; break;
+        case SDLK_DOWN: edit.key = EditKey::Down; break;
+        case SDLK_HOME: edit.key = EditKey::Home; break;
+        case SDLK_END: edit.key = EditKey::End; break;
+        case SDLK_BACKSPACE: edit.key = EditKey::Backspace; break;
+        case SDLK_DELETE: edit.key = EditKey::Delete; break;
+        case SDLK_RETURN:
+        case SDLK_KP_ENTER:
+            if (event.repeat)
+                return true;
+            edit.key = EditKey::Enter;
+            edit.word = shortcut;
+            break;
+        case SDLK_ESCAPE: edit.key = EditKey::Cancel; break;
+        case SDLK_TAB: edit.key = EditKey::Tab; break;
+        case SDLK_a:
+        case SDLK_c:
+        case SDLK_x:
+        case SDLK_v:
+            if (!shortcut)
+                return false;
+            if (sym == SDLK_v) {
+                char* clipboard = SDL_GetClipboardText();
+                if (!clipboard)
+                    return true;
+                edit.text = clipboard;
+                SDL_free(clipboard);
+            } else {
+                edit.key = sym == SDLK_a ? EditKey::SelectAll : sym == SDLK_c ? EditKey::Copy : EditKey::Cut;
+            }
+            break;
+        default:
+            return false;
+    }
+#ifdef __APPLE__
+    if (shortcut && sym == SDLK_LEFT)
+        edit.key = EditKey::Home;
+    if (shortcut && sym == SDLK_RIGHT)
+        edit.key = EditKey::End;
+#endif
+    post(std::move(action));
+    return true;
+}
+
+bool Window::pushKeyboard(bool text, std::string_view input) {
+    if (!win_)
+        return false;
+    const auto id = SDL_GetWindowID(win_);
+    // The dummy video driver has no desktop focus manager.
+    const bool needsDummyFocus = std::string_view(SDL_GetCurrentVideoDriver()) == "dummy" && !textWindowFocused_;
+    if (needsDummyFocus) {
+        SDL_Event focus{};
+        focus.window.type = SDL_WINDOWEVENT;
+        focus.window.windowID = id;
+        focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+        SDL_PushEvent(&focus);
+    }
+    if (text) {
+        // Use the SDL_TEXTINPUT commit handler directly: SDL2-compat can crash on pushed text events.
+        commitText(std::string(input));
+        return true;
+    }
+    SDL_Event event{};
+    event.key.type = SDL_KEYDOWN;
+    event.key.windowID = id;
+    event.key.state = SDL_PRESSED;
+    for (auto split = input.find('+'); split != std::string_view::npos; split = input.find('+')) {
+        const auto modifier = input.substr(0, split);
+        if (modifier == "Shift")
+            event.key.keysym.mod |= KMOD_LSHIFT;
+        else if (modifier == "Shortcut")
+            event.key.keysym.mod |= hostShortcut;
+        else
+            return false;
+        input.remove_prefix(split + 1);
+    }
+    event.key.keysym.sym = SDL_GetKeyFromName(std::string(input).c_str());
+    return event.key.keysym.sym != SDLK_UNKNOWN && SDL_PushEvent(&event) == 1;
+}
+
 bool Window::pump() {
+    const auto windowId = SDL_GetWindowID(win_);
+    syncTextInput();
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
+        if (files_.handle(ev) || storageStats_.handle(ev))
+            continue;
         switch (ev.type) {
             case SDL_QUIT:
                 return false;
             case SDL_KEYDOWN:
-                if (ev.key.keysym.sym == SDLK_ESCAPE) return false;
+                if (ev.key.windowID != 0 && ev.key.windowID != windowId)
+                    break;
+#ifndef _WIN32
+                if (submenu_ && ev.key.keysym.sym == SDLK_ESCAPE) {
+                    submenu_ = 0;
+                    force_present_ = true;
+                    break;
+                }
+#endif
+                if (editKey(ev.key))
+                    break;
+                if (!ev.key.repeat && ev.key.keysym.sym == SDLK_ESCAPE) {
+                    if (!fullscreen())
+                        return false;
+                    post({WindowCommand::Fullscreen});
+                }
+                if (!ev.key.repeat && ev.key.keysym.sym == SDLK_F11)
+                    post({WindowCommand::Fullscreen});
+                if (!ev.key.repeat && shortcutModifier(ev.key.keysym.mod)) {
+                    if (ev.key.keysym.sym == SDLK_o)
+                        post({WindowCommand::Open});
+                    if (ev.key.keysym.sym == SDLK_r)
+                        post({WindowCommand::Reload});
+                }
                 break;
-            case SDL_WINDOWEVENT:
+            case SDL_TEXTINPUT:
+                if (ev.text.windowID == windowId)
+                    commitText(ev.text.text);
+                break;
+            case SDL_TEXTEDITING:
+                if (ev.edit.windowID == windowId && inputBounds_)
+                    setComposition(ev.edit.text);
+                break;
+#if SDL_VERSION_ATLEAST(2, 0, 22)
+            case SDL_TEXTEDITING_EXT:
+                if (ev.editExt.windowID == windowId && inputBounds_)
+                    setComposition(ev.editExt.text ? ev.editExt.text : "");
+                SDL_free(ev.editExt.text);
+                break;
+#endif
+            case SDL_WINDOWEVENT: {
+                if (ev.window.windowID != windowId)
+                    break;
                 if (ev.window.event == SDL_WINDOWEVENT_CLOSE) return false;
                 if (ev.window.event == SDL_WINDOWEVENT_EXPOSED) force_present_ = true;
-                break;
-            case SDL_MOUSEBUTTONDOWN:
-                if (ev.button.button == SDL_BUTTON_LEFT) {
-                    mouse_down_ = true;
-                    panel_->touch(ev.button.x / zoom_, ev.button.y / zoom_, true);
+                const bool movedOrResized = ev.window.event == SDL_WINDOWEVENT_MOVED ||
+                                            ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED;
+                if (movedOrResized)
+                    syncTextInput(true);
+                if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                    textWindowFocused_ = true;
+                    syncTextInput();
                 }
-                break;
-            case SDL_MOUSEBUTTONUP:
-                if (ev.button.button == SDL_BUTTON_LEFT) {
+                if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                    textWindowFocused_ = false;
+                    syncTextInput();
+                }
+                if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST && mouse_down_) {
                     mouse_down_ = false;
-                    panel_->touch(ev.button.x / zoom_, ev.button.y / zoom_, false);
+                    panel_->touch(panel_->touchX(), panel_->touchY(), false);
                 }
                 break;
+            }
+            case SDL_DROPFILE:
+                if (ev.drop.windowID == windowId)
+                    post({WindowCommand::Open, 0, hostPath(ev.drop.file)});
+                SDL_free(ev.drop.file);
+                break;
+            case SDL_MOUSEBUTTONDOWN: {
+                if (ev.button.windowID != windowId)
+                    break;
+                if (ev.button.button == SDL_BUTTON_LEFT) {
+#ifndef _WIN32
+                    if (menuClick(ev.button.x, ev.button.y))
+                        break;
+#endif
+                    const int y = ev.button.y - toolbarHeight();
+                    const bool outsideX = ev.button.x < 0 || ev.button.x >= panel_->width();
+                    const bool outsideY = y < 0 || y >= panel_->height();
+                    if (outsideX || outsideY)
+                        break;
+                    mouse_down_ = true;
+                    panel_->touch(ev.button.x, y, true);
+                }
+                break;
+            }
+            case SDL_MOUSEBUTTONUP: {
+                const bool releasedActiveTouch = ev.button.windowID == windowId && ev.button.button == SDL_BUTTON_LEFT && mouse_down_;
+                if (releasedActiveTouch) {
+                    mouse_down_ = false;
+                    panel_->touch(ev.button.x, ev.button.y - toolbarHeight(), false);
+                }
+                break;
+            }
             case SDL_MOUSEMOTION:
-                if (mouse_down_) panel_->touch(ev.motion.x / zoom_, ev.motion.y / zoom_, true);
+                if (ev.motion.windowID == windowId && mouse_down_)
+                    panel_->touch(ev.motion.x, ev.motion.y - toolbarHeight(), true);
                 break;
             default:
                 break;
@@ -79,13 +361,30 @@ bool Window::pump() {
 void Window::present() {
     if (!panel_->takeDirty() && !force_present_) return;
     force_present_ = false;
-    SDL_UpdateTexture(tex_, nullptr, panel_->gram(), panel_->width() * 2);
+    SDL_UpdateTexture(tex_, nullptr, panel_->gram(), panel_->pitch());
     SDL_RenderClear(ren_);
-    SDL_RenderCopy(ren_, tex_, nullptr, nullptr);
+    const SDL_Rect frame{0, toolbarHeight(), panel_->width(), panel_->height()};
+    SDL_RenderCopy(ren_, tex_, nullptr, &frame);
+    if (inputBounds_ && !composition_.empty()) {
+        const int x = std::clamp(inputBounds_->x, 0, std::max(0, frame.w - 24));
+        const int y = std::clamp(inputBounds_->y + inputBounds_->height, 0, std::max(0, frame.h - 24)) + frame.y;
+        const SDL_Rect preview{x, y, frame.w - x, 24};
+        SDL_SetRenderDrawColor(ren_, 34, 41, 54, 255);
+        SDL_RenderFillRect(ren_, &preview);
+        drawHostText(ren_, composition_, x + 5, y + 17, frame.w - 4, {240, 244, 250, 255});
+    }
+#ifndef _WIN32
+    drawMenu();
+#endif
     SDL_RenderPresent(ren_);
 }
 
 void Window::close() {
+    storageStats_.close();
+    files_.close();
+#ifdef _WIN32
+    nativeMenuDetach(win_);
+#endif
     if (tex_) SDL_DestroyTexture(tex_);
     if (ren_) SDL_DestroyRenderer(ren_);
     if (win_) SDL_DestroyWindow(win_);
@@ -93,6 +392,181 @@ void Window::close() {
     ren_ = nullptr;
     win_ = nullptr;
     SDL_Quit();
+}
+
+void Window::post(WindowAction action) { actions_.push_back(std::move(action)); }
+
+WindowAction Window::nextAction() {
+    if (actions_.empty())
+        return {};
+    auto action = std::move(actions_.front());
+    actions_.pop_front();
+    return action;
+}
+
+bool Window::configurePanel(PanelConfig config, int zoom) {
+    const auto width = config.width;
+    const auto height = config.height;
+    uint32_t format = SDL_PIXELFORMAT_RGB565;
+#ifdef TELA_SUPPORT_32BPP
+    if (config.format == LV_COLOR_FORMAT_XRGB8888)
+        format = SDL_PIXELFORMAT_RGB888;
+#endif
+    int currentWidth = 0, currentHeight = 0;
+    uint32_t currentFormat = SDL_PIXELFORMAT_UNKNOWN;
+    if (tex_)
+        SDL_QueryTexture(tex_, &currentFormat, nullptr, &currentWidth, &currentHeight);
+    const bool textureChanged = currentWidth != width || currentHeight != height || currentFormat != format;
+    if (textureChanged) {
+        auto* next = SDL_CreateTexture(ren_, format, SDL_TEXTUREACCESS_STREAMING, width, height);
+        if (!next) {
+            std::fprintf(stderr, "[sim] SDL_CreateTexture failed: %s\n", SDL_GetError());
+            return false;
+        }
+        if (tex_)
+            SDL_DestroyTexture(tex_);
+        tex_ = next;
+    }
+    zoom_ = zoom;
+    const int windowHeight = height + toolbarHeight();
+    SDL_RenderSetLogicalSize(ren_, width, windowHeight);
+    SDL_RenderSetIntegerScale(ren_, SDL_TRUE);
+    if (!fullscreen())
+        SDL_SetWindowSize(win_, width * zoom_, windowHeight * zoom_);
+    force_present_ = true;
+    return true;
+}
+
+int Window::maxScale(PanelConfig size) const {
+    SDL_Rect bounds{};
+    const bool gotBounds = SDL_GetDisplayUsableBounds(SDL_GetWindowDisplayIndex(win_), &bounds) == 0;
+    if (!gotBounds)
+        return 100;
+    int top = 0, left = 0, bottom = 0, right = 0;
+    SDL_GetWindowBordersSize(win_, &top, &left, &bottom, &right);
+    const int horizontal = (bounds.w - left - right) * 100 / size.width;
+    const int vertical = (bounds.h - top - bottom) * 100 / (size.height + toolbarHeight());
+    return std::clamp(std::min(horizontal, vertical), 25, 300);
+}
+
+int Window::fitZoom(PanelConfig size) const { return std::max(1, maxScale(size) / 100); }
+
+int Window::desktopScale() const {
+#ifdef _WIN32
+    return nativeWindowScale(win_);
+#else
+    float dpi = 0.0f;
+    const bool gotDpi = SDL_GetDisplayDPI(SDL_GetWindowDisplayIndex(win_), nullptr, &dpi, nullptr) == 0;
+    if (!gotDpi)
+        return 100;
+    return std::clamp(static_cast<int>(std::lround(100.0f * dpi / 96.0f)), 100, 300);
+#endif
+}
+
+bool Window::fullscreen() const { return (SDL_GetWindowFlags(win_) & SDL_WINDOW_FULLSCREEN) != 0; }
+
+bool Window::toggleFullscreen() {
+    const bool enter = !fullscreen();
+#ifdef _WIN32
+    if (enter)
+        nativeMenuVisible(win_, false);
+#endif
+    const auto flags = enter ? static_cast<uint32_t>(SDL_WINDOW_FULLSCREEN_DESKTOP) : 0U;
+    const bool ok = SDL_SetWindowFullscreen(win_, flags) == 0;
+#ifdef _WIN32
+    if (!fullscreen())
+        nativeMenuVisible(win_, true);
+#endif
+    configurePanel(panel_->config(), zoom_);
+    return ok;
+}
+
+void Window::refreshMenu(bool desktop, int scale, int colorBits, bool smoothing, std::optional<bool> embeddedIcons,
+                         const std::vector<std::filesystem::path>& recent) {
+#ifdef _WIN32
+    nativeMenuRefresh(win_, desktop, scale, colorBits, panel_->colorBits(), smoothing, embeddedIcons, fullscreen(), recent);
+    if (!fullscreen())
+        SDL_SetWindowSize(win_, panel_->width() * zoom_, panel_->height() * zoom_);
+#else
+    desktop_ = desktop;
+    scale_ = scale;
+    colorBits_ = colorBits;
+    smoothing_ = smoothing;
+    embeddedIcons_ = embeddedIcons;
+    recent_ = recent;
+    force_present_ = true;
+#endif
+}
+
+std::filesystem::path Window::chooseFile(bool save) const {
+#ifdef _WIN32
+    return nativeChooseFile(win_, save);
+#elif defined(__APPLE__)
+    return chooseMacFile(save);
+#else
+    int channel[2];
+    if (pipe(channel) != 0)
+        return {};
+    const char* args[] = {
+        "zenity", "--file-selection", save ? "--title=Сохранить снимок" : "--title=Открыть BAX",
+        save ? "--file-filter=PNG | *.png" : "--file-filter=TelaOS BAX | *.bax *.BAX",
+        save ? "--save" : nullptr, save ? "--confirm-overwrite" : nullptr, nullptr,
+    };
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, channel[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&actions, channel[0]);
+    posix_spawn_file_actions_addclose(&actions, channel[1]);
+    pid_t pid = 0;
+    const int started = posix_spawnp(&pid, args[0], &actions, nullptr, const_cast<char* const*>(args), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    ::close(channel[1]);
+    if (started != 0) {
+        ::close(channel[0]);
+        report("File dialogs require Zenity. To open BAX, use --open FILE.bax or drop the file on the window.");
+        return {};
+    }
+    std::string file;
+    char chunk[1024];
+    for (ssize_t n; (n = read(channel[0], chunk, sizeof(chunk))) > 0;)
+        file.append(chunk, n);
+    ::close(channel[0]);
+    int status = 0;
+    const bool dialogFailed = waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0 || file.empty();
+    if (dialogFailed)
+        return {};
+    if (file.back() == '\n')
+        file.pop_back();
+    auto path = hostPath(file);
+    if (save && path.extension().empty())
+        path += ".png";
+    return path;
+#endif
+}
+
+void Window::browseFiles() {
+    if (!files_.open(win_))
+        report(std::string("Не удалось открыть просмотр LittleFS: ") + SDL_GetError());
+}
+
+void Window::showStorageStats() {
+    if (!storageStats_.open(win_))
+        report(std::string("Не удалось открыть статистику LittleFS: ") + SDL_GetError());
+}
+
+void Window::report(const std::string& message) const {
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "TelaOS", message.c_str(), win_);
+}
+
+void Window::about(const std::string& info) const {
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Закрыть"},
+        {0, 1, "Копировать"},
+    };
+    const SDL_MessageBoxData dialog{SDL_MESSAGEBOX_INFORMATION, win_, "О программе", info.c_str(), 2, buttons, nullptr};
+    int button = 0;
+    if (SDL_ShowMessageBox(&dialog, &button) == 0 && button == 1)
+        SDL_SetClipboardText(info.c_str());
 }
 
 }  // namespace Sim

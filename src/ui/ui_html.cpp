@@ -442,7 +442,8 @@ static void parse_system(const UI::ParsedElement& root) {
         } else if (buffer == "auto" || buffer.empty()) {
             targetBuffer = BufferOptimal;
         }
-        LOG_I(Log::UI, "system: display buffer=%.*s (%d lines)", (int)buffer.size(), buffer.data(), targetBuffer);
+        LOG_I(Log::UI, "system: display buffer=%.*s (%d lines)",
+              (int)buffer.size(), buffer.data(), display_buffer_lines(targetBuffer));
     }
     
     // Check for <network/> — enables BLE bridge for HTTP requests

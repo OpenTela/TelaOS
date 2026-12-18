@@ -21,8 +21,8 @@
 
   <ui default="/main">
     <page id="main">
-      <!-- Formula bar (absolute px) -->
-      <label x="0" y="0" w="480" h="48" bgcolor="#1b5e20"/>
+      <!-- Formula bar -->
+      <label x="0" y="0" w="100%" h="48" bgcolor="#1b5e20"/>
       <label x="5" y="10" color="#a5d6a7" font="16">{cell}</label>
       <label x="38" y="5" w="264" h="38" bgcolor="#2e7d32"/>
       <label x="48" y="10" color="#fff" font="16">{val}</label>

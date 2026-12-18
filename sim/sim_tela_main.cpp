@@ -8,24 +8,34 @@
 //   telaos_sim --headless --script sim/tests/tela_hello.sim --out shots
 //   telaos_sim --headless --extra-data sim/tests/fixtures ...  fixture apps on top of data/
 #include "sim_panel.h"
+#include "sim_desktop.h"
+#include "sim_host_path.h"
 #include "sim_robot.h"
+#include "sim_preview.h"
 #include "sim_tela.h"
 #include "sim_window.h"
 #include "sim_heap.h"
 #include "sim_stack.h"
 #include "sim_stack_report.h"
+#include "sim_storage.h"
 
 #include "Arduino.h"
 #include "core/core.h"
+#include "hal/display_hal.h"
 #include "ui/dom.h"
+#include "ui/ui_launcher.h"
 #include "../src/utils/timezone.h"  // also when TELAOS_DIR points to the PR base
 
 #include <SDL.h>
 
+#include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -36,41 +46,150 @@ extern Core g_core;
 
 namespace {
 
+namespace fs = std::filesystem;
+
 struct Options {
     bool headless = false;
+    bool ephemeral = false;
+    bool font_smoothing = true;
+    bool embedded_icons = true;
+    bool board_requested = false;
+    int desktop_scale = 0;
+    int color_bits = 0;
     int zoom = 1;
+    int screen_width = SCREEN_WIDTH;
+    int screen_height = SCREEN_HEIGHT;
     long stack_bytes = -1;  // the firmware's stack; -1 = the watch's loop task, 0 = the PC's own
-    std::string out_dir = "shots";
-    std::string data_dir = TELAOS_DATA_DIR;
-    std::vector<std::string> extra_data;  // test fixtures flashed on top of data/
-    std::vector<std::string> scripts;
+    fs::path out_dir = "shots";
+    fs::path data_dir;
+    fs::path profile_dir;
+    fs::path open_bax;
+    std::vector<fs::path> extra_data;  // test fixtures flashed on top of data/
+    std::vector<fs::path> scripts;
     std::vector<std::string> runs;
 };
 
-bool parseArgs(int argc, char** argv, Options& o) {
-    for (int i = 1; i < argc; ++i) {
-        const std::string a = argv[i];
-        const char* v = (i + 1 < argc) ? argv[i + 1] : nullptr;
+bool parseScreen(std::string_view value, Options& options) {
+    if (value == "board") {
+        options.screen_width = SCREEN_WIDTH;
+        options.screen_height = SCREEN_HEIGHT;
+        return true;
+    }
+#ifdef TELA_DISPLAY_CONFIGURE_RESOLUTION
+    constexpr int maxSide = 8192;  // bound the memory needed for the panel and screenshots
+    const auto split = value.find('x');
+    if (split == std::string_view::npos)
+        return false;
+    const char* begin = value.data();
+    const char* end = begin + value.size();
+    const char* separator = begin + split;
+    auto width = std::from_chars(begin, separator, options.screen_width);
+    auto height = std::from_chars(separator + 1, end, options.screen_height);
+    const bool parsed = width.ec == std::errc{} && width.ptr == separator && height.ec == std::errc{} && height.ptr == end;
+    const bool widthValid = options.screen_width > 0 && options.screen_width <= maxSide;
+    const bool heightValid = options.screen_height > 0 && options.screen_height <= maxSide;
+    return parsed && widthValid && heightValid;
+#else
+    return false;
+#endif
+}
+
+bool parseArgs(const std::vector<std::string>& args, Options& o) {
+    if (args.empty())
+        return false;
+    for (size_t i = 1; i < args.size(); ++i) {
+        const auto& a = args[i];
         if (a == "--headless") {
             o.headless = true;
             continue;
         }
-        if (!v) return false;
-        ++i;
-        if (a == "--script") o.scripts.push_back(v);
-        else if (a == "--run") o.runs.push_back(v);
-        else if (a == "--out") o.out_dir = v;
-        else if (a == "--zoom") o.zoom = std::atoi(v);
-        else if (a == "--data") o.data_dir = v;
-        else if (a == "--extra-data") o.extra_data.push_back(v);
-        else if (a == "--dram-kb" || a == "--psram-kb") {
-            // the watch's heaps: sim_heap.cpp reads these before main, the firmware allocates earlier
+        if (a == "--ephemeral") {
+            o.ephemeral = true;
+            continue;
         }
-        else if (a == "--stack")
-            o.stack_bytes = std::strtol(v, nullptr, 10);
+        if (a == "--no-font-smoothing") {
+            o.font_smoothing = false;
+            continue;
+        }
+#ifdef TELA_LAUNCHER_ICON_SOURCE
+        if (a == "--no-embedded-icons") {
+            o.embedded_icons = false;
+            continue;
+        }
+#endif
+        if (i + 1 == args.size())
+            return false;
+        const auto& v = args[++i];
+        if (a == "--script")
+            o.scripts.push_back(Sim::hostPath(v));
+        else if (a == "--run")
+            o.runs.push_back(v);
+        else if (a == "--out")
+            o.out_dir = Sim::hostPath(v);
+        else if (a == "--open" && !v.empty())
+            o.open_bax = Sim::hostPath(v);
+        else if (a == "--desktop-scale") {
+            const char* end = v.data() + v.size();
+            const auto scale = std::from_chars(v.data(), end, o.desktop_scale);
+            const bool valid = o.desktop_scale >= 100 && o.desktop_scale <= 300;
+            if (scale.ec != std::errc{} || scale.ptr != end || !valid)
+                return false;
+        }
+        else if (a == "--zoom") {
+            const char* end = v.data() + v.size();
+            const auto zoom = std::from_chars(v.data(), end, o.zoom);
+            if (zoom.ec != std::errc{} || zoom.ptr != end)
+                return false;
+            o.board_requested = true;
+        }
+        else if (a == "--color-depth") {
+            const bool supports32Bpp = Sim::panelFormat(32, false) == LV_COLOR_FORMAT_XRGB8888;
+            if (v == "16") {
+                o.color_bits = 16;
+            } else if (v == "32" && supports32Bpp) {
+                o.color_bits = 32;
+            } else {
+                std::fprintf(stderr, "[sim] unsupported color depth '%s'\n", v.c_str());
+                return false;
+            }
+        }
+        else if (a == "--screen") {
+            if (!parseScreen(v, o)) {
+                std::fprintf(stderr, "[sim] invalid screen '%s' (expected board or WIDTHxHEIGHT)\n", v.c_str());
+                return false;
+            }
+            o.board_requested = true;
+        }
+        else if (a == "--data")
+            o.data_dir = Sim::hostPath(v);
+        else if (a == "--profile" && !v.empty() && !v.starts_with("--"))
+            o.profile_dir = Sim::hostPath(v);
+        else if (a == "--extra-data")
+            o.extra_data.push_back(Sim::hostPath(v));
+        else if (a == "--dram-kb" || a == "--psram-kb") {
+#ifdef SIM_NATIVE_RUNTIME
+            std::fprintf(stderr, "[sim] %s requires the board runtime\n", a.c_str());
+            return false;
+#else
+            // the watch's heaps: sim_heap.cpp reads these before main, the firmware allocates earlier
+#endif
+        }
+        else if (a == "--stack") {
+            const auto end = v.data() + v.size();
+            const auto result = std::from_chars(v.data(), end, o.stack_bytes);
+            const bool validNumber = result.ec == std::errc{} && result.ptr == end;
+            if (!validNumber || o.stack_bytes < -1)
+                return false;
+#ifdef SIM_NATIVE_RUNTIME
+            if (o.stack_bytes != 0) {
+                std::fprintf(stderr, "[sim] --stack requires the board runtime for a nonzero limit\n");
+                return false;
+            }
+#endif
+        }
         else return false;
     }
-    return true;
+    return !o.ephemeral || o.profile_dir.empty();
 }
 
 }  // namespace
@@ -78,19 +197,60 @@ bool parseArgs(int argc, char** argv, Options& o) {
 int main(int argc, char** argv) {
     SDL_SetMainReady();
     Options opt;
-    if (!parseArgs(argc, argv, opt)) {
+    if (!parseArgs(Sim::commandLine(argc, argv), opt)) {
         std::printf("TelaOS simulator: --headless | --script <file> | --run \"<cmds>\" | --out <dir> | "
-                    "--zoom <n> | --data <dir> | --extra-data <dir> | --dram-kb <n> | --psram-kb <n> | "
-                    "--stack <bytes>\n");
+                    "--screen <board|WIDTHxHEIGHT> | --zoom <n> | --data <dir> | --extra-data <dir> | "
+#ifdef TELA_LAUNCHER_ICON_SOURCE
+                    "--no-embedded-icons | "
+#endif
+                    "--no-font-smoothing | --open <file.bax> | --desktop-scale <percent> | --color-depth <16"
+#ifdef TELA_SUPPORT_32BPP
+                    "|32"
+#endif
+                    "> | "
+                    "[--profile <dir> | --ephemeral] | "
+#ifndef SIM_NATIVE_RUNTIME
+                    "--dram-kb <n> | --psram-kb <n> | "
+                    "--stack <bytes>"
+#else
+                    "--stack 0"
+#endif
+                    "\n");
         return 2;
     }
-#if defined(_WIN32) && !defined(SIM_ASAN)
+    SimTela::setFontSmoothing(opt.font_smoothing);
+#ifdef TELA_LAUNCHER_ICON_SOURCE
+    if (opt.headless)
+        UI::Launcher::setEmbeddedIconsEnabled(opt.embedded_icons && opt.desktop_scale == 0);
+#endif
+    if (opt.headless && opt.desktop_scale) {
+        SimTela::setDesktopFontScale(opt.desktop_scale);
+        opt.screen_width = opt.screen_width * opt.desktop_scale / 100;
+        opt.screen_height = opt.screen_height * opt.desktop_scale / 100;
+    }
+    const int maxSide = std::max(opt.screen_width, opt.screen_height);
+    const bool windowTooLarge = !opt.headless && opt.zoom > std::numeric_limits<int>::max() / maxSide;
+    if (windowTooLarge) {
+        std::fprintf(stderr, "[sim] zoom makes the window too large\n");
+        return 2;
+    }
+    const auto initialFormat = Sim::panelFormat(opt.headless ? opt.color_bits : 16, opt.headless && opt.desktop_scale);
+#ifdef TELA_DISPLAY_CONFIGURE_COLOR
+    const bool modeConfigured = display_configure_mode(opt.screen_width, opt.screen_height, initialFormat);
+    if (!modeConfigured)
+        return 2;
+#elif defined(TELA_DISPLAY_CONFIGURE_RESOLUTION)
+    const bool resolutionConfigured = display_configure_resolution(opt.screen_width, opt.screen_height);
+    if (!resolutionConfigured)
+        return 2;
+#endif
+#if defined(_WIN32) && !defined(SIM_NATIVE_RUNTIME)
     if (opt.stack_bytes != 0) {
         if (const auto monitored = SimStack::monitor())
             std::_Exit(*monitored);
     }
 #endif
-#ifndef SIM_ASAN  // ASan's frames are its own, larger: the firmware stays on the PC's stack there
+#ifndef SIM_NATIVE_RUNTIME
     // The firmware's stack: 4/5 of the watch's loop task, for the frames that are larger there
     // (sim_stack.h). A deeper call stops the simulator
     const size_t watch = getArduinoLoopTaskStackSize();
@@ -100,10 +260,64 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     setLocalTimezone("UTC0");  // like the watch before its first BLE time sync
 
+    if (opt.data_dir.empty()) {
+        const std::unique_ptr<char, decltype(&SDL_free)> base(SDL_GetBasePath(), SDL_free);
+        if (!base) {
+            std::fprintf(stderr, "[sim] cannot find executable directory: %s\n", SDL_GetError());
+            return 1;
+        }
+        opt.data_dir = Sim::hostPath(base.get()) / "data";
+    }
+    const auto assets = Sim::pathUtf8(opt.data_dir);
+    std::error_code error;
+    const bool assetsMissing = !fs::is_directory(opt.data_dir / "apps", error) || !fs::is_directory(opt.data_dir / "system", error);
+    if (assetsMissing) {
+        std::fprintf(stderr, "[sim] missing TelaOS resources in %s (expected apps/ and system/)\n", assets.c_str());
+        return 1;
+    }
+    const int files = SimTela::flashData(opt.data_dir);
+    if (files <= 0) {
+        std::fprintf(stderr, "[sim] cannot load TelaOS resources from %s\n", assets.c_str());
+        return 1;
+    }
+    std::printf("[sim] TelaOS: flashed %d files from %s into LittleFS\n", files, assets.c_str());
+    for (const auto& d : opt.extra_data) {
+        const int extras = SimTela::flashData(d);
+        const auto name = Sim::pathUtf8(d);
+        if (extras < 0) {
+            std::fprintf(stderr, "[sim] cannot load fixture resources from %s\n", name.c_str());
+            return 1;
+        }
+        std::printf("[sim] TelaOS: + %d fixture files from %s\n", extras, name.c_str());
+    }
+    const bool automated = opt.headless || !opt.scripts.empty() || !opt.runs.empty();
+    const bool useDefaultProfile = opt.profile_dir.empty() && !opt.ephemeral && !automated && opt.extra_data.empty();
+    if (useDefaultProfile) {
+        opt.profile_dir = Sim::userProfilePath();
+        if (opt.profile_dir.empty()) {
+            std::fprintf(stderr, "[sim] cannot resolve the user data directory; use --profile <dir>\n");
+            return 1;
+        }
+    }
+    if (!opt.profile_dir.empty()) {
+        if (!SimStorage::mount(opt.profile_dir))
+            return 1;
+        std::printf("[sim] user data: %s\n", Sim::pathUtf8(opt.profile_dir).c_str());
+    }
+    if (automated) {
+        fs::create_directories(opt.out_dir, error);
+        if (error) {
+            std::fprintf(stderr, "[sim] cannot create output directory %s: %s\n",
+                         Sim::pathUtf8(opt.out_dir).c_str(), error.message().c_str());
+            return 1;
+        }
+    }
+
     Sim::Panel panel;
     Sim::PanelConfig pc;
-    pc.width = SCREEN_WIDTH;
-    pc.height = SCREEN_HEIGHT;
+    pc.width = opt.screen_width;
+    pc.height = opt.screen_height;
+    pc.format = initialFormat;
     panel.init(pc);  // the firmware's display HAL creates the LVGL display on top of it
 
     Sim::Window window;
@@ -112,20 +326,18 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[sim] no window available; use --headless\n");
         return 1;
     }
-
-    const int files = SimTela::flashData(opt.data_dir);
-    std::printf("[sim] TelaOS: flashed %d files from %s into LittleFS\n", files, opt.data_dir.c_str());
-    for (const auto& d : opt.extra_data) {
-        std::printf("[sim] TelaOS: + %d fixture files from %s\n", SimTela::flashData(d), d.c_str());
-    }
+    Sim::Desktop desktop(window, panel, pc);
+    if (has_window)
+        desktop.start(!automated && !opt.ephemeral ? opt.profile_dir : fs::path{}, opt.zoom,
+                      opt.board_requested || automated, opt.font_smoothing, opt.desktop_scale, opt.color_bits,
+                      opt.embedded_icons);
 
     bool closed = false;
+    uint32_t wall_start = SDL_GetTicks();
     if (has_window) {
-        const uint32_t wall_start = SDL_GetTicks();
-        // wall_start by value: the hook outlives this block
-        SimTela::setDelayHook([&window, &closed, wall_start](uint32_t) {
+        SimTela::setDelayHook([&window, &closed, &wall_start](uint32_t) {
             // the window is the simulator's: not the watch's memory, not the watch's stack
-            SimStack::onHost([&window, &closed, wall_start] {
+            SimStack::onHost([&window, &closed, &wall_start] {
                 SimHeap::Host host;
                 if (!window.pump())
                     closed = true;
@@ -141,16 +353,38 @@ int main(int argc, char** argv) {
         SimHeap::Firmware fw;
         SimStack::run(setup);  // firmware boot: display_init() → SimDevice, launcher
     }
+    if (!SimStorage::healthy())
+        return 1;
+    if (!opt.open_bax.empty()) {
+        if (has_window) {
+            desktop.open(opt.open_bax);
+        } else {
+            std::string message;
+            if (!SimPreview::open(opt.open_bax, message)) {
+                std::fprintf(stderr, "[sim] %s\n", message.c_str());
+                return 1;
+            }
+        }
+    }
 
     // Virtual time moves only through the firmware's own loop(): each pass ends with delay(5).
     const std::function<void()> pass = loop;
     auto advance = [&](uint32_t ms) -> bool {
         const uint32_t target = SimTela::now() + ms;
-        while (SimTela::now() < target && !closed) {
+        while (SimTela::now() < target && !closed && SimStorage::healthy()) {
+            if (has_window) {
+                const uint32_t before = SDL_GetTicks();
+                const bool running = desktop.pumpActions();
+                wall_start += SDL_GetTicks() - before;
+                if (!running) {
+                    closed = true;
+                    break;
+                }
+            }
             SimHeap::Firmware fw;
             SimStack::run(pass);
         }
-        return !closed;
+        return !closed && SimStorage::healthy();
     };
 
     Sim::RobotHooks hooks;
@@ -161,6 +395,11 @@ int main(int argc, char** argv) {
         return true;
     };
     hooks.console = [](const std::string& line) { Serial.appendInput((line + "\n").c_str()); };
+    if (has_window) {
+        hooks.keyboard = [&window](bool text, const std::string& input) {
+            return window.pushKeyboard(text, input);
+        };
+    }
     // Ids the author wrote; generated ones ("_html_3", "_sw1") change from run to run
     hooks.nameOf = [](const lv_obj_t* o) -> std::string {
         DynamicApp& app = g_core.app();
@@ -192,6 +431,9 @@ int main(int argc, char** argv) {
 #endif
     hooks.memJson = [] {
         std::string j = SimHeap::json();  // {"dram": …, "psram": …}
+#ifdef SIM_NATIVE_RUNTIME
+        j.insert(j.rfind('}'), ", \"runtime\": \"native\"");
+#endif
         j.insert(j.rfind('}'), ", \"stack\": " + SimStack::json());
         return j;
     };
@@ -243,11 +485,17 @@ int main(int argc, char** argv) {
             SimHeap::Firmware fw;
             SimStack::run([] { lv_refr_now(nullptr); });
         }
-        panel.savePng(opt.out_dir + "/screen.png");
+        const auto path = opt.out_dir / "screen.png";
+        ok = panel.savePng(path);
+        if (!ok)
+            std::fprintf(stderr, "[sim] cannot write %s\n", Sim::pathUtf8(path).c_str());
     }
 
     std::printf("[sim] virtual time %u ms, %u frames, %u flushes\n", SimTela::now(), panel.frames(),
                 panel.flushes());
+#ifdef SIM_NATIVE_RUNTIME
+    std::printf("[sim] native runtime: host stack and allocator\n");
+#else
     for (const SimHeap::Region r : {SimHeap::DRAM, SimHeap::PSRAM}) {
         const SimHeap::Stats s = SimHeap::stats(r);
         std::printf("[sim] %s: free %zu of %zu, lowest %zu, largest block %zu, %zu blocks, %zu failed\n",
@@ -257,7 +505,11 @@ int main(int argc, char** argv) {
     if (SimStack::size())
         std::printf("[sim] stack: used %zu of %zu bytes (the watch's loop task has %zu)\n", SimStack::used(),
                     SimStack::size(), SimStack::watch());
+#endif
     std::printf("[sim] robot: %d passed, %d failed\n", robot.passed(), robot.failed());
-    if (has_window) window.close();
-    return (ok && robot.failed() == 0) ? 0 : 1;
+    if (has_window) {
+        SimTela::setDelayHook({});
+        window.close();
+    }
+    return (ok && robot.failed() == 0 && SimStorage::healthy()) ? 0 : 1;
 }

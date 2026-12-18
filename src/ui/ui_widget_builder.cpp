@@ -19,6 +19,7 @@
 #include "ui/ui_html_flow.h"
 #include "ui/ui_tag_reader.h"
 #include "ui_layout.h"
+#include "hal/display_hal.h"
 #include "widgets/widgets.h"
 #include "widgets/widget_common.h"
 #include "widgets/widget_methods.h"
@@ -406,25 +407,20 @@ static void input_complete_handler(lv_event_t *e) {
 
 void keyboard_event_handler(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_READY && code != LV_EVENT_CANCEL)
+        return;
     lv_obj_t *kb = (lv_obj_t*)lv_event_get_target(e);
-    
-    if (code == LV_EVENT_READY) {
-        lv_obj_t *ta = lv_keyboard_get_textarea(kb);
-        if (ta) {
-            for (auto& el : g_core.app().elements) {
-                if (el->obj() == ta && !el->onclick.empty() && g_onclick_handler) {
-                    g_onclick_handler(el->onclick.c_str());
-                    break;
-                }
-            }
-        }
-    }
-    
-    if (code == LV_EVENT_READY || code == LV_EVENT_CANCEL) {
-        lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_t *ta = lv_keyboard_get_textarea(kb);
-        if (ta) {
-            lv_obj_clear_state(ta, LV_STATE_FOCUSED);
+    lv_obj_t *ta = lv_keyboard_get_textarea(kb);
+    lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    if (!ta)
+        return;
+    lv_obj_clear_state(ta, LV_STATE_FOCUSED);
+    if (code != LV_EVENT_READY || !g_onclick_handler)
+        return;
+    for (auto& el : g_core.app().elements) {
+        if (el->obj() == ta && !el->onclick.empty()) {
+            g_onclick_handler(el->onclick.c_str());
+            break;
         }
     }
 }
@@ -533,7 +529,7 @@ int32_t parse_coord_w(const char *s, lv_obj_t *parent) {
     char* end = nullptr;
     float val = strtof(s, &end);
     if (end && *end == '%') {
-        return (int32_t)(val * SCREEN_WIDTH / 100.0f + 0.5f);
+        return (int32_t)(val * display_get_width() / 100.0f + 0.5f);
     }
     return (int32_t)(val + 0.5f);
 }
@@ -543,7 +539,7 @@ int32_t parse_coord_h(const char *s, lv_obj_t *parent) {
     char* end = nullptr;
     float val = strtof(s, &end);
     if (end && *end == '%') {
-        return (int32_t)(val * SCREEN_HEIGHT / 100.0f + 0.5f);
+        return (int32_t)(val * display_get_height() / 100.0f + 0.5f);
     }
     return (int32_t)(val + 0.5f);
 }
@@ -1374,6 +1370,13 @@ void create_input(const char *astart, const char *aend, const char *content, lv_
     };
     widget.create(parent);
     auto *ta = widget.handle;
+#ifdef TELAOS_SIM
+    // The host keyboard skips readonly inputs, including fields focused by a script.
+    if (readOnly)
+        lv_obj_add_flag(ta, LV_OBJ_FLAG_USER_4);
+    else
+        lv_textarea_set_text_selection(ta, !isPassword);
+#endif
     if (maxLength > 0) lv_textarea_set_max_length(ta, static_cast<uint32_t>(maxLength));
     
     // Apply bgcolor: explicit or transparent

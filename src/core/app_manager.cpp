@@ -442,7 +442,7 @@ void Manager::printAppList() {
             const char* src = "fs";
             
 #ifdef USE_BUILTIN_ICONS
-            {
+            if (UI::Launcher::embeddedIconsEnabled()) {
                 const BuiltinIcon* entry = findBuiltinEntry(app.name.c_str());
                 if (!entry && path.find(SYS_LVGL_PREFIX SYS_ICONS) == 0) {
                     P::String iconName = path.substr(sizeof(SYS_LVGL_PREFIX SYS_ICONS) - 1);
@@ -511,7 +511,7 @@ void Manager::preloadIcons() {
         
         // --- Hybrid: skip if embedded icon is still fresh ---
 #ifdef USE_BUILTIN_ICONS
-        {
+        if (UI::Launcher::embeddedIconsEnabled()) {
             // Check app icon by name
             const BuiltinIcon* entry = findBuiltinEntry(app.name.c_str());
             
@@ -646,7 +646,7 @@ void Manager::showLauncher() {
     if (curLines < bootLines) {
         static const DisplayBuffer chain[] = { BufferMax, BufferOptimal, BufferSmall };
         for (int i = 0; i < 3; i++) {
-            int target = static_cast<int>(chain[i]);
+            int target = display_buffer_lines(chain[i]);
             if (target <= curLines) break;  // already at or above this level
             if (target > bootLines) continue;  // don't exceed boot ceiling
             if (display_set_buffer(chain[i])) break;  // success
@@ -700,6 +700,22 @@ bool Manager::launch(const P::String& name) {
     LOG_E(Log::APP, "App not found: %s", name.c_str());
     return false;
 }
+
+#ifdef TELA_APP_PREVIEW
+bool Manager::launchPreview(const P::String& path) {
+    if (!LittleFS.exists(path.c_str()))
+        return false;
+    m_pendingLaunch.clear();
+    m_pendingReturnToLauncher = false;
+    hideCloseConfirm();
+    if (m_currentNative) {
+        m_currentNative->onDestroy();
+        m_currentNative = nullptr;
+    }
+    m_currentAppTitle = "Preview";
+    return loadApp(path);
+}
+#endif
 
 bool Manager::launchNative(NativeApp* app) {
     if (!app) return false;
@@ -825,9 +841,9 @@ bool Manager::loadApp(const P::String& path) {
         const int MAX_DRIFT_PCT = 35;      // clean vertical threshold (was 25 — too strict)
         const int MAX_DRIFT_SLOPPY_PCT = 50; // sloppy but intentional (was 40)
         
-        int startYPct = s_appTouchStartY * 100 / SCREEN_HEIGHT;
-        int dyPct = abs(dy) * 100 / SCREEN_HEIGHT;
-        int dxPct = dx * 100 / SCREEN_WIDTH;
+        int startYPct = s_appTouchStartY * 100 / display_get_height();
+        int dyPct = abs(dy) * 100 / display_get_height();
+        int dxPct = dx * 100 / display_get_width();
         
         bool vertical = dxPct < MAX_DRIFT_PCT;
         bool sloppyVertical = dxPct < MAX_DRIFT_SLOPPY_PCT;
@@ -927,17 +943,18 @@ bool Manager::loadApp(const P::String& path) {
         int curLines = display_get_buffer_lines();
         int bootLines = display_get_boot_lines();
         
-        if (freeDRAM < 40000 && curLines > (int)BufferSmall) {
+        const int smallLines = display_buffer_lines(BufferSmall);
+        if (freeDRAM < 40000 && curLines > smallLines) {
             // Low DRAM — shrink
             LOG_W(Log::APP, "DRAM low (%d bytes), shrinking display buffer %d -> %d lines",
-                  (int)freeDRAM, curLines, (int)BufferSmall);
+                  (int)freeDRAM, curLines, smallLines);
             display_set_buffer(BufferSmall);
             lv_obj_invalidate(lv_screen_active());
         } else if (curLines < bootLines) {
             // Buffer below boot level — try to grow back
             static const DisplayBuffer chain[] = { BufferMax, BufferOptimal, BufferSmall };
             for (int i = 0; i < 3; i++) {
-                int target = static_cast<int>(chain[i]);
+                int target = display_buffer_lines(chain[i]);
                 if (target <= curLines) break;
                 if (target > bootLines) continue;
                 if (display_set_buffer(chain[i])) {
@@ -1003,7 +1020,7 @@ void Manager::processPendingLaunch() {
             Serial.printf("[Cleanup] Restoring buffer: %d -> %d lines\n", currentLines, bootLines);
             static const DisplayBuffer chain[] = { BufferMax, BufferOptimal, BufferSmall };
             for (int i = 0; i < 3; i++) {
-                int target = static_cast<int>(chain[i]);
+                int target = display_buffer_lines(chain[i]);
                 if (target <= currentLines) break;
                 if (target > bootLines) continue;
                 if (display_set_buffer(chain[i])) break;

@@ -48,6 +48,10 @@ public:
     
     void init();
     bool launch(const P::String& name);
+#ifdef TELAOS_SIM
+#define TELA_APP_PREVIEW 1
+    bool launchPreview(const P::String& path);
+#endif
     void queueLaunch(const P::String& name) { m_pendingLaunch = name; }
     void returnToLauncher();
     void refreshApps();  // rescan + reload icons + re-render launcher if visible

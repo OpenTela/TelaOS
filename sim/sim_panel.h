@@ -2,15 +2,15 @@
 //
 // The firmware's display HAL creates the LVGL display and takes flushCb / touchReadCb from
 // its Device (sim_tela_device.cpp). The panel keeps what was flushed:
-//  - RGB565 GRAM with the final image: screenshots and the SDL window read it
+//  - the final image in the display's pixel format: screenshots and SDL read it
 //  - single-point touch controller
 #pragma once
 
 #include "lvgl.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
-#include <string>
 #include <vector>
 
 namespace Sim {
@@ -18,7 +18,19 @@ namespace Sim {
 struct PanelConfig {
     int width = 480;  // esp4848s040
     int height = 480;
+    lv_color_format_t format = LV_COLOR_FORMAT_RGB565;
 };
+
+constexpr lv_color_format_t panelFormat(int colorBits, bool desktop) {
+#ifdef TELA_SUPPORT_32BPP
+    if (colorBits == 32 || (colorBits == 0 && desktop))
+        return LV_COLOR_FORMAT_XRGB8888;
+#else
+    (void)colorBits;
+    (void)desktop;
+#endif
+    return LV_COLOR_FORMAT_RGB565;
+}
 
 class Panel {
 public:
@@ -29,7 +41,10 @@ public:
 
     int width() const { return cfg_.width; }
     int height() const { return cfg_.height; }
-    const uint16_t* gram() const { return gram_.data(); }
+    PanelConfig config() const { return cfg_; }
+    int colorBits() const { return lv_color_format_get_bpp(cfg_.format); }
+    int pitch() const { return cfg_.width * lv_color_format_get_size(cfg_.format); }
+    const uint8_t* gram() const { return gram_.data(); }
 
     // Touch controller state. A press shorter than one LVGL read period is latched,
     // so fast mouse clicks are never lost.
@@ -46,13 +61,13 @@ public:
     using FlushWatch = std::function<void(const lv_area_t& area, bool last)>;
     void watchFlushes(FlushWatch watch) { watch_ = std::move(watch); }
 
-    bool savePng(const std::string& path) const;
+    bool savePng(const std::filesystem::path& path) const;
 
 private:
     static Panel* s_active;  // one panel per process, like one screen per watch
 
     PanelConfig cfg_;
-    std::vector<uint16_t> gram_;
+    std::vector<uint8_t> gram_;
     int touch_x_ = 0;
     int touch_y_ = 0;
     bool touch_pressed_ = false;

@@ -16,6 +16,7 @@
 #include <vector>
 #include <map>
 #include <set>
+#include <utility>
 
 // ============ Path normalization ============
 
@@ -111,6 +112,10 @@ public:
 
 class LittleFSClass {
 public:
+    enum class Change : uint8_t { Write = 1, MakeDir, RemoveFile, RemoveDir };
+    using ChangeHook = bool (*)(Change, const std::string&, const std::vector<uint8_t>*);
+    using ReadHook = void (*)(const std::string&);
+
     // --- Internal storage ---
     std::map<std::string, std::vector<uint8_t>> files;
     std::set<std::string> dirs;
@@ -125,7 +130,7 @@ public:
 
     bool exists(const char* path) {
         std::string p = fs_normalize(path);
-        return files.count(p) > 0 || dirs.count(p) > 0;
+        return dirs.count(p) > 0 || fileForRead(p) != nullptr;
     }
 
     File open(const char* path, const char* mode = "r") {
@@ -133,6 +138,9 @@ public:
         File f;
         f.m_path = p;
 
+        const bool writeDenied = mode && (mode[0] == 'w' || mode[0] == 'a') && !canWriteFile(p);
+        if (writeDenied)
+            return f;
         if (mode && mode[0] == 'w') {
             f.m_valid = true;
             f.m_writing = true;
@@ -142,10 +150,8 @@ public:
         if (mode && mode[0] == 'a') {
             f.m_valid = true;
             f.m_writing = true;
-            auto it = files.find(p);
-            if (it != files.end()) {
-                f.m_writeData = it->second;
-            }
+            if (const auto* bytes = fileForRead(p))
+                f.m_writeData = *bytes;
             return f;
         }
         // Read mode
@@ -156,26 +162,68 @@ public:
             f.m_entryIdx = 0;
             return f;
         }
-        auto it = files.find(p);
-        if (it != files.end()) {
-            f.m_data = &it->second;
-            f.m_valid = true;
-        }
+        f.m_data = fileForRead(p);
+        f.m_valid = f.m_data != nullptr;
         return f;
     }
 
     bool mkdir(const char* path) {
-        dirs.insert(fs_normalize(path));
+        const auto p = fs_normalize(path);
+        if (m_onChange && dirs.count(p) == 0) {
+            const bool cannotCreateDirectory = !writablePath(p) || files.count(p) > 0 || !m_onChange(Change::MakeDir, p, nullptr);
+            if (cannotCreateDirectory)
+                return false;
+            autoCreateParentDirs(p);
+        }
+        dirs.insert(p);
         return true;
     }
 
     bool remove(const char* path) {
-        files.erase(fs_normalize(path));
+        const auto p = fs_normalize(path);
+        const bool cannotRemoveFile = m_onChange && files.count(p) > 0 && !m_onChange(Change::RemoveFile, p, nullptr);
+        if (cannotRemoveFile)
+            return false;
+        files.erase(p);
         return true;
     }
 
     bool rmdir(const char* path) {
-        dirs.erase(fs_normalize(path));
+        const auto p = fs_normalize(path);
+        if (m_onChange && dirs.count(p) > 0) {
+            const bool cannotRemoveDirectory = !listDir(p.c_str()).empty() || !m_onChange(Change::RemoveDir, p, nullptr);
+            if (cannotRemoveDirectory)
+                return false;
+        }
+        dirs.erase(p);
+        return true;
+    }
+
+    // The simulator attaches an optional persistence hook after loading the base files.
+    void setChangeHook(ChangeHook hook) { m_onChange = hook; }
+    void setReadHook(ReadHook hook) { m_onRead = hook; }
+
+    std::vector<uint8_t>* fileForRead(const std::string& path) {
+        auto it = files.find(path);
+        if (it == files.end() && m_onRead) {
+            m_onRead(path);
+            it = files.find(path);
+        }
+        return it == files.end() ? nullptr : &it->second;
+    }
+
+    bool canWriteFile(const std::string& path) const {
+        return !m_onChange || (dirs.count(path) == 0 && writablePath(path));
+    }
+
+    bool commitFile(const std::string& path, std::vector<uint8_t>&& data) {
+        if (m_onChange) {
+            const bool cannotWriteFile = !canWriteFile(path) || !m_onChange(Change::Write, path, &data);
+            if (cannotWriteFile)
+                return false;
+            autoCreateParentDirs(path);
+        }
+        files[path] = std::move(data);
         return true;
     }
 
@@ -250,6 +298,19 @@ public:
     }
 
 private:
+    ChangeHook m_onChange = nullptr;
+    ReadHook m_onRead = nullptr;
+
+    bool writablePath(const std::string& path) const {
+        if (path.empty() || path.back() == '/')
+            return false;
+        for (auto i = path.find('/', 1); i != std::string::npos; i = path.find('/', i + 1)) {
+            if (files.count(path.substr(0, i)) > 0)
+                return false;
+        }
+        return true;
+    }
+
     void autoCreateParentDirs(const std::string& p) {
         for (size_t i = 1; i < p.size(); i++) {
             if (p[i] == '/') {
@@ -262,9 +323,8 @@ private:
 // ============ Deferred File methods ============
 
 inline void File::close() {
-    if (m_writing && m_valid) {
-        LittleFS.files[m_path] = std::move(m_writeData);
-    }
+    if (m_writing && m_valid)
+        LittleFS.commitFile(m_path, std::move(m_writeData));
     m_valid = false;
     m_data = nullptr;
 }

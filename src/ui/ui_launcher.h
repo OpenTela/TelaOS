@@ -31,8 +31,19 @@ public:
     
     /// Cleanup resources (call before launching app)
     void cleanup();
+
+#ifdef TELAOS_SIM
+#define TELA_LAUNCHER_ICON_SOURCE 1
+    static void setEmbeddedIconsEnabled(bool enabled) { s_embeddedIconsEnabled = enabled; }
+    static bool embeddedIconsEnabled() { return s_embeddedIconsEnabled; }
+#else
+    static constexpr bool embeddedIconsEnabled() { return true; }
+#endif
     
 private:
+#ifdef TELA_LAUNCHER_ICON_SOURCE
+    inline static bool s_embeddedIconsEnabled = true;
+#endif
     // Time helpers
     const char* getTimeStr();
     const char* getDayName();
