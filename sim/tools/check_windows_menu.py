@@ -382,6 +382,17 @@ with tempfile.TemporaryDirectory(prefix="telaos-ui-") as temporary:
             assert first != second, "reload displayed written BAX text"
             command(hwnd, 0, 3)  # Home.
             assert screenshot(hwnd, root / "home.png", (480, 480)) != second, "launcher displayed"
+            # A mouse down/up pair in one poll must select the dot, even at 1×.
+            grid = slice(210 * 480 * 3, 425 * 480 * 3)
+            first_grid = read_png(root / "home.png")[2][grid]
+            click(hwnd, 240, 452)
+            time.sleep(0.2)
+            screenshot(hwnd, root / "page2.png", (480, 480))
+            assert read_png(root / "page2.png")[2][grid] != first_grid, "second dot changes the launcher page"
+            click(hwnd, 222, 452)
+            time.sleep(0.2)
+            screenshot(hwnd, root / "page1.png", (480, 480))
+            assert read_png(root / "page1.png")[2][grid] == first_grid, "first dot restores the launcher page"
             command(hwnd, 0, 1, 0)  # Recent.
             assert screenshot(hwnd, root / "recent.png", (480, 480)) == second, "recent BAX displayed"
             view_command(hwnd, "Масштаб", 0)  # Auto.

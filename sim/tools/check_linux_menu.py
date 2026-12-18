@@ -148,6 +148,16 @@ def exercise(exe, root):
             assert reloaded != first, "reload displayed the edited BAX"
             menu(15, 3)  # Home.
             assert screenshot("home") != reloaded, "launcher displayed"
+            # The panel begins below the 26-pixel SDL toolbar. Ignore the clock.
+            grid = slice(210 * 480 * 3, 425 * 480 * 3)
+            first_grid = read_png(root / "home.png")[2][grid]
+            click(240, 26 + 452)
+            screenshot("page2")
+            assert read_png(root / "page2.png")[2][grid] != first_grid, "second dot changes the launcher page"
+            xdo("mousemove", "--window", hwnd, 240, 240, "click", 4)
+            time.sleep(0.25)
+            screenshot("page1")
+            assert read_png(root / "page1.png")[2][grid] == first_grid, "mouse wheel restores the launcher page"
             menu(15, 1)
             row(1)  # Recent.
             assert screenshot("recent") == reloaded, "recent BAX displayed"
@@ -224,7 +234,10 @@ def main():
         if missing:
             parser.error(f"missing tools: {', '.join(missing)}")
         with tempfile.TemporaryDirectory(prefix="telaos-ui-runtime-") as runtime:
+            # The private X server has no desktop session, IME or screensaver service.
             env = {**os.environ, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo", "NO_AT_BRIDGE": "1",
+                   "XDG_SESSION_TYPE": "x11", "SDL_IM_MODULE": "none", "XMODIFIERS": "@im=none",
+                   "SDL_VIDEO_ALLOW_SCREENSAVER": "1",
                    "SDL_VIDEODRIVER": "x11", "SDL_RENDER_DRIVER": "software", "XDG_RUNTIME_DIR": runtime}
             return subprocess.call(["xvfb-run", "-a", "-s", "-screen 0 1240x1000x24 -dpi 96", "dbus-run-session",
                                     sys.executable, Path(__file__).resolve(), exe, "--on-private-display"], env=env)
