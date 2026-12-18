@@ -63,6 +63,9 @@ bool Window::open(Panel& panel, int zoom, const char* title) {
     SDL_SetHint("SDL_WINDOWS_ENABLE_MENU_MNEMONICS", "1");
 #endif
     SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
+    // Keep indirect trackpads in mouse/scroll mode. The main panel handles
+    // direct fingers itself and ignores their SDL_TOUCH_MOUSEID copies.
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
 #if SDL_VERSION_ATLEAST(2, 0, 22)
     SDL_SetHint(SDL_HINT_IME_SUPPORT_EXTENDED_TEXT, "1");
 #endif
@@ -232,7 +235,9 @@ bool Window::pushKeyboard(bool text, std::string_view input) {
     event.key.state = SDL_PRESSED;
     for (auto split = input.find('+'); split != std::string_view::npos; split = input.find('+')) {
         const auto modifier = input.substr(0, split);
-        if (modifier == "Shift")
+        if (modifier == "Ctrl")
+            event.key.keysym.mod |= KMOD_LCTRL;
+        else if (modifier == "Shift")
             event.key.keysym.mod |= KMOD_LSHIFT;
         else if (modifier == "Shortcut")
             event.key.keysym.mod |= hostShortcut;
@@ -242,6 +247,157 @@ bool Window::pushKeyboard(bool text, std::string_view input) {
     }
     event.key.keysym.sym = SDL_GetKeyFromName(std::string(input).c_str());
     return event.key.keysym.sym != SDLK_UNKNOWN && SDL_PushEvent(&event) == 1;
+}
+
+void Window::cancelPointer() {
+    if (pointer_ != Pointer::None)
+        panel_->cancelTouch();
+    pointer_ = Pointer::None;
+    mouseX_ = mouseY_ = -1;
+}
+
+void Window::scrollAt(int x, int y, float right, float down, bool shortcut) {
+    const bool outside = x < 0 || y < 0 || x >= panel_->width() || y >= panel_->height();
+    if (outside || pointer_ != Pointer::None)
+        return;
+#ifndef _WIN32
+    if (submenu_)
+        return;
+#endif
+    WindowAction action{WindowCommand::Scroll};
+    action.scroll = {x, y, right, down, SDL_GetTicks(), shortcut};
+    post(std::move(action));
+}
+
+void Window::pointerEvent(const SDL_Event& ev) {
+    const auto id = SDL_GetWindowID(win_);
+    const int bar = toolbarHeight();
+    if (ev.type == SDL_MOUSEWHEEL) {
+        const auto& wheel = ev.wheel;
+        if (wheel.windowID != id || wheel.which == SDL_TOUCH_MOUSEID)
+            return;
+        float right = wheel.x, down = -wheel.y;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+        if (wheel.preciseX || wheel.preciseY) {
+            right = wheel.preciseX;
+            down = -wheel.preciseY;
+        }
+#endif
+        // SDL already applied the user's scrolling direction. Flipping again
+        // would undo natural scrolling on trackpads.
+        if (!right && (SDL_GetModState() & KMOD_SHIFT))
+            std::swap(right, down);
+        if (mouseX_ < 0) {
+            int x, y;
+            SDL_GetMouseState(&x, &y);
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+            float lx, ly;
+            SDL_RenderWindowToLogical(ren_, x, y, &lx, &ly);
+            mouseX_ = static_cast<int>(lx);
+            mouseY_ = static_cast<int>(ly);
+#else
+            mouseX_ = x / zoom_;
+            mouseY_ = y / zoom_;
+#endif
+        }
+        scrollAt(mouseX_, mouseY_ - bar, right, down);
+        return;
+    }
+
+    const bool finger = ev.type == SDL_FINGERDOWN || ev.type == SDL_FINGERMOTION || ev.type == SDL_FINGERUP;
+    const bool start = ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_FINGERDOWN;
+    const bool end = ev.type == SDL_MOUSEBUTTONUP || ev.type == SDL_FINGERUP;
+    const auto source = finger ? Pointer::Finger : Pointer::Mouse;
+    int x, y;
+    if (finger) {
+        const auto& f = ev.tfinger;
+        const bool otherWindow = f.windowID ? f.windowID != id : SDL_GetMouseFocus() != win_;
+        if (otherWindow || f.touchId == SDL_MOUSE_TOUCHID)
+            return;
+        if (start) {
+            const auto type = SDL_GetTouchDeviceType(f.touchId);
+            const bool indirect = type == SDL_TOUCH_DEVICE_INDIRECT_ABSOLUTE || type == SDL_TOUCH_DEVICE_INDIRECT_RELATIVE;
+            if (indirect)
+                return;
+        } else if (touchId_ != f.touchId || fingerId_ != f.fingerId) {
+            return;
+        }
+        // SDL_RenderSetLogicalSize filters mouse coordinates and normalizes
+        // finger coordinates to the same viewport, including the toolbar.
+        x = static_cast<int>(std::clamp(f.x, 0.f, 1.f) * (panel_->width() - 1) + 0.5f);
+        y = static_cast<int>(std::clamp(f.y, 0.f, 1.f) * (panel_->height() + bar - 1) + 0.5f);
+    } else {
+        const bool motion = ev.type == SDL_MOUSEMOTION;
+        const auto which = motion ? ev.motion.which : ev.button.which;
+        const auto window = motion ? ev.motion.windowID : ev.button.windowID;
+        if (window != id || which == SDL_TOUCH_MOUSEID)
+            return;
+        if (!motion && ev.button.button != SDL_BUTTON_LEFT)
+            return;
+        x = mouseX_ = motion ? ev.motion.x : ev.button.x;
+        y = mouseY_ = motion ? ev.motion.y : ev.button.y;
+    }
+    if (start) {
+        if (pointer_ != Pointer::None)
+            return;
+        const bool outside = x < 0 || y < 0 || x >= panel_->width() || y >= panel_->height() + bar;
+        if (outside)
+            return;
+#ifndef _WIN32
+        if (menuClick(x / menuScale_, y / menuScale_))
+            return;
+#endif
+        pointer_ = source;
+        if (finger) {
+            touchId_ = ev.tfinger.touchId;
+            fingerId_ = ev.tfinger.fingerId;
+        }
+    }
+    if (pointer_ != source)
+        return;
+    panel_->touch(x, y - bar, !end);
+    if (end)
+        pointer_ = Pointer::None;
+}
+
+void Window::pushPointer(std::string_view command, int x, int y, float right, float down) {
+    const auto id = SDL_GetWindowID(win_);
+    y += toolbarHeight();
+    SDL_Event event{};
+    if (command == "wheel") {
+        event.motion.type = SDL_MOUSEMOTION;
+        event.motion.windowID = id;
+        event.motion.x = x;
+        event.motion.y = y;
+        pointerEvent(event);
+        event = {};
+        event.wheel.type = SDL_MOUSEWHEEL;
+        event.wheel.windowID = id;
+        event.wheel.x = static_cast<int>(right);
+        event.wheel.y = -static_cast<int>(down);
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+        event.wheel.preciseX = right;
+        event.wheel.preciseY = -down;
+#endif
+        pointerEvent(event);
+    } else if (command == "finger") {
+        event.tfinger.type = SDL_FINGERDOWN;
+        event.tfinger.windowID = id;
+        event.tfinger.x = static_cast<float>(x) / std::max(1, panel_->width() - 1);
+        event.tfinger.y = static_cast<float>(y) / std::max(1, panel_->height() + toolbarHeight() - 1);
+        pointerEvent(event);
+        event.tfinger.type = SDL_FINGERUP;
+        pointerEvent(event);
+    } else {
+        event.button.type = SDL_MOUSEBUTTONDOWN;
+        event.button.windowID = id;
+        event.button.button = SDL_BUTTON_LEFT;
+        event.button.x = x;
+        event.button.y = y;
+        pointerEvent(event);
+        event.button.type = SDL_MOUSEBUTTONUP;
+        pointerEvent(event);
+    }
 }
 
 bool Window::pump() {
@@ -254,7 +410,7 @@ bool Window::pump() {
         switch (ev.type) {
             case SDL_QUIT:
                 return false;
-            case SDL_KEYDOWN:
+            case SDL_KEYDOWN: {
                 if (ev.key.windowID != 0 && ev.key.windowID != windowId)
                     break;
 #ifndef _WIN32
@@ -264,6 +420,12 @@ bool Window::pump() {
                     break;
                 }
 #endif
+                const bool cycle = ev.key.keysym.sym == SDLK_TAB && (ev.key.keysym.mod & KMOD_CTRL);
+                if (cycle && composition_.empty()) {
+                    const bool previous = ev.key.keysym.mod & KMOD_SHIFT;
+                    scrollAt(panel_->width() / 2, panel_->height() / 2, previous ? -1.f : 1.f, 0, true);
+                    break;
+                }
                 if (editKey(ev.key))
                     break;
                 if (!ev.key.repeat && ev.key.keysym.sym == SDLK_ESCAPE) {
@@ -280,6 +442,7 @@ bool Window::pump() {
                         post({WindowCommand::Reload});
                 }
                 break;
+            }
             case SDL_TEXTINPUT:
                 if (ev.text.windowID == windowId)
                     commitText(ev.text.text);
@@ -311,10 +474,13 @@ bool Window::pump() {
                 if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                     textWindowFocused_ = false;
                     syncTextInput();
+                    cancelPointer();
                 }
-                if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST && mouse_down_) {
-                    mouse_down_ = false;
-                    panel_->touch(panel_->touchX(), panel_->touchY(), false);
+                if (ev.window.event == SDL_WINDOWEVENT_LEAVE) {
+                    const bool captured = SDL_GetWindowFlags(win_) & SDL_WINDOW_MOUSE_CAPTURE;
+                    if (pointer_ == Pointer::Mouse && !captured)
+                        cancelPointer();
+                    mouseX_ = mouseY_ = -1;
                 }
                 break;
             }
@@ -323,36 +489,14 @@ bool Window::pump() {
                     post({WindowCommand::Open, 0, hostPath(ev.drop.file)});
                 SDL_free(ev.drop.file);
                 break;
-            case SDL_MOUSEBUTTONDOWN: {
-                if (ev.button.windowID != windowId)
-                    break;
-                if (ev.button.button == SDL_BUTTON_LEFT) {
-#ifndef _WIN32
-                    const int menuX = ev.button.x / menuScale_;
-                    if (menuClick(menuX, ev.button.y / menuScale_))
-                        break;
-#endif
-                    const int y = ev.button.y - toolbarHeight();
-                    const bool outsideX = ev.button.x < 0 || ev.button.x >= panel_->width();
-                    const bool outsideY = y < 0 || y >= panel_->height();
-                    if (outsideX || outsideY)
-                        break;
-                    mouse_down_ = true;
-                    panel_->touch(ev.button.x, y, true);
-                }
-                break;
-            }
-            case SDL_MOUSEBUTTONUP: {
-                const bool releasedActiveTouch = ev.button.windowID == windowId && ev.button.button == SDL_BUTTON_LEFT && mouse_down_;
-                if (releasedActiveTouch) {
-                    mouse_down_ = false;
-                    panel_->touch(ev.button.x, ev.button.y - toolbarHeight(), false);
-                }
-                break;
-            }
+            case SDL_MOUSEBUTTONDOWN:
+            case SDL_MOUSEBUTTONUP:
             case SDL_MOUSEMOTION:
-                if (ev.motion.windowID == windowId && mouse_down_)
-                    panel_->touch(ev.motion.x, ev.motion.y - toolbarHeight(), true);
+            case SDL_MOUSEWHEEL:
+            case SDL_FINGERDOWN:
+            case SDL_FINGERMOTION:
+            case SDL_FINGERUP:
+                pointerEvent(ev);
                 break;
             default:
                 break;
@@ -447,6 +591,7 @@ bool Window::configurePanel(PanelConfig config, int zoom, bool desktop) {
             SDL_DestroyTexture(tex_);
         tex_ = next;
     }
+    cancelPointer();
     zoom_ = zoom;
     desktop_ = desktop;
     // Enhanced panels are already rendered in backing pixels. Device zoom

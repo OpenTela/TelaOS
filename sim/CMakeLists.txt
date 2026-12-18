@@ -106,7 +106,7 @@ endif()
 
 set(SIM_SRC
   sim_tela_main.cpp sim_tela_device.cpp sim_tela_shim.cpp sim_tela_fs.cpp
-  sim_panel.cpp sim_window.cpp sim_keyboard.cpp sim_sdl_menu.cpp sim_sdl_text.cpp sim_fs_viewer.cpp
+  sim_panel.cpp sim_window.cpp sim_keyboard.cpp sim_scroll.cpp sim_sdl_menu.cpp sim_sdl_text.cpp sim_fs_viewer.cpp
   sim_robot.cpp sim_png.cpp sim_host_path.cpp
   sim_heap.cpp sim_timers.cpp sim_storage.cpp sim_font.cpp sim_preview.cpp sim_desktop.cpp)
 # The simulator's own code: the body of `if` goes on its own line, braces optional (CONTRIBUTING
@@ -259,6 +259,11 @@ if(BUILD_TESTING)
         "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/keyboard-tests"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_keyboard.cmake")
       set_tests_properties(simulator_keyboard PROPERTIES TIMEOUT 30)
+      add_test(NAME simulator_pointer COMMAND "${CMAKE_COMMAND}"
+        "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/pointer-tests"
+        "-DNATIVE_RUNTIME=${TELA_SIM_NATIVE_RUNTIME}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_pointer.cmake")
+      set_tests_properties(simulator_pointer PROPERTIES TIMEOUT 60)
     endif()
   endif()
   file(STRINGS "${TELAOS_DIR}/src/ui/ui_launcher.h" launcher_icon_source REGEX "^#define TELA_LAUNCHER_ICON_SOURCE ")

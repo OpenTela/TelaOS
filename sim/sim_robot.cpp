@@ -2,6 +2,7 @@
 #include "sim_robot.h"
 #include "sim_host_path.h"
 #include "sim_stack.h"
+#include <cmath>
 
 #include "lvgl.h"
 // Private headers (test tooling only): object boxes, class names, button-matrix key areas.
@@ -757,6 +758,25 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
     if (cmd == "wait") {
         if (!need(2)) return fail("wait <ms>");
         return advance_(argMs(1, 0));
+    }
+    if (cmd == "click" || cmd == "finger" || cmd == "wheel") {
+        const auto count = cmd == "wheel" ? 4u : 2u;
+        if (!hooks_.pointer || a.size() != count)
+            return fail(cmd + " needs a window, a target and, for wheel, right and down steps");
+        if (!resolve(a[1], p, err))
+            return fail(cmd + ": " + err);
+        float right = 0, down = 0;
+        if (cmd == "wheel") {
+            const auto delta = [](const std::string& value, float& out) {
+                char* end = nullptr;
+                out = std::strtof(value.c_str(), &end);
+                return !value.empty() && end == value.c_str() + value.size() && std::isfinite(out) && std::abs(out) <= 100;
+            };
+            if (!delta(a[2], right) || !delta(a[3], down))
+                return fail("wheel needs two numbers from -100 to 100");
+        }
+        hooks_.pointer(cmd, p.x, p.y, right, down);
+        return advance_(80);
     }
     if (cmd == "mode") {
         const bool valid = a.size() == 2 && (a[1] == "desktop" || a[1] == "device");

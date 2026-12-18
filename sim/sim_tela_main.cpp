@@ -403,6 +403,9 @@ int main(int argc, char** argv) {
             window.post({enhanced ? Sim::WindowCommand::Desktop : Sim::WindowCommand::Board});
             return desktop.pumpActions() && desktop.desktopMode() == enhanced;
         };
+        hooks.pointer = [&window](const std::string& command, int x, int y, float right, float down) {
+            window.pushPointer(command, x, y, right, down);
+        };
     }
     // Ids the author wrote; generated ones ("_html_3", "_sw1") change from run to run
     hooks.nameOf = [](const lv_obj_t* o) -> std::string {

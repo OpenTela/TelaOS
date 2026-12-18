@@ -9,6 +9,7 @@
 #include "lvgl.h"
 
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <vector>
@@ -46,9 +47,9 @@ public:
     int pitch() const { return cfg_.width * lv_color_format_get_size(cfg_.format); }
     const uint8_t* gram() const { return gram_.data(); }
 
-    // Touch controller state. A press shorter than one LVGL read period is latched,
-    // so fast mouse clicks are never lost.
+    // Keep press/release edges even when several arrive in one LVGL read period.
     void touch(int x, int y, bool pressed);
+    void cancelTouch();
     bool touchPressed() const { return touch_pressed_; }
     int touchX() const { return touch_x_; }
     int touchY() const { return touch_y_; }
@@ -71,7 +72,9 @@ private:
     int touch_x_ = 0;
     int touch_y_ = 0;
     bool touch_pressed_ = false;
-    bool press_latched_ = false;
+    enum class Phase { Down, Move, Up, Cancel };
+    struct Sample { int x, y; Phase phase; };
+    std::deque<Sample> samples_;
     uint32_t frames_ = 0;
     uint32_t flushes_ = 0;
     bool dirty_ = true;

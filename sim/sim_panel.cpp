@@ -14,8 +14,9 @@ void Panel::init(const PanelConfig& cfg) {
     cfg_ = cfg;
     gram_.assign(static_cast<size_t>(pitch()) * cfg.height, 0);
     s_active = this;
-    touch(0, 0, false);
-    press_latched_ = false;
+    samples_.clear();
+    cancelTouch();
+    touch_x_ = touch_y_ = 0;
     dirty_ = true;
 }
 
@@ -40,19 +41,48 @@ void Panel::flushCb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) 
 }
 
 void Panel::touch(int x, int y, bool pressed) {
+    const bool wasPressed = touch_pressed_;
+    const int oldX = touch_x_, oldY = touch_y_;
     touch_x_ = std::clamp(x, 0, cfg_.width - 1);
     touch_y_ = std::clamp(y, 0, cfg_.height - 1);
-    if (pressed && !touch_pressed_) press_latched_ = true;
     touch_pressed_ = pressed;
+    if (!pressed && !wasPressed)
+        return;
+    if (samples_.size() >= 128) {
+        samples_.clear();
+        samples_.push_back({oldX, oldY, Phase::Cancel});
+    }
+    if (wasPressed && (oldX != touch_x_ || oldY != touch_y_)) {
+        // A release can carry the last motion. Preserve the start of even a
+        // fast drag but coalesce intermediate trackpad samples between reads.
+        const bool sameMove = !samples_.empty() && samples_.back().phase == Phase::Move;
+        if (sameMove)
+            samples_.pop_back();
+        samples_.push_back({touch_x_, touch_y_, Phase::Move});
+    }
+    if (wasPressed != pressed)
+        samples_.push_back({touch_x_, touch_y_, pressed ? Phase::Down : Phase::Up});
 }
 
-void Panel::touchReadCb(lv_indev_t* /*indev*/, lv_indev_data_t* data) {
+void Panel::cancelTouch() {
+    if (touch_pressed_)
+        samples_.push_back({touch_x_, touch_y_, Phase::Cancel});
+    touch_pressed_ = false;
+}
+
+void Panel::touchReadCb(lv_indev_t* indev, lv_indev_data_t* data) {
     Panel* self = s_active;
-    data->point.x = self->touch_x_;
-    data->point.y = self->touch_y_;
-    data->state = (self->touch_pressed_ || self->press_latched_) ? LV_INDEV_STATE_PRESSED
-                                                                 : LV_INDEV_STATE_RELEASED;
-    self->press_latched_ = false;
+    Sample sample{self->touch_x_, self->touch_y_, self->touch_pressed_ ? Phase::Move : Phase::Up};
+    if (!self->samples_.empty()) {
+        sample = self->samples_.front();
+        self->samples_.pop_front();
+    }
+    if (sample.phase == Phase::Cancel)
+        lv_indev_wait_release(indev);
+    data->point = {sample.x, sample.y};
+    const bool pressed = sample.phase == Phase::Down || sample.phase == Phase::Move;
+    data->state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    data->continue_reading = !self->samples_.empty();
 }
 
 bool Panel::takeDirty() {

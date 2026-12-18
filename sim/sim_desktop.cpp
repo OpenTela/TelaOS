@@ -405,6 +405,12 @@ bool Desktop::pumpActions() {
             case WindowCommand::StorageStats:
                 window_.showStorageStats();
                 continue;
+            case WindowCommand::Scroll:
+                SimStack::run([&] {
+                    SimHeap::Firmware firmware;
+                    scroll_.apply(action.scroll);
+                });
+                continue;
             case WindowCommand::Edit:
                 SimStack::run([&] {
                     SimHeap::Firmware firmware;

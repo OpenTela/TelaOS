@@ -3,6 +3,7 @@
  */
 
 #include "ui/ui_launcher.h"
+#include "ui/ui_page_indicator.h"
 #include "core/core.h"
 #include "ui/ui_shade.h"
 #include "core/sys_paths.h"
@@ -293,11 +294,13 @@ void Launcher::onCellClickStatic(lv_event_t* e) {
     lv_indev_get_point(indev, &p);
     uint32_t duration = lv_tick_get() - self->m_touchStartTime;
     
-    // Filter too short clicks
+#ifndef TELAOS_SIM
+    // Debounce the physical panel. A desktop click can finish between LVGL reads.
     if (duration < 60) {
         self->m_touchStartX = -1;
         return;
     }
+#endif
     
     // Filter swipes
     int dx = abs(p.x - self->m_touchStartX);
@@ -337,16 +340,18 @@ void Launcher::onGesture(lv_dir_t dir) {
         return;
     }
     
-    if (m_pages.empty()) return;
-    
-    size_t newPage = m_currentPage;
-    
-    if (dir == LV_DIR_LEFT && m_currentPage < m_numPages - 1) {
-        newPage = m_currentPage + 1;
-    } else if (dir == LV_DIR_RIGHT && m_currentPage > 0) {
-        newPage = m_currentPage - 1;
-    }
-    
+    if (dir == LV_DIR_LEFT || dir == LV_DIR_RIGHT)
+        stepPage(dir == LV_DIR_LEFT ? 1 : -1);
+}
+
+void Launcher::stepPage(int delta) {
+    selectPage(static_cast<int>(m_currentPage) + delta);
+}
+
+void Launcher::selectPage(int page) {
+    const auto newPage = static_cast<size_t>(page);
+    if (newPage >= m_pages.size())
+        return;
     if (newPage != m_currentPage) {
         lv_obj_add_flag(m_pages[m_currentPage], LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(m_pages[newPage], LV_OBJ_FLAG_HIDDEN);
@@ -604,6 +609,12 @@ void Launcher::createDots(lv_obj_t* scr, size_t numPages) {
     lv_obj_set_flex_flow(dots, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(dots, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(dots, DOT_SPACING, 0);
+    lv_obj_clear_flag(dots, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_ext_click_area(dots, DOT_SPACING / 2);
+    lv_obj_add_event_cb(dots, [](lv_event_t* e) {
+        auto* launcher = static_cast<Launcher*>(lv_event_get_user_data(e));
+        launcher->selectPage(indicatorIndex(e, true));
+    }, LV_EVENT_CLICKED, this);
     m_dotsContainer = dots;
     
     if (!LAUNCHER_SHOW_DOTS_PAGE1) {
@@ -612,6 +623,8 @@ void Launcher::createDots(lv_obj_t* scr, size_t numPages) {
     
     for (size_t i = 0; i < numPages; i++) {
         lv_obj_t* dot = lv_obj_create(dots);
+        lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_clear_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_style_all(dot);
         lv_obj_set_size(dot, DOT_SIZE, DOT_SIZE);
         lv_obj_set_style_radius(dot, DOT_SIZE / 2, 0);
@@ -692,19 +705,7 @@ void Launcher::show(const std::vector<LauncherAppInfo>& apps) {
     }
     
     // Restore page from before app launch
-    if (m_savedPage > 0 && m_savedPage < m_numPages) {
-        lv_obj_add_flag(m_pages[0], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(m_pages[m_savedPage], LV_OBJ_FLAG_HIDDEN);
-        m_currentPage = m_savedPage;
-        
-        // Update dots
-        if (m_dotsContainer) {
-            for (size_t i = 0; i < m_dots.size(); i++) {
-                lv_obj_set_style_bg_opa(m_dots[i], 
-                    (i == m_savedPage) ? LV_OPA_COVER : LV_OPA_50, 0);
-            }
-        }
-    }
+    selectPage(static_cast<int>(m_savedPage));
     
     // Clock timer
     if (m_clockTimer) {

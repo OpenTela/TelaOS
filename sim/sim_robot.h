@@ -11,6 +11,7 @@
 //   press <T> | move <T> | release | scroll @id
 //   text @id <value>         set textarea/label text (same as the BLE `text` command)
 //   type "<value>" | key [Shortcut+][Shift+]Return   send SDL input in windowed runs
+//   click <T> | finger <T> | wheel <T> <right> <down>   SDL pointer input
 //   expect @id <value>       check widget value (a container: the text it shows); ranges: 20..30
 //   expect @id contains <v>  substring of the value
 //   expect <@id|"text"> :visible | :hidden   on screen, or hidden / scrolled out of view
@@ -53,6 +54,7 @@ struct RobotHooks {
     std::function<void(const std::string& line)> console;
     std::function<bool(bool text, const std::string& value)> keyboard;
     std::function<bool(bool desktop)> displayMode;
+    std::function<void(const std::string&, int, int, float, float)> pointer;
     // The id the app gave this object, or "" (generated ids are not names)
     std::function<std::string(const lv_obj_t* obj)> nameOf;
     // The watch's heaps: JSON for `tree` and `mem`, one figure for `expect mem.<figure>`

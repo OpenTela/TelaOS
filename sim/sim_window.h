@@ -4,6 +4,7 @@
 #include "sim_fs_viewer.h"
 #include "sim_keyboard.h"
 #include "sim_panel.h"
+#include "sim_scroll.h"
 
 #include <deque>
 #include <filesystem>
@@ -16,12 +17,13 @@ struct SDL_Window;
 struct SDL_Renderer;
 struct SDL_Texture;
 struct SDL_KeyboardEvent;
+union SDL_Event;
 
 namespace Sim {
 
 enum class WindowCommand {
     None, Open, Reload, Recent, Home, Screenshot, Exit, Board, Desktop, Scale,
-    Smoothing, Fit, Fullscreen, About, ColorDepth, EmbeddedIcons, BrowseFiles, StorageStats, Edit
+    Smoothing, Fit, Fullscreen, About, ColorDepth, EmbeddedIcons, BrowseFiles, StorageStats, Edit, Scroll
 };
 
 struct WindowAction {
@@ -29,6 +31,7 @@ struct WindowAction {
     int value = 0;
     std::filesystem::path path;
     EditInput edit;
+    ScrollInput scroll;
 };
 
 class Window {
@@ -36,6 +39,7 @@ public:
     bool open(Panel& panel, int zoom, const char* title);
     bool pump();     // handles SDL events; returns false when the window is closed
     bool pushKeyboard(bool text, std::string_view input);  // SDL events for robot scenarios
+    void pushPointer(std::string_view command, int x, int y, float right, float down);
     void present();  // shows the GRAM if it changed
     void close();
     void post(WindowAction action);
@@ -61,6 +65,9 @@ private:
     void commitText(std::string text);
     void setComposition(std::string text);
     bool editKey(const SDL_KeyboardEvent& event);
+    void pointerEvent(const SDL_Event& event);
+    void cancelPointer();
+    void scrollAt(int x, int y, float right, float down, bool shortcut = false);
 #ifndef _WIN32
     struct MenuItem {
         enum class Kind { Action, Heading, Divider };
@@ -91,7 +98,10 @@ private:
     int zoom_ = 1;
     bool desktop_ = false;
     int menuScale_ = 1;
-    bool mouse_down_ = false;
+    enum class Pointer { None, Mouse, Finger };
+    Pointer pointer_ = Pointer::None;
+    int64_t touchId_ = 0, fingerId_ = 0;
+    int mouseX_ = -1, mouseY_ = -1;
     bool force_present_ = true;
     bool textWindowFocused_ = false;
     std::optional<InputBounds> inputBounds_;

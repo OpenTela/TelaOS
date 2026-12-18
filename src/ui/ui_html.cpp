@@ -1427,9 +1427,7 @@ void ui_show_page_internal(const char *path) {
         }
         
         // Navigate to tile using tileview API
-        lv_obj_set_tile_id(g_core.app().group(grp_idx).tileview, page_idx, 0, LV_ANIM_OFF);
-        g_core.app().group(grp_idx).current_page_idx = page_idx;
-        g_core.app().group(grp_idx).updateIndicator(page_idx);
+        g_core.app().group(grp_idx).selectPage(page_idx);
         
         g_core.app().setCurrentGroup(grp_idx);
         g_core.app().setCurrentPage(INVALID_INDEX);

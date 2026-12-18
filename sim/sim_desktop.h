@@ -22,6 +22,7 @@ private:
 
     Window& window_;
     Panel& panel_;
+    ScrollController scroll_;
     PanelConfig board_;
     std::filesystem::path settings_;
     std::filesystem::path currentBax_;

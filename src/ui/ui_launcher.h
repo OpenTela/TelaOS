@@ -31,6 +31,7 @@ public:
     
     /// Cleanup resources (call before launching app)
     void cleanup();
+    void stepPage(int delta);
 
 #ifdef TELAOS_SIM
 #define TELA_LAUNCHER_ICON_SOURCE 1
@@ -73,6 +74,7 @@ private:
     
     // Instance methods for callbacks
     void onGesture(lv_dir_t dir);
+    void selectPage(int page);
     void onTouchStart(int16_t x, int16_t y);
     void onCellClick(size_t appIdx, uint32_t duration);
     void updateClocks();
