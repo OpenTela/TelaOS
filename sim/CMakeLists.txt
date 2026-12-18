@@ -84,6 +84,11 @@ if(NOT MBEDTLS_INCLUDE_DIR OR NOT MBEDCRYPTO_LIBRARY)
 endif()
 
 add_library(tela_sim_stack STATIC sim_stack.cpp)
+# uxTaskGetStackHighWaterMark is defined in sim_stack.cpp, from the firmware's stack: its freertos/task.h
+# is the shim, before TelaCI's stub of the same name, as with telaos_sim below
+target_include_directories(tela_sim_stack PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/shim"
+  "${TELAOS_DIR}/ci/stubs")
 target_link_libraries(tela_sim_stack PUBLIC Boost::context)
 target_compile_options(tela_sim_stack PRIVATE -Werror=misleading-indentation)
 if(WIN32)
