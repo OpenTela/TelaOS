@@ -5,12 +5,13 @@
 // driver over the simulated LittleFS, so LVGL sees exactly what was flashed (data/ plus any
 // --extra-data fixtures) and whatever the firmware writes later. LVGL's own lv_fs_stdio.c
 // is left out of the build in exchange (CMakeLists.txt).
-#include "LittleFS.h"  // TelaCI's in-memory LittleFS
+#include "LittleFS.h"  // the simulator's LittleFS
 #include "lvgl.h"
 
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -23,24 +24,30 @@ struct FlashFile {
 };
 
 void* fsOpen(lv_fs_drv_t*, const char* path, lv_fs_mode_t mode) {
-    auto* f = new FlashFile;
-    f->path = fs_normalize(path);
-    f->write = (mode & LV_FS_MODE_WR) != 0;
-    auto it = LittleFS.files.find(f->path);
-    if (it != LittleFS.files.end()) {
-        if (!f->write || (mode & LV_FS_MODE_RD)) f->data = it->second;  // "wb" truncates, "rb+" keeps
-    } else if (!f->write) {
-        delete f;
+    auto normalized = fs_normalize(path);
+    const bool writing = (mode & LV_FS_MODE_WR) != 0;
+    if (writing && !LittleFS.canWriteFile(normalized))
         return nullptr;
+
+    auto* f = new FlashFile;
+    f->path = std::move(normalized);
+    f->write = writing;
+    if (!writing || (mode & LV_FS_MODE_RD)) {
+        if (auto* bytes = LittleFS.fileForRead(f->path)) {
+            f->data = *bytes;
+        } else if (!writing) {
+            delete f;
+            return nullptr;
+        }
     }
     return f;
 }
 
 lv_fs_res_t fsClose(lv_fs_drv_t*, void* file) {
     auto* f = static_cast<FlashFile*>(file);
-    if (f->write) LittleFS.files[f->path] = f->data;
+    const bool saved = !f->write || LittleFS.commitFile(f->path, std::move(f->data));
     delete f;
-    return LV_FS_RES_OK;
+    return saved ? LV_FS_RES_OK : LV_FS_RES_FS_ERR;
 }
 
 lv_fs_res_t fsRead(lv_fs_drv_t*, void* file, void* buf, uint32_t btr, uint32_t* br) {

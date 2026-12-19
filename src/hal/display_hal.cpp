@@ -21,6 +21,72 @@ static int               s_bufLines  = 0;
 static int               s_bootLines = 0;      // max achieved at boot (fragmentation ceiling)
 static lv_display_t*     s_display   = nullptr;
 static SemaphoreHandle_t s_mutex     = nullptr;
+#ifdef TELA_DISPLAY_CONFIGURE_COLOR
+static lv_color_format_t s_format = LV_COLOR_FORMAT_RGB565;
+#else
+static constexpr lv_color_format_t s_format = LV_COLOR_FORMAT_RGB565;
+#endif
+
+static size_t bufferRowBytes(int32_t width, lv_color_format_t format) {
+#ifdef TELA_DISPLAY_CONFIGURE_COLOR
+    if (format == LV_COLOR_FORMAT_XRGB8888)
+        return lv_draw_buf_width_to_stride(width, format);
+#else
+    (void)format;
+#endif
+    // Keep the existing RGB565 allocation budget for board profiles.
+    return static_cast<size_t>(width) * sizeof(lv_color_t);
+}
+
+#ifdef TELA_DISPLAY_CONFIGURE_RESOLUTION
+static int32_t s_width = SCREEN_WIDTH;
+static int32_t s_height = SCREEN_HEIGHT;
+
+static bool configureResolution(int32_t width, int32_t height, lv_color_format_t format) {
+    if (width <= 0 || height <= 0)
+        return false;
+    if (s_display) {
+        const auto stride = lv_draw_buf_width_to_stride(width, format);
+        if (!s_buf || stride > s_bufSize)
+            return false;
+        s_width = width;
+        s_height = height;
+        s_bufLines = static_cast<int>(s_bufSize / bufferRowBytes(width, format));
+        if (!s_bufLines)
+            s_bufLines = 1;
+        s_bootLines = s_bufLines;
+#ifdef TELA_DISPLAY_CONFIGURE_COLOR
+        if (s_format != format)
+            lv_display_set_color_format(s_display, format);
+#endif
+        lv_display_set_resolution(s_display, width, height);
+        lv_display_set_buffers(s_display, s_buf, nullptr, s_bufSize, LV_DISPLAY_RENDER_MODE_PARTIAL);
+        return true;
+    }
+    s_width = width;
+    s_height = height;
+    return true;
+}
+
+bool display_configure_resolution(int32_t width, int32_t height) {
+    return configureResolution(width, height, s_format);
+}
+
+#ifdef TELA_DISPLAY_CONFIGURE_COLOR
+bool display_configure_mode(int32_t width, int32_t height, lv_color_format_t format) {
+    const bool unsupportedFormat = format != LV_COLOR_FORMAT_RGB565 && format != LV_COLOR_FORMAT_XRGB8888;
+    if (unsupportedFormat)
+        return false;
+    if (!configureResolution(width, height, format))
+        return false;
+    s_format = format;
+    return true;
+}
+#endif
+
+int32_t display_get_width() { return s_width; }
+int32_t display_get_height() { return s_height; }
+#endif
 
 // ============================================
 // display_init
@@ -74,8 +140,8 @@ bool display_init() {
     s_buf = nullptr;
 
     for (int i = 0; i < 4 && !s_buf; i++) {
-        s_bufLines = static_cast<int>(fallback[i]);
-        s_bufSize  = SCREEN_WIDTH * s_bufLines * sizeof(lv_color_t);
+        s_bufLines = display_buffer_lines(fallback[i]);
+        s_bufSize  = bufferRowBytes(display_get_width(), s_format) * s_bufLines;
         s_buf = (lv_color_t*)heap_caps_malloc(s_bufSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (!s_buf) {
             Serial.printf("[LVGL] Buffer %d lines (%u bytes) — not enough DRAM\n",
@@ -92,8 +158,8 @@ bool display_init() {
     s_bootLines = s_bufLines;  // remember ceiling for later resize
 
     // 7. Create LVGL display — flush callback from Device (raw function pointer)
-    s_display = lv_display_create(SCREEN_WIDTH, SCREEN_HEIGHT);
-    lv_display_set_color_format(s_display, LV_COLOR_FORMAT_RGB565);
+    s_display = lv_display_create(display_get_width(), display_get_height());
+    lv_display_set_color_format(s_display, s_format);
     lv_display_set_flush_cb(s_display, dev.getFlushCallback());
     lv_display_set_buffers(s_display, s_buf, nullptr, s_bufSize, LV_DISPLAY_RENDER_MODE_PARTIAL);
 
@@ -165,14 +231,14 @@ bool display_set_buffer(DisplayBuffer size) {
         return false;
     }
 
-    int targetLines = static_cast<int>(size);
+    int targetLines = display_buffer_lines(size);
 
     if (s_bufLines == targetLines) {
         Serial.printf("[Display] Buffer already %d lines\n", s_bufLines);
         return true;
     }
 
-    size_t newSize = SCREEN_WIDTH * targetLines * sizeof(lv_color_t);
+    size_t newSize = bufferRowBytes(display_get_width(), s_format) * targetLines;
     size_t oldSize = s_bufSize;
 
     Serial.printf("[Display] Resize: %d -> %d lines (need %u bytes)\n",

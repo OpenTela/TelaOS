@@ -31,8 +31,20 @@ public:
     
     /// Cleanup resources (call before launching app)
     void cleanup();
+    void stepPage(int delta);
+
+#ifdef TELAOS_SIM
+#define TELA_LAUNCHER_ICON_SOURCE 1
+    static void setEmbeddedIconsEnabled(bool enabled) { s_embeddedIconsEnabled = enabled; }
+    static bool embeddedIconsEnabled() { return s_embeddedIconsEnabled; }
+#else
+    static constexpr bool embeddedIconsEnabled() { return true; }
+#endif
     
 private:
+#ifdef TELA_LAUNCHER_ICON_SOURCE
+    inline static bool s_embeddedIconsEnabled = true;
+#endif
     // Time helpers
     const char* getTimeStr();
     const char* getDayName();
@@ -62,6 +74,7 @@ private:
     
     // Instance methods for callbacks
     void onGesture(lv_dir_t dir);
+    void selectPage(int page);
     void onTouchStart(int16_t x, int16_t y);
     void onCellClick(size_t appIdx, uint32_t duration);
     void updateClocks();

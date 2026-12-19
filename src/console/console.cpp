@@ -167,7 +167,8 @@ static Result execUi(std::string_view cmd, JsonArray args) {
                 return Result::errInvalid("Widget not found");
         }
         
-        if (x < 0 || y < 0 || x >= SCREEN_WIDTH || y >= SCREEN_HEIGHT)
+        const bool outsideDisplay = x < 0 || y < 0 || x >= display_get_width() || y >= display_get_height();
+        if (outsideDisplay)
             return Result::errInvalid("Coordinates out of screen bounds");
         
         TouchSim::tap(x, y);
@@ -192,7 +193,8 @@ static Result execUi(std::string_view cmd, JsonArray args) {
             ms = argInt(args, 2, 500);
         }
         
-        if (x < 0 || y < 0 || x >= SCREEN_WIDTH || y >= SCREEN_HEIGHT)
+        const bool outsideDisplay = x < 0 || y < 0 || x >= display_get_width() || y >= display_get_height();
+        if (outsideDisplay)
             return Result::errInvalid("Coordinates out of screen bounds");
         
         TouchSim::hold(x, y, ms);
@@ -207,10 +209,10 @@ static Result execUi(std::string_view cmd, JsonArray args) {
         // Check if first arg is a direction name
         bool isDirection = false;
         int x1, y1, x2, y2, ms;
-        int cx = SCREEN_WIDTH / 2;
-        int cy = SCREEN_HEIGHT / 2;
-        int lo = SCREEN_WIDTH / 5;      // 20%
-        int hi = SCREEN_WIDTH * 4 / 5;  // 80%
+        int cx = display_get_width() / 2;
+        int cy = display_get_height() / 2;
+        int lo = display_get_width() / 5;      // 20%
+        int hi = display_get_width() * 4 / 5;  // 80%
         
         if (a0 == "left" || a0 == "l") {
             x1 = hi; y1 = cy; x2 = lo; y2 = cy; isDirection = true;
@@ -511,8 +513,8 @@ static Result execSys(std::string_view cmd, JsonArray args) {
         r.data["time"] = (long)time(nullptr);
         r.data["uptime"] = (long)(millis() / 1000);
         r.data["battery"] = getBatteryPercent();
-        r.data["w"] = SCREEN_WIDTH;
-        r.data["h"] = SCREEN_HEIGHT;
+        r.data["w"] = display_get_width();
+        r.data["h"] = display_get_height();
         return r;
     }
     

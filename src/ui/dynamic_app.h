@@ -58,10 +58,6 @@ public:
     int            elementsCount() const { return (int)elements.size(); }
     UI::Element*   elementAt(int i) const { return elements[i].get(); }
 
-    // --- Keyboard accessors ---
-    lv_obj_t*&     keyboard(int i)       { return keyboards[i]; }
-    lv_obj_t*      keyboard(int i) const { return keyboards[i]; }
-
     // --- Group accessors ---
     int             groupsCount()   const { return (int)groups.size(); }
     UI::PageGroup&  group(int i)         { return groups[i]; }
@@ -118,8 +114,17 @@ public:
     // Styles (raw access needed by UI layer)
     P::Array<UI::Style>  styles;
 
-    // Keyboards (raw access needed by UI layer)
-    lv_obj_t* keyboards[MAX_SCREENS] = {};
+    // Created on first focus. Each keyboard belongs to its parent page or tile.
+    P::Array<lv_obj_t*> keyboards;
+#ifdef TELAOS_SIM
+    // Element indices survive vector growth and lose their widget on DOM removal.
+    struct KeyBinding {
+        int index;
+        P::String keys;
+    };
+    P::Array<KeyBinding> keyButtons;
+    P::Array<int> defaultInputs;
+#endif
 
     // --- Runtime flags ---
     bool isUpdatingFromBinding() const  { return updating_from_binding; }

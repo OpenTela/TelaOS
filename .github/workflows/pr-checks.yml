@@ -93,6 +93,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: *native_simulator_checks
+      - name: Package and smoke-test the Windows simulator
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          python3 -X utf8 sim/tools/package_windows.py --exe build/sim/telaos_sim.exe \
+            --runtime-bin /ucrt64/bin --out build/TelaOS-Windows-x64.zip --smoke sim/tests/tela_hello.sim
+      - name: Save Windows simulator ZIP
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v6
+        with:
+          name: TelaOS-Windows-x64
+          path: build/TelaOS-Windows-x64.zip
+          if-no-files-found: error
       - name: Save native screens
         uses: actions/upload-artifact@v6
         with:
