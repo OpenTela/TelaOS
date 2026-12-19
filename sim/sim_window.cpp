@@ -118,7 +118,13 @@ void Window::setComposition(std::string text) {
 }
 
 void Window::commitText(std::string text) {
-    if (!inputBounds_)
+    if (!textWindowFocused_ || text.empty())
+        return;
+#ifndef _WIN32
+    if (submenu_)
+        return;
+#endif
+    if (!inputBounds_ && !hasDefaultInput() && !hasKeyButtons())
         return;
     setComposition({});
     post({WindowCommand::Edit, 0, {}, {EditKey::Text, false, false, std::move(text)}});
@@ -155,8 +161,14 @@ bool Window::editKey(const SDL_KeyboardEvent& event) {
     if (!composition_.empty())
         return true;  // Leave navigation, Enter and Escape to the host IME while it is composing.
     const auto sym = event.keysym.sym;
-    if (!inputBounds_ && sym != SDLK_TAB)
-        return false;
+    if (!inputBounds_ && sym != SDLK_TAB) {
+        const bool buttonKey = sym == SDLK_RETURN || sym == SDLK_KP_ENTER ||
+                               sym == SDLK_DELETE || sym == SDLK_BACKSPACE;
+        const bool directEdit = sym == SDLK_BACKSPACE || (sym == SDLK_v && shortcutModifier(event.keysym.mod));
+        const bool accepted = (buttonKey && hasKeyButtons()) || (directEdit && hasDefaultInput());
+        if (!textWindowFocused_ || !accepted)
+            return false;
+    }
     const bool modifiedTab = sym == SDLK_TAB && (event.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI));
     if (modifiedTab)
         return false;
@@ -436,8 +448,8 @@ bool Window::pump() {
                     break;
                 }
                 if (editKey(ev.key)) {
-                    if (ev.key.keysym.sym == SDLK_TAB)
-                        return true;  // Apply the focus change before polling text.
+                    if (!inputBounds_ || ev.key.keysym.sym == SDLK_TAB)
+                        return true;  // Apply the shortcut or focus change before polling text.
                     break;
                 }
                 if (!ev.key.repeat && ev.key.keysym.sym == SDLK_ESCAPE) {
@@ -456,8 +468,12 @@ bool Window::pump() {
                 break;
             }
             case SDL_TEXTINPUT:
-                if (ev.text.windowID == windowId)
+                if (ev.text.windowID == windowId) {
                     commitText(ev.text.text);
+                    // Identical button callbacks in one firmware turn are deduplicated.
+                    if (!inputBounds_ && !actions_.empty())
+                        return true;
+                }
                 break;
             case SDL_TEXTEDITING:
                 if (ev.edit.windowID == windowId && inputBounds_)

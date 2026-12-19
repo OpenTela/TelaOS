@@ -28,6 +28,8 @@ struct InputBounds {
 
 // Coordinates in the firmware panel. Apply edits on the firmware stack.
 std::optional<InputBounds> keyboardInputBounds();
+bool hasKeyButtons();
+bool hasDefaultInput();
 void dismissInactiveKeyboards();
 void applyKeyboardInput(const EditInput& input);
 

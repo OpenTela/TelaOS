@@ -116,6 +116,15 @@ public:
 
     // Created on first focus. Each keyboard belongs to its parent page or tile.
     P::Array<lv_obj_t*> keyboards;
+#ifdef TELAOS_SIM
+    // Element indices survive vector growth and lose their widget on DOM removal.
+    struct KeyBinding {
+        int index;
+        P::String keys;
+    };
+    P::Array<KeyBinding> keyButtons;
+    P::Array<int> defaultInputs;
+#endif
 
     // --- Runtime flags ---
     bool isUpdatingFromBinding() const  { return updating_from_binding; }

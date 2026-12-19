@@ -1117,6 +1117,11 @@ void create_button(const char *astart, const char *aend, const char *content, lv
     if (idx >= 0 && idx < (int)g_core.app().elements.size()) {
         g_core.app().elements[idx]->parentObj = btn;
         g_core.app().elements[idx]->onhold = onhold;
+#ifdef TELAOS_SIM
+        auto keys = getAttr(astart, aend, "data-keys");
+        if (!keys.empty())
+            g_core.app().keyButtons.push_back({idx, keys});
+#endif
         
         // For buttons, apply visibility to the button, not the label
         if (!g_core.app().elements[idx]->visibleBind.empty()) {
@@ -1427,6 +1432,11 @@ void create_input(const char *astart, const char *aend, const char *content, lv_
     applyStaticDisabled(ind.obj, attrs);
     ind.zIndex      = attrs.zIndex;
     int idx = g_core.app().addElement(ind);
+#ifdef TELAOS_SIM
+    const bool defaultInput = !readOnly && idx >= 0 && getAttr(astart, aend, "data-keyboard") == "default";
+    if (defaultInput)
+        g_core.app().defaultInputs.push_back(idx);
+#endif
     
     widget.on(LV_EVENT_VALUE_CHANGED, input_event_handler, idx);
     if (!readOnly) widget.on(LV_EVENT_FOCUSED, input_focus_handler, idx);

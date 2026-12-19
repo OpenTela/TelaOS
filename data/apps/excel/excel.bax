@@ -29,7 +29,7 @@
       <button x="336" y="5" onclick="delRow" w="38" h="38" bgcolor="#388e3c" font="32">-</button>
       <label x="389" y="14" w="14" color="#a5d6a7" font="16">{rows}</label>
       <button x="408" y="5" onclick="addRow" w="38" h="38" bgcolor="#388e3c" font="32">+</button>
-      <input id="edit" x="200%" y="0" bind="val" onenter="apply" oninput="onType" w="1" h="1"/>
+      <input id="edit" x="200%" y="0" bind="val" onenter="apply" oninput="onType" data-keyboard="default" w="1" h="1"/>
 
       <!-- Data grid -->
       <table x="0" y="11%" w="100%" h="43%" cellspacing="1" bgcolor="#000">

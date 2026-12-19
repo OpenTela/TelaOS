@@ -90,10 +90,25 @@ expect $offscreen_result "=2+3"
 > app launch excel
 wait 1000
 tap @A1
-tap "Abc"
 type "=2+3"
 key Return
 expect @A1 "5"
+> app launch calculator
+wait 600
+type "7"
+type "7"
+type "+"
+type "2"
+key Return
+expect $display "79"
+key Delete
+type "4"
+type "2"
+key Backspace
+type "*"
+type "5"
+type "="
+expect $display "20"
 quit
 ]=])
 
@@ -119,7 +134,6 @@ expect @A1 "5"
 mode device
 expect @A1 "5"
 tap @B1
-tap "Abc"
 type "=A1+"
 mode desktop
 type "4"

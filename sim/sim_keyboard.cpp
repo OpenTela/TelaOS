@@ -42,11 +42,8 @@ bool onActivePage(lv_obj_t* field) {
     return true;
 }
 
-bool editable(lv_obj_t* field) {
-    if (!field || !lv_obj_check_type(field, &lv_textarea_class))
-        return false;
-    const bool readOnlyOrInactive = lv_obj_has_flag(field, LV_OBJ_FLAG_USER_4) || lv_obj_get_screen(field) != lv_screen_active();
-    if (readOnlyOrInactive)
+bool active(lv_obj_t* field) {
+    if (!field || lv_obj_get_screen(field) != lv_screen_active())
         return false;
     for (auto* object = field; object; object = lv_obj_get_parent(object)) {
         const bool hiddenOrDisabled = lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN) || lv_obj_has_state(object, LV_STATE_DISABLED);
@@ -54,6 +51,54 @@ bool editable(lv_obj_t* field) {
             return false;
     }
     return onActivePage(field);
+}
+
+bool editable(lv_obj_t* field) {
+    return field && lv_obj_check_type(field, &lv_textarea_class) &&
+           !lv_obj_has_flag(field, LV_OBJ_FLAG_USER_4) && active(field);
+}
+
+lv_obj_t* defaultInput() {
+    auto& app = g_core.app();
+    for (int index : app.defaultInputs) {
+        auto* field = app.elementAt(index)->obj();
+        if (editable(field))
+            return field;
+    }
+    return nullptr;
+}
+
+bool matchesKey(std::string_view keys, std::string_view key) {
+    while (!keys.empty()) {
+        const auto end = keys.find(' ');
+        if (keys.substr(0, end) == key)
+            return true;
+        if (end == keys.npos)
+            break;
+        keys.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+void pressButton(const EditInput& input) {
+    std::string_view key;
+    switch (input.key) {
+        case EditKey::Text: key = input.text; break;
+        case EditKey::Enter: key = "Enter"; break;
+        case EditKey::Backspace: key = "Backspace"; break;
+        case EditKey::Delete: key = "Delete"; break;
+        default: return;
+    }
+    auto& app = g_core.app();
+    for (const auto& binding : app.keyButtons) {
+        if (!matchesKey(binding.keys.c_str(), key))
+            continue;
+        auto* button = app.elementAt(binding.index)->parentObj;
+        if (active(button) && lv_obj_is_visible(button)) {
+            lv_obj_send_event(button, LV_EVENT_CLICKED, nullptr);
+            return;
+        }
+    }
 }
 
 Focus focus() {
@@ -255,6 +300,9 @@ void copy(lv_obj_t* field, bool cut) {
 
 }  // namespace
 
+bool hasKeyButtons() { return !g_core.app().keyButtons.empty(); }
+bool hasDefaultInput() { return defaultInput() != nullptr; }
+
 void dismissInactiveKeyboards() {
     for (auto* kb : g_core.app().keyboards) {
         if (!kb || lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN))
@@ -280,12 +328,21 @@ std::optional<InputBounds> keyboardInputBounds() {
 }
 
 void applyKeyboardInput(const EditInput& input) {
-    const auto target = focus();
-    auto* field = target.field;
+    auto target = focus();
     if (input.key == EditKey::Tab) {
-        tab(field, input.shift);
+        tab(target.field, input.shift);
         return;
     }
+    if (!target.field) {
+        auto* start = defaultInput();
+        if (!start) {
+            pressButton(input);
+            return;
+        }
+        lv_obj_send_event(start, LV_EVENT_FOCUSED, nullptr);
+        target = focus();
+    }
+    auto* field = target.field;
     if (!field)
         return;
     switch (input.key) {
