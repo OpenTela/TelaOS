@@ -145,7 +145,7 @@ static lv_obj_t* createToggleBtn(lv_obj_t* parent, const char* text,
     lv_obj_t* lbl = lv_label_create(btn);
     lv_label_set_text(lbl, text);
     lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(lbl, &Ubuntu_16px, 0);
+    lv_obj_set_style_text_font(lbl, Font::get(16), 0);
     lv_obj_center(lbl);
 
     return btn;
@@ -155,7 +155,7 @@ void Shade::createUI() {
     lv_obj_t* layer = lv_layer_top();
 
     m_blocker = lv_obj_create(layer);
-    lv_obj_set_size(m_blocker, SCREEN_WIDTH, SCREEN_HEIGHT);
+    lv_obj_set_size(m_blocker, display_get_width(), display_get_height());
     lv_obj_set_pos(m_blocker, 0, 0);
     lv_obj_set_style_opa(m_blocker, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(m_blocker, 0, 0);
@@ -166,7 +166,7 @@ void Shade::createUI() {
     lv_obj_add_flag(m_blocker, LV_OBJ_FLAG_HIDDEN);
 
     m_scrim = lv_obj_create(layer);
-    lv_obj_set_size(m_scrim, SCREEN_WIDTH, SCREEN_HEIGHT);
+    lv_obj_set_size(m_scrim, display_get_width(), display_get_height());
     lv_obj_set_pos(m_scrim, 0, 0);
     lv_obj_set_style_bg_color(m_scrim, lv_color_hex(SCRIM_COLOR), 0);
     lv_obj_set_style_bg_opa(m_scrim, LV_OPA_70, 0);
@@ -179,7 +179,7 @@ void Shade::createUI() {
     lv_obj_add_flag(m_scrim, LV_OBJ_FLAG_HIDDEN);
 
     m_panel = lv_obj_create(layer);
-    lv_obj_set_size(m_panel, SCREEN_WIDTH, SHADE_H);
+    lv_obj_set_size(m_panel, display_get_width(), SHADE_H);
     lv_obj_set_pos(m_panel, 0, -SHADE_H);
     lv_obj_set_style_bg_color(m_panel, lv_color_hex(BG_COLOR), 0);
     lv_obj_set_style_bg_opa(m_panel, LV_OPA_COVER, 0);

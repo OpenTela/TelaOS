@@ -442,7 +442,8 @@ static void parse_system(const UI::ParsedElement& root) {
         } else if (buffer == "auto" || buffer.empty()) {
             targetBuffer = BufferOptimal;
         }
-        LOG_I(Log::UI, "system: display buffer=%.*s (%d lines)", (int)buffer.size(), buffer.data(), targetBuffer);
+        LOG_I(Log::UI, "system: display buffer=%.*s (%d lines)",
+              (int)buffer.size(), buffer.data(), display_buffer_lines(targetBuffer));
     }
     
     // Check for <network/> — enables BLE bridge for HTTP requests
@@ -876,7 +877,7 @@ __attribute__((noinline)) static P::String preprocess_html(const char* html, int
 }
 
 // Parse metadata sections (config, state, timer, script, style) from <app>
-static void parse_head(const char *html) {
+static void parse_head(const char *html, bool initializeState) {
     // Clear previous CSS
     UI::Css::instance().clear();
     
@@ -893,7 +894,8 @@ static void parse_head(const char *html) {
     if (!app) {
         LOG_W(Log::UI, "No <app> found, using root");
         // Fallback: use root
-        parse_state(doc);
+        if (initializeState)
+            parse_state(doc);
         parse_timers(doc);
         parse_script(doc);
         parse_style(doc);
@@ -942,7 +944,8 @@ static void parse_head(const char *html) {
         LOG_D(Log::UI, "App icon: %s", g_core.app().appIcon().c_str());
     }
     
-    parse_state(*app);
+    if (initializeState)
+        parse_state(*app);
     parse_templates(html);  // after state, so @for can check conflicts
     parse_timers(*app);
     parse_script(*app);
@@ -1404,6 +1407,7 @@ void ui_show_page_internal(const char *path) {
         }
         
         // Hide all standalone pages
+        g_core.dismissKeyboard();
         for (int i = 0; i < g_core.app().pagesCount(); i++) {
             lv_obj_add_flag(g_core.app().pageObj(i), LV_OBJ_FLAG_HIDDEN);
         }
@@ -1424,9 +1428,7 @@ void ui_show_page_internal(const char *path) {
         }
         
         // Navigate to tile using tileview API
-        lv_obj_set_tile_id(g_core.app().group(grp_idx).tileview, page_idx, 0, LV_ANIM_OFF);
-        g_core.app().group(grp_idx).current_page_idx = page_idx;
-        g_core.app().group(grp_idx).updateIndicator(page_idx);
+        g_core.app().group(grp_idx).selectPage(page_idx);
         
         g_core.app().setCurrentGroup(grp_idx);
         g_core.app().setCurrentPage(INVALID_INDEX);
@@ -1458,12 +1460,7 @@ void ui_show_page_internal(const char *path) {
             }
         }
         
-        // Hide keyboards
-        for (int i = 0; i < g_core.app().pagesCount(); i++) {
-            if (g_core.app().keyboards[i]) {
-                lv_obj_add_flag(g_core.app().keyboards[i], LV_OBJ_FLAG_HIDDEN);
-            }
-        }
+        g_core.dismissKeyboard();
         
         // Show/hide standalone pages
         for (int i = 0; i < g_core.app().pagesCount(); i++) {
@@ -2104,7 +2101,7 @@ void parse_children(const char *html, int len, lv_obj_t *parent) {
     }
 }
 
-int ui_html_render_internal(const char *html) {
+int ui_html_render_internal(const char *html, bool initializeState) {
     if (!html) return INVALID_INDEX;
     
     LOG_D(Log::UI, "render_internal: starting");
@@ -2116,7 +2113,7 @@ int ui_html_render_internal(const char *html) {
     
     // Pass 0: Parse <head>/<app> sections
     LOG_D(Log::UI, "render_internal: parse_head...");
-    parse_head(html);
+    parse_head(html, initializeState);
     LOG_D(Log::UI, "render_internal: parse_head done");
     
     if (!g_core.app().appVersion().empty() && g_core.app().appVersion() != "0.0") {

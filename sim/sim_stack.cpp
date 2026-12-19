@@ -2,9 +2,25 @@
 //
 // Boost.Context switches between the firmware's bounded stack and the simulator's stack.
 #include "sim_stack.h"
-#include "sim_stack_report.h"
-
 #include "freertos/task.h"
+
+#ifdef SIM_NATIVE_RUNTIME
+
+namespace SimStack {
+
+void init(size_t, size_t) {}
+void run(const std::function<void()>& job) { job(); }
+void onHost(const std::function<void()>& job) { job(); }
+void setScenario(const char*, const char*) {}
+size_t size() { return 0; }
+size_t used() { return 0; }
+size_t watch() { return 0; }
+std::string json() { return "{\"size\":0,\"used\":0,\"watch\":0}"; }
+
+}  // namespace SimStack
+
+#else
+#include "sim_stack_report.h"
 
 #include <boost/context/fiber.hpp>
 
@@ -377,8 +393,9 @@ std::string json() {
 }
 
 }  // namespace SimStack
+#endif  // SIM_NATIVE_RUNTIME
 
-// `sys info` on the watch: the loop task's least free stack since boot (freertos/task.h)
+// Native runs have no board stack budget and report zero for both counters.
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t) {
     return static_cast<UBaseType_t>(SimStack::size() - SimStack::used());
 }

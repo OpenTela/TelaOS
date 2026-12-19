@@ -4,6 +4,7 @@
 // TWatch2020). The simulator build leaves that file out and provides this one instead:
 // flush and touch go to the virtual panel; everything above the HAL stays untouched.
 #include "hal/device.h"
+#include "hal/display_hal.h"
 #include "sim_panel.h"
 #include "sim_tela.h"
 
@@ -16,7 +17,11 @@ namespace {
 class SimDevice final : public Device {
 public:
     bool initPanel() override {
+#ifdef TELA_DISPLAY_CONFIGURE_RESOLUTION
+        std::printf("[sim] SimDevice: panel %dx%d\n", display_get_width(), display_get_height());
+#else
         std::printf("[sim] SimDevice: panel %dx%d\n", SCREEN_WIDTH, SCREEN_HEIGHT);
+#endif
         return true;
     }
     bool initTouch() override { return true; }

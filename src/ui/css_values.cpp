@@ -3,7 +3,7 @@
  */
 #include "ui/css_values.h"
 #include "ui/css_colors.h"
-#include "ui_layout.h"  // SCREEN_WIDTH, SCREEN_HEIGHT
+#include "hal/display_hal.h"
 
 #include <algorithm>
 #include <array>
@@ -271,8 +271,10 @@ bool cssLength(std::string_view text, float em, int32_t& px) {
     if (unit.empty() || equalsNoCase(unit, "px")) out = v;
     else if (equalsNoCase(unit, "em")) out = v * em;
     else if (equalsNoCase(unit, "rem")) out = v * kCssRemPx;
-    else if (equalsNoCase(unit, "vw")) out = v * SCREEN_WIDTH / 100.0f;
-    else if (equalsNoCase(unit, "vh")) out = v * SCREEN_HEIGHT / 100.0f;
+    else if (equalsNoCase(unit, "vw"))
+        out = v * display_get_width() / 100.0f;
+    else if (equalsNoCase(unit, "vh"))
+        out = v * display_get_height() / 100.0f;
     else return false;
     px = static_cast<int32_t>(std::lround(out));
     return true;

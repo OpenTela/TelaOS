@@ -7,6 +7,8 @@
 #include "lvgl.h"
 #include "core/core.h"
 #include "ui/ui_html_internal.h"
+#include "ui/ui_page_indicator.h"
+#include "ui_layout.h"
 #include "utils/log_config.h"
 
 static const char* TAG = "ui_page_group";
@@ -25,6 +27,10 @@ namespace DotIndicator {
 
 // Tileview value changed callback - update indicator dots
 static void tileview_changed_cb(lv_event_t* e) {
+    // A slider's VALUE_CHANGED bubbles to the tileview too.
+    const bool ownEvent = lv_event_get_target(e) == lv_event_get_current_target(e);
+    if (!ownEvent)
+        return;
     lv_obj_t* tv = (lv_obj_t*)lv_event_get_target(e);
     int grp_idx = (int)(intptr_t)lv_event_get_user_data(e);
     
@@ -94,7 +100,7 @@ lv_obj_t* PageGroup::addTile(const P::String& pageId) {
     return tile;
 }
 
-static void createDots(PageGroup& grp, lv_obj_t* screenParent) {
+static void createDots(PageGroup& grp, lv_obj_t* screenParent, int groupIndex) {
     if (grp.indicator != IndicatorType::Dots) return;
     if ((int)grp.page_ids.size() <= 1) return;
     
@@ -105,24 +111,40 @@ static void createDots(PageGroup& grp, lv_obj_t* screenParent) {
     lv_obj_clear_flag(ind, LV_OBJ_FLAG_SCROLLABLE);
     
     int count = (int)grp.page_ids.size();
+    const auto px = [](int value) {
+        const int scaled = SCALED(value);
+        return scaled > value ? scaled : value;
+    };
+    const int cell = px(DotIndicator::CELL_SIZE);
+    const int size = px(DotIndicator::SIZE);
+    const int thickness = px(DotIndicator::THICKNESS);
+    lv_obj_set_ext_click_area(ind, px(6));
+    lv_obj_add_event_cb(ind, [](lv_event_t* event) {
+        const auto group = reinterpret_cast<intptr_t>(lv_event_get_user_data(event));
+        if (group < 0 || group >= g_core.app().groupsCount())
+            return;
+        auto& current = g_core.app().group(group);
+        current.selectPage(indicatorIndex(event, current.isHorizontal()));
+    }, LV_EVENT_CLICKED, reinterpret_cast<void*>(static_cast<intptr_t>(groupIndex)));
     
     if (grp.isHorizontal()) {
-        lv_obj_set_size(ind, count * DotIndicator::CELL_SIZE, DotIndicator::THICKNESS);
-        lv_obj_align(ind, LV_ALIGN_BOTTOM_MID, 0, -DotIndicator::MARGIN);
+        lv_obj_set_size(ind, count * cell, thickness);
+        lv_obj_align(ind, LV_ALIGN_BOTTOM_MID, 0, -px(DotIndicator::MARGIN));
         lv_obj_set_flex_flow(ind, LV_FLEX_FLOW_ROW);
-        lv_obj_set_style_pad_column(ind, DotIndicator::SPACING, 0);
+        lv_obj_set_style_pad_column(ind, cell - size, 0);
     } else {
-        lv_obj_set_size(ind, DotIndicator::THICKNESS, count * DotIndicator::CELL_SIZE);
-        lv_obj_align(ind, LV_ALIGN_RIGHT_MID, -DotIndicator::SPACING, 0);
+        lv_obj_set_size(ind, thickness, count * cell);
+        lv_obj_align(ind, LV_ALIGN_RIGHT_MID, -px(DotIndicator::SPACING), 0);
         lv_obj_set_flex_flow(ind, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(ind, DotIndicator::SPACING, 0);
+        lv_obj_set_style_pad_row(ind, cell - size, 0);
     }
     lv_obj_set_flex_align(ind, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_move_foreground(ind);
     
     for (int i = 0; i < count; i++) {
         lv_obj_t* dot = lv_obj_create(ind);
-        lv_obj_set_size(dot, DotIndicator::SIZE, DotIndicator::SIZE);
+        lv_obj_set_size(dot, size, size);
+        lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_border_width(dot, 0, 0);
         lv_obj_set_style_bg_color(dot, lv_color_hex(i == 0 ? 0xFFFFFF : 0x666666), 0);
@@ -130,6 +152,16 @@ static void createDots(PageGroup& grp, lv_obj_t* screenParent) {
     }
     
     grp.indicator_obj = ind;
+}
+
+void PageGroup::selectPage(int index) {
+    if (index < 0 || index >= static_cast<int>(page_objs.size()))
+        return;
+    const int col = isHorizontal() ? index : 0;
+    const int row = isHorizontal() ? 0 : index;
+    lv_obj_set_tile_id(tileview, col, row, LV_ANIM_OFF);
+    current_page_idx = index;
+    updateIndicator(index);
 }
 
 void PageGroup::updateIndicator(int activeIdx) {
@@ -144,7 +176,7 @@ void PageGroup::updateIndicator(int activeIdx) {
 }
 
 void PageGroup::finalize(int grpIdx) {
-    createDots(*this, screen);
+    createDots(*this, screen, grpIdx);
     
     lv_obj_add_event_cb(tileview, ::tileview_changed_cb, LV_EVENT_VALUE_CHANGED,
                         (void*)(intptr_t)grpIdx);

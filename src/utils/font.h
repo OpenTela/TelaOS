@@ -26,6 +26,12 @@ extern "C" {
 
 namespace UI {
 
+#ifdef TELAOS_SIM
+#define TELA_DESKTOP_FONTS 1
+const lv_font_t* desktopFont(int logicalSize, bool bold, bool italic);
+int desktopFontFace(const lv_font_t* font, int& logicalSize);
+#endif
+
 class Font {
 public:
     static constexpr int SMALL = 16;
