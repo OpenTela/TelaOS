@@ -111,8 +111,10 @@ static void createDots(PageGroup& grp, lv_obj_t* screenParent, int groupIndex) {
     lv_obj_clear_flag(ind, LV_OBJ_FLAG_SCROLLABLE);
     
     int count = (int)grp.page_ids.size();
-    const int scale = display_get_width() > UI_SCALE_REF ? display_get_width() : UI_SCALE_REF;
-    const auto px = [scale](int value) { return value * scale / UI_SCALE_REF; };
+    const auto px = [](int value) {
+        const int scaled = SCALED(value);
+        return scaled > value ? scaled : value;
+    };
     const int cell = px(DotIndicator::CELL_SIZE);
     const int size = px(DotIndicator::SIZE);
     const int thickness = px(DotIndicator::THICKNESS);
