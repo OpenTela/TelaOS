@@ -44,9 +44,14 @@ bool at(std::string_view text, size_t pos, std::string_view part) {
     return pos <= text.size() && text.size() - pos >= part.size() && text.compare(pos, part.size(), part) == 0;
 }
 
-// `text` has </name> at `pos`
-bool endTagAt(std::string_view text, size_t pos, std::string_view name) {
-    return at(text, pos, "</") && at(text, pos + 2, name) && at(text, pos + 2 + name.size(), ">");
+bool tagNameAt(std::string_view text, size_t pos, std::string_view name) {
+    if (pos > text.size() || name.size() > text.size() - pos)
+        return false;
+    for (char c : name) {
+        if (lowerAscii(text[pos++]) != c)
+            return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -137,7 +142,8 @@ std::string_view TagReader::content(const StartTag& tag) {
 
     const size_t start = pos_;
     // <div> and HTML containers nest: their end tag is found counting the inner ones
-    const size_t close = endTag(tag.name, tag.id == TagId::Div || HtmlFlow::isNestable(name));
+    const bool container = tag.id == TagId::Div || tag.id == TagId::Table || HtmlFlow::isNestable(name);
+    const size_t close = endTag(tag.name, container);
     // <td>, <tr>, <li>, <p> may omit their end tag: such an element ends at the next sibling
     // that implies it (<td>1<td>2), not at a later </td> of another cell
     if (HtmlFlow::hasOptionalEnd(name)) {
@@ -149,30 +155,31 @@ std::string_view TagReader::content(const StartTag& tag) {
         }
     }
     if (close == npos) return {};
-    pos_ = close + tag.name.size() + 3;  // past </name>
+    pos_ = html_.find('>', close + tag.name.size() + 2) + 1;
     return html_.substr(start, close - start);
 }
 
 size_t TagReader::endTag(std::string_view name, bool nested) const {
-    if (!nested) {  // the first </name>
-        for (size_t p = html_.find("</", pos_); p != npos; p = html_.find("</", p + 1)) {
-            if (endTagAt(html_, p, name)) return p;
-        }
-        return npos;
-    }
     int depth = 1;
-    size_t p = pos_;
-    while (p < html_.size()) {
-        if (endTagAt(html_, p, name)) {
-            if (--depth == 0) return p;
-            p += name.size() + 3;
-        } else if (html_[p] == '<' && at(html_, p + 1, name)) {
-            const size_t after = p + 1 + name.size();
-            const char c = after < html_.size() ? html_[after] : '\0';
-            if (c == '>' || c == ' ' || c == '/') ++depth;  // <name ...> opens one more
-            ++p;
-        } else {
-            ++p;
+    for (size_t p = html_.find('<', pos_); p != npos; p = html_.find('<', p + 1)) {
+        const bool closing = at(html_, p, "</");
+        if (!closing && !nested)
+            continue;
+        const size_t start = p + (closing ? 2 : 1);
+        if (!tagNameAt(html_, start, name))
+            continue;
+        size_t after = start + name.size();
+        if (after == html_.size())
+            break;
+        if (closing) {
+            while (after < html_.size() && isSpace(html_[after]))
+                ++after;
+            if (at(html_, after, ">") && --depth == 0)
+                return p;
+        } else if (html_[after] == '>' || isSpace(html_[after])) {
+            const size_t gt = html_.find('>', after);
+            if (gt != npos && html_[gt - 1] != '/')
+                ++depth;
         }
     }
     return npos;

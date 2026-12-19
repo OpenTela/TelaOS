@@ -1837,7 +1837,7 @@ void build_div(const UI::StartTag& tag, const P::String& content, lv_obj_t* host
     if (!content.empty()) {
         UI::CssScope inside("div", a.text(), std::string_view(content.c_str(), content.length()));  // .card label {}
         if (flow) {
-            HtmlFlow::renderContent(content.c_str(), content.length(), container);
+            HtmlFlow::renderContent(content.c_str(), content.length(), container, block);
         } else {
             parse_children(content.c_str(), content.length(), container);
         }
@@ -1857,6 +1857,14 @@ void build_div(const UI::StartTag& tag, const P::String& content, lv_obj_t* host
         }
     }
 }
+
+// Defaults for the rows and cells currently being built, also through thead/tbody/th.
+struct TableDefaults {
+    bool html = false;
+    bool fixedHeight = false;
+    int32_t spacing = 0;
+};
+static TableDefaults s_table;
 
 // <table>, <tr>, <td> without their content: the container, its size, CSS and element. Not inlined
 // into build_table_part, for the reason of make_div
@@ -1885,17 +1893,16 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
     // Default size — HTML semantics:
     // table without h: rows size to content
     // table with h: rows share height via flex-grow
-    static bool s_tableHasHeight = false;
-
     if (tag.id == TagId::Table) {
         // in HTML flow a table is a block; content-sized, its 100%-wide rows would get 0
         const bool block = host != parent || HtmlFlow::inFlow(host);
+        s_table.html = block && HtmlFlow::isHtmlTable(a.text());
         lv_obj_set_width(container, block ? lv_pct(100) : LV_SIZE_CONTENT);
         lv_obj_set_height(container, LV_SIZE_CONTENT);
-        s_tableHasHeight = !hAttr.empty();
+        s_table.fixedHeight = !hAttr.empty();
     } else if (tag.id == TagId::Tr) {
         lv_obj_set_width(container, lv_pct(100));
-        if (s_tableHasHeight && hAttr.empty()) {
+        if (s_table.fixedHeight && hAttr.empty()) {
             lv_obj_set_flex_grow(container, 1);
         } else {
             lv_obj_set_height(container, LV_SIZE_CONTENT);
@@ -1904,7 +1911,9 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
         // a cell takes its share of the row; colspan="2" takes two shares, as two cells would
         const int span = atoi(a.get("colspan").c_str());
         lv_obj_set_flex_grow(container, span > 1 ? span : 1);
-        if (s_tableHasHeight && hAttr.empty()) {
+        if (s_table.html)
+            lv_obj_set_style_pad_all(container, 1, LV_PART_MAIN);
+        if (s_table.fixedHeight && hAttr.empty()) {
             lv_obj_set_height(container, lv_pct(100));
         } else {
             lv_obj_set_height(container, LV_SIZE_CONTENT);
@@ -1928,18 +1937,21 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
     }
 
     // cellspacing (HTML classic) / gap (modern) — spacing between cells
-    static int32_t s_tableCellspacing = 0;
     auto gapAttr = a.get("cellspacing");
     if (gapAttr.empty()) gapAttr = a.get("gap");
     int32_t gap = gapAttr.empty() ? 0 : parse_coord_w(gapAttr.c_str());
 
     if (tag.id == TagId::Table) {
-        s_tableCellspacing = gap;  // store for child tr's
+        if (s_table.html && gapAttr.empty())
+            gap = 2;
+        s_table.spacing = gap;
+        if (s_table.html)
+            lv_obj_set_style_pad_column(container, gap, LV_PART_MAIN);
         if (gap > 0) {
             lv_obj_set_style_pad_row(container, gap, LV_PART_MAIN);
         }
     } else if (tag.id == TagId::Tr) {
-        int colGap = (gap > 0) ? gap : s_tableCellspacing;
+        int colGap = (gap > 0) ? gap : s_table.spacing;
         if (colGap > 0) {
             lv_obj_set_style_pad_column(container, colGap, LV_PART_MAIN);
         }
@@ -1994,6 +2006,7 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
 void build_table_part(const UI::StartTag& tag, const P::String& content, lv_obj_t* host, lv_obj_t* parent) {
     using UI::TagId;
     const UI::Attrs& a = tag.attrs;
+    const TableDefaults outer = s_table;
     lv_obj_t* const container = make_table_part(tag, host, parent);
 
     // Recursive parse children; direct cell text (<td>Moscow</td>) renders as HTML flow
@@ -2002,11 +2015,14 @@ void build_table_part(const UI::StartTag& tag, const P::String& content, lv_obj_
         if (tag.id == TagId::Td &&
             HtmlFlow::hasFlowContent(content.c_str(), content.length())) {
             HtmlFlow::makeFlow(container);
-            HtmlFlow::renderContent(content.c_str(), content.length(), container);
+            HtmlFlow::renderContent(content.c_str(), content.length(), container, s_table.html);
         } else {
             parse_children(content.c_str(), content.length(), container);
         }
     }
+    if (tag.id == TagId::Table && s_table.html)
+        HtmlFlow::spaceTableRows(container);
+    s_table = outer;  // a nested table must not change its enclosing row
 }
 
 // One element of the page, by its tag

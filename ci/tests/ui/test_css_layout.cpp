@@ -45,6 +45,7 @@ static const char* APP = R"HTML(
       <div class="stretch" id="stretch"><label>a</label></div>
       <div class="center" id="center"><label>a</label></div>
       <section class="jc" id="jc"><p>a</p></section>
+      <section class="jc col" id="jcFlex"><p>a</p></section>
       <div flex="row" w="200">
         <label class="grow" id="grow">a</label>
         <label class="grow2" id="grow2">b</label>
@@ -128,7 +129,10 @@ int main() {
         expectTrue("align-items: center in one line: the line is centered too",
                    w && w->flexCrossAlign == LV_FLEX_ALIGN_CENTER && w->flexTrackAlign == LV_FLEX_ALIGN_CENTER, flex(w));
         w = byId("jc");
-        expectTrue("justify-content on a block of the HTML flow (a column)",
+        expectTrue("justify-content leaves a normal HTML block at the start",
+                   w && w->flexFlow == LV_FLEX_FLOW_COLUMN && w->flexMainAlign == LV_FLEX_ALIGN_START, flex(w));
+        w = byId("jcFlex");
+        expectTrue("justify-content on an explicit flex column",
                    w && w->flexFlow == LV_FLEX_FLOW_COLUMN && w->flexMainAlign == LV_FLEX_ALIGN_CENTER, flex(w));
     }
 

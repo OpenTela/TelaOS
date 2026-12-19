@@ -429,7 +429,15 @@ const char* impliedClose(const char* p, const char* end, const char* name) {
     const bool selfClose = q > t.astart && *(q - 1) == '/';
     t.cstart = t.cend = t.next = q + 1;
     if (selfClose || isVoidName(t.name)) return true;
-    const char* close = isRawText(t.name) ? findRawClose(q + 1, end, t.name) : findTagClose(q + 1, t.name.c_str());
+    const char* close = nullptr;
+    if (isRawText(t.name)) {
+        close = findRawClose(q + 1, end, t.name);
+    } else {
+        const std::string_view tail(q + 1, static_cast<size_t>(end - (q + 1)));
+        const size_t pos = UI::TagReader(tail).endTag(t.name.c_str(), true);
+        if (pos != std::string_view::npos)
+            close = tail.data() + pos;
+    }
     if (optionalEnd(t.name)) {
         // <li>, <p>, <dd> may omit the end tag: then the next sibling that implies it ends them
         // (<li>a<li>b, <p>a<div>), not a later </li> of another list
@@ -843,7 +851,6 @@ void textDefaults(lv_obj_t* o) {
 #else
     lv_obj_set_style_text_font(o, Font::get(UI::Font::SMALL), LV_PART_MAIN);
 #endif
-    fillWidth(o);
 }
 
 // The root box of host's HTML is a body, with the body's 8px margin: host is a page, a tab, or a
@@ -1021,12 +1028,14 @@ void ownMargins(lv_obj_t* o, Margin& m) {
 }
 
 // Inside a list: a list there has no margins
-bool inList(lv_obj_t* box) {
+int listDepthOf(lv_obj_t* box) {
+    int depth = 0;
     for (lv_obj_t* o = box; o; o = lv_obj_get_parent(o)) {
         const auto it = s_margins.find(o);
-        if (it != s_margins.end() && it->second.list) return true;
+        if (it != s_margins.end() && it->second.list)
+            ++depth;
     }
-    return false;
+    return depth;
 }
 
 // The implicit root box of a page or TelaOS container: the body, or the inside of a <div> in the flow
@@ -1371,6 +1380,16 @@ void glyphRoom(lv_event_t* e) {
     lv_event_set_ext_draw_size(e, line / 4);
 }
 
+// Refreshing LV_SPAN_MODE_BREAK resets height to LV_SIZE_CONTENT. A paragraph
+// with an explicit CSS height still occupies that space after its text changes.
+void refreshSpans(lv_obj_t* sg) {
+    const int32_t height = lv_obj_get_style_height(sg, LV_PART_MAIN);
+    lv_spangroup_refr_mode(sg);
+    if (height != LV_SIZE_CONTENT)
+        lv_obj_set_height(sg, height);
+    lv_obj_refresh_ext_draw_size(sg);
+}
+
 void fillSpans(lv_obj_t* sg, const P::Array<Seg::Item>& items) {
     while (lv_spangroup_get_span_count(sg) > 0) lv_spangroup_delete_span(sg, lv_spangroup_get_child(sg, 0));
     for (const auto& it : items) {
@@ -1389,8 +1408,7 @@ void fillSpans(lv_obj_t* sg, const P::Array<Seg::Item>& items) {
                                            ((it.st.decor & kStrike) ? LV_TEXT_DECOR_STRIKETHROUGH : 0)));
         }
     }
-    lv_spangroup_refr_mode(sg);
-    lv_obj_refresh_ext_draw_size(sg);  // the fonts of the spans are new: glyphRoom
+    refreshSpans(sg);
 }
 #endif
 
@@ -2428,9 +2446,10 @@ struct ListEntry {
 
 [[gnu::noinline]] void hrElement(const TagRef& t, lv_obj_t* box) {
     lv_obj_t* hr = plainObj(box);
-    lv_obj_set_size(hr, lv_pct(100), 1);
-    lv_obj_set_style_bg_color(hr, lv_color_hex(kRule), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(hr, LV_OPA_COVER, LV_PART_MAIN);
+    // The browser's rule is an empty box with a 1px border on both sides.
+    lv_obj_set_size(hr, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_border_width(hr, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(hr, lv_color_hex(kRule), LV_PART_MAIN);
     applyGlobal(t, hr);
 }
 
@@ -3207,6 +3226,11 @@ bool isNestable(const char* tag) { return handles(tag) && !isVoidName(tag) && !i
 
 bool isHtmlInput(const char* astart, const char* aend) { return !getAttr(astart, aend, "type").empty(); }
 
+bool isHtmlTable(std::string_view attrs) {
+    const UI::Attrs a(attrs);
+    return !a.has("x") && !a.has("y") && !a.has("w") && !a.has("h");
+}
+
 void setTextColor(lv_obj_t* host, uint32_t rgb, uint8_t opa) {
     const auto it = s_rootOf.find(host);
     if (it == s_rootOf.end())
@@ -3383,6 +3407,8 @@ bool hasHtml(const char* html, size_t len) {
         if (ti && ti->kind != Kind::Hidden && !tablePart && !is(name, "style") && !is(name, "input")) return true;
         if (!readTag(p, end, t)) return true;  // a lone '<' is text
         if (is(name, "input") && isHtmlInput(t.astart, t.aend)) return true;
+        if (is(name, "table") && isHtmlTable(rawAttrs(t)))
+            return true;
         p = t.next;
     }
     return false;
@@ -3412,7 +3438,7 @@ bool setText(lv_obj_t* obj, const char* text) {
         UI::Dom::contentReplaced(owner);  // its <b>, <a>... are gone
         while (lv_spangroup_get_span_count(obj) > 0) lv_spangroup_delete_span(obj, lv_spangroup_get_child(obj, 0));
         lv_span_set_text(lv_spangroup_new_span(obj), s);
-        lv_spangroup_refr_mode(obj);
+        refreshSpans(obj);
         return true;
     }
 #endif
@@ -3441,13 +3467,34 @@ void marginsAside(lv_obj_t* obj) {
     for (int side : {kAbove, kBelow}) lv_obj_remove_local_style_prop(obj, kMarginProp[side], LV_PART_MAIN);
 }
 
-void restyled(lv_obj_t* obj, const char* tag) {
+void spaceTableRows(lv_obj_t* table) {
+    // The column layout already adds one vertical gap between successive rows.
+    // Margins add the outer gaps without overwriting the table's own CSS padding.
+    const int32_t x = lv_obj_get_style_pad_column(table, LV_PART_MAIN);
+    const int32_t y = lv_obj_get_style_pad_row(table, LV_PART_MAIN);
+    const int32_t count = lv_obj_get_child_count(table);
+    for (int32_t i = 0; i < count; ++i) {
+        lv_obj_t* row = lv_obj_get_child(table, i);
+        const bool flex = lv_obj_get_style_layout(row, LV_PART_MAIN) == LV_LAYOUT_FLEX;
+        if (!flex)
+            continue;  // caption
+        lv_obj_set_style_pad_column(row, x, LV_PART_MAIN);
+        lv_obj_set_style_margin_left(row, x, LV_PART_MAIN);
+        lv_obj_set_style_margin_right(row, x, LV_PART_MAIN);
+        lv_obj_set_style_margin_top(row, i == 0 ? y : 0, LV_PART_MAIN);
+        lv_obj_set_style_margin_bottom(row, i + 1 == count ? y : 0, LV_PART_MAIN);
+    }
+}
+
+void restyled(lv_obj_t* obj, const char* tag, std::string_view attrs) {
     lv_obj_t* const box = obj ? lv_obj_get_parent(obj) : nullptr;
     if (!box || !s_flow.count(box)) return;
+    if (tag && is(tag, "table") && isHtmlTable(attrs))
+        spaceTableRows(obj);
     const auto r = s_margins[box].kids.emplace(obj, Margin{});
     Margin& m = r.first->second;
     if (r.second) {  // it came here from another box: a browser's margins for its tag
-        m.ua[kAbove] = m.ua[kBelow] = uaMargin(tag ? tag : "", inList(box));
+        m.ua[kAbove] = m.ua[kBelow] = uaMargin(tag ? tag : "", listDepthOf(box) > 0);
         m.keep = !info(tag ? tag : "") && !s_flow.count(obj);
     }
     ownMargins(obj, m);
@@ -3589,13 +3636,17 @@ void makeFlow(lv_obj_t* container) {
     lv_obj_set_style_pad_row(container, 0, LV_PART_MAIN);  // its blocks' margins are between them
 }
 
-void renderContent(const char* html, size_t len, lv_obj_t* container) {
-    textDefaults(container);
+void renderContent(const char* html, size_t len, lv_obj_t* container, bool inheritText) {
+    if (!inheritText)
+        textDefaults(container);
+    fillWidth(container);
     if (!s_flow.count(container)) track(container);
-    Seg seg(container, Ctx{});
+    Seg seg(container, Ctx{false, listDepthOf(container)});
     walk(html, html + len, seg, plainStyle(), false);
     seg.flush();
-    collapseOut(container);
+    // As in renderInto, the caller is still building the enclosing block.
+    // Writing its used margin now would make noteBlock read it back as CSS.
+    collapse(container);
 }
 
 }  // namespace HtmlFlow

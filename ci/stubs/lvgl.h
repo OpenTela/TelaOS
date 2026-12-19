@@ -1002,6 +1002,7 @@ inline void lv_obj_set_style_outline_color(lv_obj_t* obj, lv_color_t c, int sel)
 inline int lv_obj_get_style_pad_left(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padLeft : 0; }
 inline int lv_obj_get_style_pad_right(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padRight : 0; }
 inline int lv_obj_get_style_pad_column(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padColumn : 0; }
+inline int lv_obj_get_style_pad_row(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padRow : 0; }
 // The font set on the object itself; the mock does not inherit styles, so none: nullptr
 inline const lv_font_t* lv_obj_get_style_text_font(lv_obj_t* obj, int) {
 #ifdef LVGL_MOCK_ENABLED

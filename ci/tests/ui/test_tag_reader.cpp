@@ -167,6 +167,17 @@ int main() {
         else FAIL("self-closing tag swallowed its sibling");
     }
 
+    TEST("mixed case cell ends do not close a row") {
+        TagReader r("<tr><td>A</TD><td>B</tD></TR>after");
+        StartTag t;
+        r.next(t);
+        const auto row = r.content(t);
+        if (row == "<td>A</TD><td>B</tD>" && r.rest() == "after")
+            PASS();
+        else
+            FAIL("mixed-case closing tag lost a cell or the end of the row");
+    }
+
     TEST("implied end: <li>a<li>b") {
         TagReader r("<li>one<li>two</li>");
         StartTag t;

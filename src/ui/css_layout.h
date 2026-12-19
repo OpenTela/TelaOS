@@ -10,7 +10,10 @@
 
 namespace UI {
 
+// LVGL uses flex internally for ordinary HTML blocks as well as real flex containers.
+enum class CssLayout { Native, Block, Flex };
+
 // The layout properties among an element's winning declarations (cascade order); em is its font size
-void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em);
+void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLayout layout);
 
 }  // namespace UI

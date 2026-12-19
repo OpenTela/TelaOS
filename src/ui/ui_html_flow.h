@@ -27,6 +27,8 @@ bool isVoid(const char* tag);
 bool isNestable(const char* tag);
 // <input> that follows HTML (has type=): checkbox, radio, range, submit... (else TelaOS input)
 bool isHtmlInput(const char* astart, const char* aend);
+// A table with TelaOS coordinates or dimensions is a native grid.
+bool isHtmlTable(std::string_view attrs);
 // End tag may be omitted: li, dt, dd, p, td, th, tr, thead, tbody, tfoot, option, rt, rp
 bool hasOptionalEnd(const char* tag);
 // Where such an element ends without its end tag: at the next sibling that implies it
@@ -91,7 +93,9 @@ lv_obj_t* contentOf(lv_obj_t* obj);
 // Around CSS applied again to obj (a script changed a class): the margins this layer wrote into
 // it go before, so that CSS's own come back; after, those it has now are its margins
 void marginsAside(lv_obj_t* obj);
-void restyled(lv_obj_t* obj, const char* tag);
+void restyled(lv_obj_t* obj, const char* tag, std::string_view attrs);
+// Border spacing around and between the rows of a table in HTML flow.
+void spaceTableRows(lv_obj_t* table);
 // checked= from a script: a checkbox or a switch takes it, a radio turns the rest of its group
 // off. No change event and no bind=, as a browser fires none. false: obj is none of them
 bool setChecked(lv_obj_t* obj, bool on);
@@ -105,6 +109,6 @@ bool hasFlowContent(const char* html, size_t len);
 void applyDir(lv_obj_t* obj, const char* dir);
 // Make a TelaOS container stack its children like an HTML block (div without flex=)
 void makeFlow(lv_obj_t* container);
-void renderContent(const char* html, size_t len, lv_obj_t* container);
+void renderContent(const char* html, size_t len, lv_obj_t* container, bool inheritText);
 
 }  // namespace HtmlFlow

@@ -179,9 +179,9 @@ constexpr std::array<std::string_view, 4> kEdges{"left", "top", "right", "bottom
 
 }  // namespace
 
-void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em) {
+void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLayout layout) {
     if (!o) return;
-    bool display = false;  // display: flex or inline-flex
+    const bool display = layout == CssLayout::Flex;
     Flow flow;
     bool hasDir = false, hasWrap = false;
     lv_flex_align_t mainPlace = LV_FLEX_ALIGN_START, crossPlace = LV_FLEX_ALIGN_START, trackPlace = LV_FLEX_ALIGN_START;
@@ -195,10 +195,7 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em) {
     for (const CssDecl& d : decls) {
         const std::string_view name = d.name, value = d.value;
         lv_flex_align_t a = LV_FLEX_ALIGN_START;
-        if (name == "display") {
-            const std::string_view v = trimmed(value);
-            display = equalsNoCase(v, "flex") || equalsNoCase(v, "inline-flex");  // none: applyProps
-        } else if (name == "flex-direction") {
+        if (name == "flex-direction") {
             if (direction(value, flow)) hasDir = true;
         } else if (name == "flex-wrap") {
             if (wrapping(value, flow.wrap)) hasWrap = true;
@@ -239,8 +236,8 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em) {
         }
     }
 
-    // A flex container: display: flex here, or one already (<div flex>, a block of the HTML flow)
-    const bool isFlex = display || lv_obj_get_style_layout(o, LV_PART_MAIN) == LV_LAYOUT_FLEX;
+    const bool nativeFlex = layout == CssLayout::Native && lv_obj_get_style_layout(o, LV_PART_MAIN) == LV_LAYOUT_FLEX;
+    const bool isFlex = display || nativeFlex;
     Flow f = display ? Flow{} : flowOf(lv_obj_get_style_flex_flow(o, LV_PART_MAIN));  // display: flex is a row
     if (hasDir) f.column = flow.column, f.reverse = flow.reverse;
     if (hasWrap) f.wrap = flow.wrap;

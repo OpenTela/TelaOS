@@ -3,7 +3,7 @@
     Test fixture for CSS in TelaOS (docs/CSS.md): selectors and cascade; values (page "values");
     the box (page "box"); layout (page "layout"); text (page "text"); states (page "states");
     structure and screen (page "structure"); :not(), :is(), ::placeholder (page "pseudo");
-    content and border dimensions (page "sizing").
+    content and border dimensions (page "sizing"); vertical flow ("vertical", "tables", "standalone").
     Flashed by the simulator with --extra-data; driven by tests/tela_css.sim.
     Each line says which rule colors it; a line in white did not get its rule.
   -->
@@ -29,6 +29,7 @@
     .fallback { color: var(--none, #81C784); }
     .pad { padding: 4px 24px; background: #333333; }
     .outer { box-sizing: border-box; }
+    .spacedRows { border-spacing: 4px 6px; }
     .tint { background: #4FC3F780; }
     .wide { width: 50vw; background: #333333; }
     .gap { gap: 8px 24px; }
@@ -207,11 +208,60 @@
       <div id="legacyBox" x="0" y="350" style="width: 100px; height: 30px; padding: 5px">BAX</div>
     </page>
 
+    <page id="vertical">
+      <hr id="rule">
+      <blockquote id="quote"><div>After the rule</div></blockquote>
+      <p id="richHeight" style="height: 64px; margin: 0">Formatted <b>text</b></p>
+      <p id="afterRich" style="margin: 0">After text</p>
+      <ul><li><div>Outer list<ol id="nestedList"><li>Inner list</li></ol></div></li></ul>
+      <button id="replaceText" onclick="replaceRich">Replace text</button>
+      <section id="plainStack" style="gap: 8px; flex-direction: row">
+        <p style="width: 80px; height: 20px; margin: 0">First</p>
+        <p style="width: 80px; height: 20px; margin: 0">Second</p>
+      </section>
+    </page>
+
+    <page id="tables">
+      <section>
+        <table id="cities">
+          <tr id="firstRow"><th>City</th><th>Time</th></tr>
+          <tr id="secondRow"><td>Paris</td><td>12</td></tr>
+        </table>
+        <p id="afterTable" style="margin: 0">After table</p>
+        <table id="tight" cellspacing="0"><tr><td>One</td></tr></table>
+        <table id="padded" style="padding: 3px; border-spacing: 4px 6px">
+          <tr><td style="padding: 0">Two</td></tr>
+        </table>
+        <button id="gapToggle" onclick="toggleGap">Spacing</button>
+        <table id="smallTable" style="font-size: 12px; gap: 8px">
+          <tr><td>Small</td></tr>
+          <tr><td>Text</td></tr>
+        </table>
+      </section>
+      <table id="telaGrid" x="0" y="350" w="180" cellspacing="3">
+        <tr><td>One</td></tr><tr><td>Two</td></tr>
+      </table>
+    </page>
+
+    <page id="standalone">
+      <table id="single"><tr><td>Table only</td></tr></table>
+      <table id="mixed"><tr><td>A</TD><td>B</td><td>ok</table>
+      <table id="grid" w="180" cellspacing="3"><tr><td>A</td></tr><tr><td>B</td></tr></table>
+    </page>
+
   </ui>
   <script language="lua">
 function toggleSizing()
   local box = document.getElementById("contentBox")
   box.classList:toggle("outer")
+end
+
+function replaceRich()
+  document.getElementById("richHeight").textContent = "Changed"
+end
+
+function toggleGap()
+  document.getElementById("cities").classList:toggle("spacedRows")
 end
   </script>
 </app>

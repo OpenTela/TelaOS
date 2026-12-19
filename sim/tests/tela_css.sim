@@ -137,3 +137,46 @@ tap @sizingToggle
 wait 200
 expect @contentBox :w 114
 expect @contentBox :h 40
+
+> ui nav vertical
+wait 200
+expect @rule :h 2
+# Coordinates here are inside the body's 8px margin.
+expect @quote :y 18
+expect @richHeight :h 64
+expect @afterRich :y 116
+expect @nestedList :y 18
+expect @plainStack :h 40
+tap @replaceText
+wait 200
+expect @richHeight :h 64
+expect @afterRich :y 116
+
+> ui nav tables
+wait 200
+# Two 18px lines, four 1px cell edges and three 2px spaces.
+expect @firstRow :y 2
+expect @secondRow :y 24
+expect @cities :h 46
+expect @afterTable :y 46
+expect @tight :h 20
+expect @padded :h 36
+expect @telaGrid :h 39
+expect @smallTable :h 36
+tap @gapToggle
+wait 200
+expect @cities :h 58
+expect @secondRow :y 32
+expect @afterTable :y 58
+tap @gapToggle
+wait 200
+expect @cities :h 46
+expect @afterTable :y 46
+
+> ui nav standalone
+wait 200
+expect @single :h 24
+expect @mixed "A B ok"
+expect @mixed :h 24
+expect @grid :w 180
+expect @grid :h 39

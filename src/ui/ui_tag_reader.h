@@ -107,10 +107,10 @@ public:
     // Longer tag names are cut, as the walker always did (no tag is that long)
     static constexpr size_t kMaxName = 31;
 
-private:
-    // Start of the end tag of `name` after the reader, npos if there is none
+    // Both page and flow readers use this bounded search. The name is lower case.
     size_t endTag(std::string_view name, bool nested) const;
 
+private:
     std::string_view html_;
     size_t pos_ = 0;
 };

@@ -474,7 +474,7 @@ void restyleOne(uint32_t i) {
     else e.undo = P::create<CssUndo>(std::move(undo));
     Attr hidden;  // hidden= still says what it says
     if (findAttr(e.attrs, "hidden", hidden) && flagOn(hidden.value)) lv_obj_add_flag(e.obj, LV_OBJ_FLAG_HIDDEN);
-    HtmlFlow::restyled(e.obj, e.tag.c_str());
+    HtmlFlow::restyled(e.obj, e.tag.c_str(), el.attrs);
 }
 
 void restyleTree(uint32_t i) {

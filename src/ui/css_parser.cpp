@@ -1465,6 +1465,14 @@ void Css::applyMatching(Widget& w, const char* tag, const char* id, const char* 
 
 // ============ Apply properties to widget ============
 
+static CssLayout defaultLayout(lv_obj_t* o, const CssElement& el) {
+    std::string_view flex;
+    if (el.tag == "div" && Css::findAttr(el.attrs, "flex", flex))
+        return CssLayout::Native;
+    const bool table = el.tag == "table" && HtmlFlow::isHtmlTable(el.attrs);
+    return table || HtmlFlow::inFlow(o) ? CssLayout::Block : CssLayout::Native;
+}
+
 void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& decls, uint16_t state) const {
     lv_obj_t* const o = w.handle;
     if (!o) return;
@@ -1478,6 +1486,7 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
     int fontPx = 0;
     int weight = 0;  // font-weight, or the weight of font: bold 16px
     int style = 0;   // font-style, or the style of font: italic 16px
+    CssLayout layout = base ? defaultLayout(o, el) : CssLayout::Native;
     for (const CssDecl& d : decls) {
         if (!base) break;
         int px = 0;
@@ -1486,7 +1495,11 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
         if (d.name == "font-size") px = cssFontSize(d.value, parentEm);
         else if (d.name == "font-weight") w = cssFontWeight(d.value);
         else if (d.name == "font-style") s = cssFontStyle(d.value);
-        else if (d.name == "font") {
+        else if (d.name == "display") {
+            const bool flex = equalsNoCase(d.value, "flex") || equalsNoCase(d.value, "inline-flex");
+            if (flex)
+                layout = CssLayout::Flex;
+        } else if (d.name == "font") {
             px = fontShorthandSize(d.value, parentEm), w = fontShorthandWeight(d.value);
             s = fontShorthandStyle(d.value);
         }
@@ -1551,16 +1564,20 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
             if (oneLength(value, em, v)) lv_obj_set_style_pad_bottom(o, v, 0);
         } else if (name == "gap" || name == "border-spacing") {
             // gap: rows, then columns; border-spacing: horizontal, then vertical
+            const bool gap = name == "gap";
+            if (gap && layout == CssLayout::Block)
+                continue;
             if (lengthList(value, em, 2, list, n)) {
                 const int32_t second = n > 1 ? list[1] : list[0];
-                const bool gap = name == "gap";
                 lv_obj_set_style_pad_row(o, gap ? list[0] : second, 0);
                 lv_obj_set_style_pad_column(o, gap ? second : list[0], 0);
             }
-        } else if (name == "row-gap") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_row(o, v, 0);
-        } else if (name == "column-gap") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_column(o, v, 0);
+        } else if (name == "row-gap" && layout != CssLayout::Block) {
+            if (oneLength(value, em, v))
+                lv_obj_set_style_pad_row(o, v, 0);
+        } else if (name == "column-gap" && layout != CssLayout::Block) {
+            if (oneLength(value, em, v))
+                lv_obj_set_style_pad_column(o, v, 0);
         } else if (name == "display") {
             if (equalsNoCase(value, "none")) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
         } else if (name == "text-align") {
@@ -1579,7 +1596,8 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
     applyCssBox(o, decls, em, state);        // margin, border, outline, box-shadow, gradients, overflow
     if (base)
         applySizes(o, el, decls, em, boxSizing);
-    if (base) applyCssLayout(o, decls, em);  // flex, position and left/top/right/bottom, visibility
+    if (base)
+        applyCssLayout(o, decls, em, layout);
     applyCssText(o, decls, em, state);       // text-decoration, letter-spacing, line-height, one line
     applyCssTransform(o, decls, em, state);  // translate, scale, rotate
     if (!base) return;
