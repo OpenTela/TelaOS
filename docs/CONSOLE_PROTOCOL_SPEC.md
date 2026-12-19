@@ -1,4 +1,4 @@
-# Console Protocol v2.8 — Справка для эмулятора
+# Console Protocol v2.10 — Справка для эмулятора
 
 Единый набор команд, два транспорта. Эмулятор должен реализовать оба.
 
@@ -8,6 +8,8 @@
 
 ## Changelog
 
+- **v2.10**: `sys mem` — обе кучи часов, как их считает симулятор: чтобы сверить его оценку с часами.
+- **v2.9**: `sys crash` — как кончались загрузки часов (журнал падений), `sys crash clear`. В `sys info` — `fw` и `ota`. Новая прошивка после OTA остаётся, только если проработала 20 с: см. «Падения и откат прошивки».
 - **v2.8**: `sys info` отдаёт `stack_free` — сколько стека главного цикла оставалось свободным в
   самой глубокой точке с загрузки, в байтах: столько из 16 КБ оставила самая глубокая страница.
 - **v2.7**: С этой версией протокол пришёл в репозиторий (2026-02-19); история до неё — вне
@@ -72,6 +74,7 @@ subsystem cmd arg1 arg2 "quoted arg with spaces"
 ping          → sys ping
 info          → sys info
 reboot        → sys reboot
+crash         → sys crash
 ```
 
 `log` — отдельная подсистема, работает напрямую:
@@ -166,8 +169,10 @@ clicker
 | Команда | Аргументы | Ответ data | Описание |
 |---|---|---|---|
 | `ping` | — | `{}` | Проверка связи |
-| `info` | — | heap, psram, chip, freq, buf_lines, stack_free, ble, app | Системная информация |
+| `info` | — | heap, psram, chip, freq, buf_lines, stack_free, fw, ota, ble, app | Системная информация |
 | `reboot` | — | — | Перезагрузка |
+| `crash` | [`clear`] | `{crashes, reset, [ota_invalid]}` + string payload | Журнал падений; `clear` — очистить |
+| `mem` | — | `{dram_free, psram_free}` + string payload | Кучи часов, JSON |
 | `screen` | [color], [scale], [mode] | `{w, h, color, format, raw_size}` + BIN | Скриншот |
 | `time` | [epoch_seconds] | `{time}` | Получить/установить время |
 | `sync` | protocol, datetime, timezone, [lang] | `{protocol, os, chip, time, uptime, battery, w, h}` | Handshake: синхронизация + инфо об устройстве |
@@ -179,6 +184,58 @@ clicker
 - **Формат данных: LZ4** — payload всегда сжат LZ4. `raw_size` = размер до сжатия, `bytes` = размер после
 - BLE: данные через BIN characteristic
 - Serial: base64
+
+**info**, новые поля:
+- `fw` — сборка прошивки: коммит, из которого она собрана, `fc686e0`; `+` — собрана с незакоммиченными
+  изменениями. `dev` — не PlatformIO (симулятор);
+- `ota` — прошивка, которая работает: `pending` (новая, ещё не оставлена), `valid`; `undefined` —
+  залита по USB (otadata из `boot_app0.bin` Arduino); `none` — в otadata о ней нет записи.
+
+Ответ `info` — одно уведомление BLE: при MTU 255 в нём не больше 252 байт. Остальное о загрузках — в `crash`.
+
+**crash**, поля:
+- `crashes` — строк в журнале падений;
+- `reset` — почему часы перезагрузились в последний раз: `poweron`, `sw`, `panic`, `int_wdt`, `task_wdt`,
+  `wdt`, `brownout`, `deepsleep`, `ext`, `sdio`, `unknown` (`esp_reset_reason()`);
+- `ota_invalid` — раздел, от прошивки в котором загрузчик отказался (`app0`, `app1`), если такой есть.
+
+**mem** — JSON текстом, ключи — как у `"mem"` экрана в симуляторе:
+
+```json
+{"dram": {"total": 327680, "free": 114452, "min_free": 107492, "largest": 113976, "blocks": 575,
+          "failed": 0, "at_boot": 290000}, "psram": {...}}
+```
+
+DRAM — `MALLOC_CAP_INTERNAL`, как `ESP.getFreeHeap()`; PSRAM — `MALLOC_CAP_SPIRAM`. `min_free` —
+самое низкое с загрузки, `largest` — самый большой блок, который выделится сейчас, `blocks` —
+живые выделения, `failed` — выделения без памяти с загрузки, `at_boot` — свободно, когда прошивка
+начала. Сверка с симулятором — `docs/SIMULATOR.md`, «Память часов».
+
+### Падения и откат прошивки
+
+**Журнал падений** — `/system/crashes.log`, последние 10 строк, новая — внизу. Строка — загрузка,
+которая кончилась падением: исключение или `abort()` (`panic`), сторожевой таймер (`int_wdt`,
+`task_wdt`, `wdt`), просадка питания (`brownout`). Пишется при следующей загрузке, JSON:
+
+```json
+{"reset":"panic","up":183,"app":"weather","fw":"fc686e0","part":"app1"}
+```
+
+- `up` — сколько та загрузка проработала, секунд; `app` — какое приложение было открыто (нет — лаунчер);
+  `fw` — её прошивка; `part` — раздел, из которого она работала. Это из записи в RTC-памяти: сброс
+  её сохраняет, выключение питания — нет, тогда в строке только `reset`;
+- `"rollback":true` — загрузчик вернул прошлую прошивку (см. ниже). Такая строка пишется, чем бы
+  загрузка ни кончилась, и перезагрузкой тоже.
+
+`sys crash` отдаёт журнал как string payload, по строке JSON на падение; `crashes` — сколько строк.
+Падений нет — payload нет. `sys crash clear` — удалить журнал.
+
+**Откат.** После OTA загрузчик запускает новую прошивку один раз как «ожидающую» (`ota`: `pending`).
+Прошивка, которая проработала 20 с, остаётся (`valid`). Любой сброс раньше — падение, сторожевой
+таймер, `sys reboot` — и загрузчик запускает прошлую прошивку, а от новой отказывается: она
+в `ota_invalid`, а если питание не выключали — и в журнале, строкой с `"rollback":true`. Пока прошивка ожидает, новое OTA
+не начнётся (`esp_ota_begin`: `ESP_ERR_OTA_ROLLBACK_INVALID_STATE`). Прошивку, залитую по USB,
+оставлять не нужно.
 
 ### app — приложения
 
@@ -279,7 +336,7 @@ app pull weather *
 ← BIN: [0x00,0x00, "anki\0calculator\0clicker\0..."]
 
 → [3, "sys", "info", []]
-← [3, "ok", {"heap_free":207904, "heap_min":70232, "psram_free":7845855, "psram_total":8375831, "chip":"ESP32-S3", "freq":240, "buf_lines":120, "stack_free":7208, "ble":"on", "app":"pomodoro"}]
+← [3, "ok", {"heap_free":207904, "heap_min":70232, "psram_free":7845855, "psram_total":8375831, "chip":"ESP32-S3", "freq":240, "buf_lines":120, "stack_free":7208, "fw":"fc686e0", "ota":"valid", "ble":"on", "app":"pomodoro"}]
 
 → [4, "app", "run", ["pomodoro"]]
 ← [4, "ok", {}]
