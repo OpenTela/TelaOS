@@ -409,6 +409,7 @@ bool Desktop::pumpActions() {
                 SimStack::run([&] {
                     SimHeap::Firmware firmware;
                     scroll_.apply(action.scroll);
+                    dismissInactiveKeyboards();
                 });
                 continue;
             case WindowCommand::Edit:

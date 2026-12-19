@@ -67,6 +67,10 @@ key Shortcut+A
 type "ёж"
 expect @limited "ёж"
 key Escape
+click @limited
+key End
+type "и"
+expect @limited "ёжи"
 
 tap @secret
 type "secret"

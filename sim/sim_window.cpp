@@ -364,7 +364,12 @@ void Window::pushPointer(std::string_view command, int x, int y, float right, fl
     const auto id = SDL_GetWindowID(win_);
     y += toolbarHeight();
     SDL_Event event{};
-    if (command == "wheel") {
+    if (command == "focusout" || command == "focusin") {
+        event.window.type = SDL_WINDOWEVENT;
+        event.window.windowID = id;
+        event.window.event = command == "focusout" ? SDL_WINDOWEVENT_FOCUS_LOST : SDL_WINDOWEVENT_FOCUS_GAINED;
+        SDL_PushEvent(&event);
+    } else if (command == "wheel") {
         event.motion.type = SDL_MOUSEMOTION;
         event.motion.windowID = id;
         event.motion.x = x;
@@ -394,9 +399,11 @@ void Window::pushPointer(std::string_view command, int x, int y, float right, fl
         event.button.button = SDL_BUTTON_LEFT;
         event.button.x = x;
         event.button.y = y;
-        pointerEvent(event);
+        if (command != "mouseup")
+            pointerEvent(event);
         event.button.type = SDL_MOUSEBUTTONUP;
-        pointerEvent(event);
+        if (command != "mousedown")
+            pointerEvent(event);
     }
 }
 

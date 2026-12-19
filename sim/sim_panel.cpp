@@ -14,9 +14,14 @@ void Panel::init(const PanelConfig& cfg) {
     cfg_ = cfg;
     gram_.assign(static_cast<size_t>(pitch()) * cfg.height, 0);
     s_active = this;
+    // The window may already have queued Cancel. A color-only change keeps
+    // LVGL's pressed widget alive, so a plain Up at (0,0) would click it.
+    const bool interrupted = touch_pressed_ || !samples_.empty();
     samples_.clear();
-    cancelTouch();
+    touch_pressed_ = false;
     touch_x_ = touch_y_ = 0;
+    if (interrupted)
+        samples_.push_back({0, 0, Phase::Cancel});
     dirty_ = true;
 }
 
@@ -82,7 +87,9 @@ void Panel::touchReadCb(lv_indev_t* indev, lv_indev_data_t* data) {
     data->point = {sample.x, sample.y};
     const bool pressed = sample.phase == Phase::Down || sample.phase == Phase::Move;
     data->state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-    data->continue_reading = !self->samples_.empty();
+    // Drain a complete gesture, then let loop() dispatch its script callbacks.
+    // CallQueue deduplicates identical calls within a single firmware turn.
+    data->continue_reading = pressed && !self->samples_.empty();
 }
 
 bool Panel::takeDirty() {

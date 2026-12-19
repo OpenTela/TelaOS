@@ -125,7 +125,7 @@ void list_rebuild_from_array(lv_obj_t* list, int elementIdx, const P::String& ar
 // Layout: table/tr/td (recursive child parsing)
 void parse_children(const char *html, int len, lv_obj_t *parent);
 
-// Keyboard close/enter handler (shared between widget_builder and engine)
-void keyboard_event_handler(lv_event_t *e);
+// Shared by pointer focus, keyboard navigation and the script focus() command.
+bool showInputKeyboard(lv_obj_t* field);
 
 #endif // UI_HTML_INTERNAL_H

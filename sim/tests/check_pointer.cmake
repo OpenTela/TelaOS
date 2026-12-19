@@ -39,6 +39,15 @@ wait 400
 expect "7" :visible
 click "7"
 expect $display "7"
+doubleclick "8"
+expect $display "788"
+mousedown "9"
+focusout
+mouseup "9"
+focusin
+expect $display "788"
+click "1"
+expect $display "7881"
 > app launch timers
 wait 500
 click 240,459
@@ -48,6 +57,14 @@ expect "ИНТЕРВАЛЫ" :visible
 wheel 200,130 -1 0
 expect "ТАЙМЕР" :visible
 key Ctrl+Shift+Tab
+expect "СЕКУНДОМЕР" :visible
+wheel 220,160 0.6 0
+wheel 220,160 0.6 0
+expect "ТАЙМЕР" :visible
+wheel 220,160 0.6 0
+wheel 220,160 0.6 0
+expect "ТАЙМЕР" :visible
+wheel 220,160 -1 0
 expect "СЕКУНДОМЕР" :visible
 > app launch word
 wait 500
@@ -90,6 +107,62 @@ if(NOT NATIVE_RUNTIME)
 endif()
 probe(desktop --desktop-scale 200 ${memory_options})
 
+file(WRITE "${root}/editing.sim" [=[
+wait 350
+> app launch word
+wait 600
+click @text
+key Shortcut+A
+type "Alpha"
+expect $text "Alpha"
+key Ctrl+Tab
+wait 500
+expect @text :hidden
+type "Beta"
+expect $text "Alpha"
+key Ctrl+Shift+Tab
+wait 500
+click @text
+key End
+type "2"
+expect $text "Alpha2"
+wheel 360,62 1 0
+wait 500
+expect @text :hidden
+key Backspace
+type "Gamma"
+expect $text "Alpha2"
+wheel 360,62 -1 0
+wait 500
+click @text
+key End
+type "3"
+expect $text "Alpha23"
+wheel 360,62 1 0
+wait 500
+mode desktop
+wait 500
+expect @text :hidden
+expect "Preview" :visible
+mode device
+wait 500
+expect @text :hidden
+expect "Preview" :visible
+click "Edit"
+wait 400
+expect @text "Alpha23"
+click @text
+key End
+type "!"
+expect $text "Alpha23!"
+click "Preview"
+wait 400
+type "Delta"
+expect $text "Alpha23!"
+quit
+]=])
+probe(editing)
+
 file(WRITE "${root}/vertical.bax" [=[
 <app title="Pointer" os="1.0" version="1">
   <ui default="/pages">
@@ -99,10 +172,12 @@ file(WRITE "${root}/vertical.bax" [=[
           <label id="top" x="0" y="0">Top</label>
           <label id="bottom" x="0" y="225">Bottom</label>
         </div>
+        <input id="note" bind="note" x="10" y="145" w="180" h="34"/>
       </page>
       <page id="second"><label id="secondLabel" x="10" y="10">Second</label></page>
     </group>
   </ui>
+  <state><string name="note" default=""/></state>
 </app>
 ]=])
 file(WRITE "${root}/vertical.sim" [=[
@@ -111,11 +186,37 @@ expect @top :visible
 expect @bottom :hidden
 wheel 55,55 0 5
 expect @bottom :visible
+wheel 55,55 0 5
+expect @bottom :visible
 expect @secondLabel :hidden
+wheel 55,55 0 -5
+expect @top :visible
+wheel 55,55 0 5
 click 466,248
 expect @secondLabel :visible
 finger 466,232
 expect @bottom :visible
+mousedown 466,248
+mode desktop
+mouseup 466,248
+expect @top :visible
+expect @secondLabel :hidden
+mode device
+click @note
+type "A"
+expect $note "A"
+key Ctrl+Tab
+expect @secondLabel :visible
+type "B"
+expect $note "A"
+mode desktop
+expect @secondLabel :visible
+mode device
+expect @secondLabel :visible
+key Ctrl+Shift+Tab
+expect @note "A"
+click 466,248
+expect @secondLabel :visible
 quit
 ]=])
 probe(vertical --open "${root}/vertical.bax")

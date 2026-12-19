@@ -19,6 +19,29 @@ struct Focus {
     lv_obj_t* keyboard = nullptr;
 };
 
+// Inactive LVGL tabs and tiles are scrolled away, not marked HIDDEN.
+// Check the selected page, since Excel intentionally focuses an offscreen input.
+bool onActivePage(lv_obj_t* field) {
+    for (auto* obj = field; obj; obj = lv_obj_get_parent(obj)) {
+        auto* parent = lv_obj_get_parent(obj);
+        if (!parent)
+            break;
+        if (lv_obj_check_type(parent, &lv_tileview_class)) {
+            if (lv_tileview_get_tile_act(parent) != obj)
+                return false;
+        }
+        auto* tabs = lv_obj_get_parent(parent);
+        if (!tabs || !lv_obj_check_type(tabs, &lv_tabview_class))
+            continue;
+        if (parent == lv_tabview_get_content(tabs)) {
+            const auto index = lv_tabview_get_tab_active(tabs);
+            if (lv_obj_get_child(parent, index) != obj)
+                return false;
+        }
+    }
+    return true;
+}
+
 bool editable(lv_obj_t* field) {
     if (!field || !lv_obj_check_type(field, &lv_textarea_class))
         return false;
@@ -30,15 +53,13 @@ bool editable(lv_obj_t* field) {
         if (hiddenOrDisabled)
             return false;
     }
-    return true;
+    return onActivePage(field);
 }
 
 Focus focus() {
     if (!lv_is_initialized() || !lv_display_get_default())
         return {};
-    const auto& app = g_core.app();
-    for (int i = 0; i < app.pagesCount(); ++i) {
-        auto* keyboard = app.keyboard(i);
+    for (auto* keyboard : g_core.app().keyboards) {
         // A newly focused keyboard has no layout until the next refresh.
         // Its field's ancestors tell us whether the page is active.
         if (keyboard && !lv_obj_has_flag(keyboard, LV_OBJ_FLAG_HIDDEN)) {
@@ -205,8 +226,10 @@ void tab(lv_obj_t* current, bool reverse) {
             continue;
         if (current == field)
             return;
-        if (current)
+        if (current) {
+            lv_indev_reset(nullptr, current);
             lv_obj_send_event(current, LV_EVENT_DEFOCUSED, nullptr);
+        }
         if (lv_obj_is_valid(field) && editable(field))
             lv_obj_send_event(field, LV_EVENT_FOCUSED, nullptr);
         return;
@@ -231,6 +254,20 @@ void copy(lv_obj_t* field, bool cut) {
 }
 
 }  // namespace
+
+void dismissInactiveKeyboards() {
+    for (auto* kb : g_core.app().keyboards) {
+        if (!kb || lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN))
+            continue;
+        auto* field = lv_keyboard_get_textarea(kb);
+        if (field && !onActivePage(field)) {
+            // A wheel or Ctrl+Tab does not move LVGL's last pointer focus.
+            // Without clearing it, clicking the same field again skips FOCUSED.
+            lv_indev_reset(nullptr, field);
+            lv_obj_send_event(field, LV_EVENT_DEFOCUSED, nullptr);
+        }
+    }
+}
 
 std::optional<InputBounds> keyboardInputBounds() {
     const auto target = focus();
@@ -273,6 +310,7 @@ void applyKeyboardInput(const EditInput& input) {
         }
         case EditKey::Enter:
             if (lv_textarea_get_one_line(field) || input.word) {
+                lv_indev_reset(nullptr, field);
                 lv_obj_send_event(target.keyboard, LV_EVENT_READY, nullptr);
                 if (lv_obj_is_valid(field))
                     lv_obj_send_event(field, LV_EVENT_READY, nullptr);
@@ -281,6 +319,7 @@ void applyKeyboardInput(const EditInput& input) {
             }
             break;
         case EditKey::Cancel:
+            lv_indev_reset(nullptr, field);
             lv_obj_send_event(target.keyboard, LV_EVENT_CANCEL, nullptr);
             if (lv_obj_is_valid(field))
                 lv_obj_send_event(field, LV_EVENT_CANCEL, nullptr);

@@ -28,6 +28,7 @@ struct InputBounds {
 
 // Coordinates in the firmware panel. Apply edits on the firmware stack.
 std::optional<InputBounds> keyboardInputBounds();
+void dismissInactiveKeyboards();
 void applyKeyboardInput(const EditInput& input);
 
 }  // namespace Sim

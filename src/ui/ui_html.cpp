@@ -1407,6 +1407,7 @@ void ui_show_page_internal(const char *path) {
         }
         
         // Hide all standalone pages
+        g_core.dismissKeyboard();
         for (int i = 0; i < g_core.app().pagesCount(); i++) {
             lv_obj_add_flag(g_core.app().pageObj(i), LV_OBJ_FLAG_HIDDEN);
         }
@@ -1459,12 +1460,7 @@ void ui_show_page_internal(const char *path) {
             }
         }
         
-        // Hide keyboards
-        for (int i = 0; i < g_core.app().pagesCount(); i++) {
-            if (g_core.app().keyboards[i]) {
-                lv_obj_add_flag(g_core.app().keyboards[i], LV_OBJ_FLAG_HIDDEN);
-            }
-        }
+        g_core.dismissKeyboard();
         
         // Show/hide standalone pages
         for (int i = 0; i < g_core.app().pagesCount(); i++) {

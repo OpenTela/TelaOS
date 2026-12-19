@@ -405,7 +405,7 @@ static void input_complete_handler(lv_event_t *e) {
     }
 }
 
-void keyboard_event_handler(lv_event_t *e) {
+static void keyboard_event_handler(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
     if (code != LV_EVENT_READY && code != LV_EVENT_CANCEL)
         return;
@@ -425,60 +425,58 @@ void keyboard_event_handler(lv_event_t *e) {
     }
 }
 
-// Hide keyboard when textarea loses focus
-static void input_defocus_handler(lv_event_t *e) {
-    lv_obj_t *ta = (lv_obj_t*)lv_event_get_target(e);
-    
-    // Walk up parent chain to find page
-    lv_obj_t *obj = lv_obj_get_parent(ta);
-    while (obj) {
-        for (int i = 0; i < g_core.app().pagesCount(); i++) {
-            if (g_core.app().pageObj(i) == obj && g_core.app().keyboards[i]) {
-                lv_obj_add_flag(g_core.app().keyboards[i], LV_OBJ_FLAG_HIDDEN);
-                return;
-            }
-        }
-        obj = lv_obj_get_parent(obj);
+static void input_defocus_handler(lv_event_t* e) {
+    auto* field = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    for (auto* kb : g_core.app().keyboards) {
+        if (lv_keyboard_get_textarea(kb) == field)
+            lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
-static void input_focus_handler(lv_event_t *e) {
-    lv_obj_t *ta = (lv_obj_t*)lv_event_get_target(e);
-    LOG_I(Log::UI, "input_focus_handler: ta=%p", ta);
-    
-    // Walk up parent chain to find which page this textarea belongs to
-    int page_idx = INVALID_INDEX;
-    lv_obj_t *obj = lv_obj_get_parent(ta);
-    while (obj) {
-        for (int i = 0; i < g_core.app().pagesCount(); i++) {
-            if (g_core.app().pageObj(i) == obj) {
-                page_idx = i;
-                break;
-            }
+// Both standalone pages and tiles are registered as page elements. Only
+// standalone pages have a navigation index in DynamicApp::page_objs.
+static lv_obj_t* inputPage(lv_obj_t* field) {
+    for (auto* obj = lv_obj_get_parent(field); obj; obj = lv_obj_get_parent(obj)) {
+        for (const auto& el : g_core.app().elements) {
+            if (el->is_page && el->obj() == obj)
+                return obj;
         }
-        if (page_idx >= 0) break;
-        obj = lv_obj_get_parent(obj);
     }
-    
-    if (page_idx < 0) {
-        LOG_W(Log::UI, "input_focus_handler: page not found for ta=%p", ta);
-        return;
+    return nullptr;
+}
+
+bool showInputKeyboard(lv_obj_t* field) {
+    auto* page = inputPage(field);
+    if (!page)
+        return false;
+    auto& keyboards = g_core.app().keyboards;
+    lv_obj_t* kb = nullptr;
+    for (auto* candidate : keyboards) {
+        if (lv_obj_get_parent(candidate) == page) {
+            kb = candidate;
+            break;
+        }
     }
-    lv_obj_t *parent = g_core.app().pageObj(page_idx);
-    LOG_I(Log::UI, "input_focus_handler: page_idx=%d parent=%p", page_idx, parent);
-    
-    // Create keyboard for this page if needed
-    if (!g_core.app().keyboards[page_idx]) {
-        g_core.app().keyboards[page_idx] = lv_keyboard_create(parent);
-        lv_obj_add_event_cb(g_core.app().keyboards[page_idx], keyboard_event_handler, LV_EVENT_ALL, nullptr);
-        lv_obj_set_size(g_core.app().keyboards[page_idx], lv_pct(FULL_SIZE_PCT), lv_pct(KEYBOARD_HEIGHT_PCT));
-        lv_obj_align(g_core.app().keyboards[page_idx], LV_ALIGN_BOTTOM_MID, 0, 0);
-        lv_obj_add_flag(g_core.app().keyboards[page_idx], LV_OBJ_FLAG_GESTURE_BUBBLE);
-        lv_obj_add_flag(g_core.app().keyboards[page_idx], LV_OBJ_FLAG_EVENT_BUBBLE);
+    if (!kb) {
+        kb = lv_keyboard_create(page);
+        if (!kb)
+            return false;
+        keyboards.push_back(kb);
+        lv_obj_add_event_cb(kb, keyboard_event_handler, LV_EVENT_ALL, nullptr);
+        lv_obj_set_size(kb, lv_pct(FULL_SIZE_PCT), lv_pct(KEYBOARD_HEIGHT_PCT));
+        lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+        lv_obj_add_flag(kb, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_add_flag(kb, LV_OBJ_FLAG_EVENT_BUBBLE);
     }
-    
-    lv_keyboard_set_textarea(g_core.app().keyboards[page_idx], ta);
-    lv_obj_clear_flag(g_core.app().keyboards[page_idx], LV_OBJ_FLAG_HIDDEN);
+    lv_keyboard_set_textarea(kb, field);
+    lv_obj_clear_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    return true;
+}
+
+static void input_focus_handler(lv_event_t* e) {
+    auto* field = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    if (!showInputKeyboard(field))
+        LOG_W(Log::UI, "Cannot show keyboard for %p", field);
 }
 
 // CSS named colors: color="teal", bgcolor="navy" (same table as CSS, see css_colors.h)

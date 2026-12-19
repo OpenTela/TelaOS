@@ -154,9 +154,12 @@ def view_command(hwnd, caption, subindex=None):
     command(hwnd, 1, menu_index(view_menu(hwnd), caption), subindex)
 
 
-def view_checked(hwnd, caption):
+def view_checked(hwnd, caption, subindex=None):
     menu = view_menu(hwnd)
-    return bool(menu_state(menu, menu_index(menu, caption), 0x400) & 0x8)
+    index = menu_index(menu, caption)
+    if subindex is not None:
+        menu, index = get_submenu(menu, index), subindex
+    return bool(menu_state(menu, index, 0x400) & 0x8)
 
 
 def key(hwnd, vk):
@@ -388,7 +391,21 @@ with tempfile.TemporaryDirectory(prefix="telaos-ui-") as temporary:
             click(hwnd, 240, 452)
             time.sleep(0.2)
             screenshot(hwnd, root / "page2.png", (480, 480))
-            assert read_png(root / "page2.png")[2][grid] != first_grid, "second dot changes the launcher page"
+            second_grid = read_png(root / "page2.png")[2][grid]
+            assert second_grid != first_grid, "second dot changes the launcher page"
+            # A format-only change replaces the framebuffer but keeps the live widgets.
+            point = 452 << 16 | 222
+            assert post(hwnd, 0x0200, 0, point)
+            assert post(hwnd, 0x0201, 1, point)  # Hold the first dot.
+            time.sleep(0.15)
+            view_command(hwnd, "Глубина цвета", 2)
+            wait(lambda: view_checked(hwnd, "Глубина цвета", 2), "32-bit while pressed")
+            assert post(hwnd, 0x0202, 0, point)
+            view_command(hwnd, "Глубина цвета", 0)
+            wait(lambda: view_checked(hwnd, "Глубина цвета", 0), "automatic depth restored")
+            time.sleep(0.2)
+            screenshot(hwnd, root / "cancelled.png", (480, 480))
+            assert read_png(root / "cancelled.png")[2][grid] == second_grid, "changing depth cancels the press"
             click(hwnd, 222, 452)
             time.sleep(0.2)
             screenshot(hwnd, root / "page1.png", (480, 480))

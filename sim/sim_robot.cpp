@@ -759,7 +759,14 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         if (!need(2)) return fail("wait <ms>");
         return advance_(argMs(1, 0));
     }
-    if (cmd == "click" || cmd == "finger" || cmd == "wheel") {
+    if (cmd == "focusout" || cmd == "focusin") {
+        if (!hooks_.pointer || a.size() != 1)
+            return fail(cmd + " needs a window and no arguments");
+        hooks_.pointer(cmd, 0, 0, 0, 0);
+        return advance_(80);
+    }
+    const bool mouse = cmd == "click" || cmd == "doubleclick" || cmd == "mousedown" || cmd == "mouseup";
+    if (mouse || cmd == "finger" || cmd == "wheel") {
         const auto count = cmd == "wheel" ? 4u : 2u;
         if (!hooks_.pointer || a.size() != count)
             return fail(cmd + " needs a window, a target and, for wheel, right and down steps");
@@ -775,7 +782,13 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
             if (!delta(a[2], right) || !delta(a[3], down))
                 return fail("wheel needs two numbers from -100 to 100");
         }
-        hooks_.pointer(cmd, p.x, p.y, right, down);
+        if (cmd == "doubleclick") {
+            // Both clicks reach the panel before the next LVGL read.
+            hooks_.pointer("click", p.x, p.y, 0, 0);
+            hooks_.pointer("click", p.x, p.y, 0, 0);
+        } else {
+            hooks_.pointer(cmd, p.x, p.y, right, down);
+        }
         return advance_(80);
     }
     if (cmd == "mode") {
