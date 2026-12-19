@@ -12,5 +12,6 @@ void setDelayHook(std::function<void(uint32_t ms)> h);  // runs inside every del
 void setFontSmoothing(bool enabled);
 void setDesktopFontScale(int percent);
 int flashData(const std::filesystem::path& data_dir);   // data/ → LittleFS, like `pio uploadfs`
+uint64_t sleptMs();                                     // virtual ms the board light-slept
 
 }  // namespace SimTela
