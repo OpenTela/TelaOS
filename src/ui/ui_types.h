@@ -193,6 +193,7 @@ struct PageGroup {
     void create(lv_obj_t* parent);
     lv_obj_t* addTile(const P::String& pageId);
     void finalize(int grpIdx);
+    void selectPage(int index);
     void updateIndicator(int activeIdx);
     void hide();
 };

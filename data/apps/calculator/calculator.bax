@@ -1,13 +1,13 @@
 <app os="1.0" title="Calculator" version="1.1">
   <templates>
     <template id="Num">
-      <td><button class="btn btn-num" onclick="appendDigit('{n}')">{n}</button></td>
+      <td><button class="btn btn-num" data-keys="{n}" onclick="appendDigit('{n}')">{n}</button></td>
     </template>
     <template id="Func">
-      <td><button class="btn btn-func" onclick="{click}">{label}</button></td>
+      <td><button class="btn btn-func" data-keys="{keys}" onclick="{click}">{label}</button></td>
     </template>
     <template id="Op">
-      <td><button class="btn" onclick="{click}" bgcolor="{bg}" color="#fff">{label}</button></td>
+      <td><button class="btn" data-keys="{keys}" onclick="{click}" bgcolor="{bg}" color="#fff">{label}</button></td>
     </template>
   </templates>
 
@@ -17,28 +17,28 @@
 
       <table x="4%" y="20%" w="92%" h="75%" cellspacing="2%">
         <tr>
-          <Func click="clear" label="C"/>
-          <Func click="negate" label="+/-"/>
-          <Func click="percent" label="%"/>
-          <Op click="opDiv" bg="{bgDiv}" label="/"/>
+          <Func click="clear" keys="Delete c C" label="C"/>
+          <Func click="negate" keys="" label="+/-"/>
+          <Func click="percent" keys="%" label="%"/>
+          <Op click="opDiv" keys="/" bg="{bgDiv}" label="/"/>
         </tr>
         <tr>
           <Num n="7"/>  <Num n="8"/>  <Num n="9"/>
-          <Op click="opMul" bg="{bgMul}" label="x"/>
+          <Op click="opMul" keys="* x X" bg="{bgMul}" label="x"/>
         </tr>
         <tr>
           <Num n="4"/>  <Num n="5"/>  <Num n="6"/>
-          <Op click="opSub" bg="{bgSub}" label="-"/>
+          <Op click="opSub" keys="-" bg="{bgSub}" label="-"/>
         </tr>
         <tr>
           <Num n="1"/>  <Num n="2"/>  <Num n="3"/>
-          <Op click="opAdd" bg="{bgAdd}" label="+"/>
+          <Op click="opAdd" keys="+" bg="{bgAdd}" label="+"/>
         </tr>
         <tr>
-          <Func click="backspace" label="DEL"/>
+          <Func click="backspace" keys="Backspace" label="DEL"/>
           <Num n="0"/>
-          <td><button class="btn btn-num" onclick="dot">.</button></td>
-          <td><button class="btn btn-eq" onclick="equals">=</button></td>
+          <td><button class="btn btn-num" data-keys=". ," onclick="dot">.</button></td>
+          <td><button class="btn btn-eq" data-keys="= Enter" onclick="equals">=</button></td>
         </tr>
       </table>
     </page>

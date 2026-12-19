@@ -1,0 +1,22 @@
+<app os="1.0" title="Проверка цветности" version="1">
+  <style>
+    .stripe { width: 10%; height: 36%; }
+    .low { background: #080810; }
+    .high { background: #0f0b17; }
+  </style>
+  <ui default="/main">
+    <page id="main">
+      <label x="10%" y="14%">Проверка цветности</label>
+      <label x="10%" y="25%">32 бита — восемь полос</label>
+      <label x="10%" y="34%">16 бит — одна заливка</label>
+      <div class="stripe low" x="10%" y="49%"></div>
+      <div class="stripe high" x="20%" y="49%"></div>
+      <div class="stripe low" x="30%" y="49%"></div>
+      <div class="stripe high" x="40%" y="49%"></div>
+      <div class="stripe low" x="50%" y="49%"></div>
+      <div class="stripe high" x="60%" y="49%"></div>
+      <div class="stripe low" x="70%" y="49%"></div>
+      <div class="stripe high" x="80%" y="49%"></div>
+    </page>
+  </ui>
+</app>
