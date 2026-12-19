@@ -289,6 +289,7 @@ typedef enum {
     LV_GRID_ALIGN_SPACE_BETWEEN
 } lv_grid_align_t;
 
+using lv_color_format_t = int;
 #define LV_COLOR_FORMAT_ARGB8888 1
 #define LV_COLOR_FORMAT_RGB565 2
 

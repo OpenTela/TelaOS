@@ -3,9 +3,8 @@
 // Allocation calls linked into the simulator go through the same TLSF heaps on each host.
 // Blocks are released by address, even outside the firmware scope.
 //
-// SIM_ASAN (cmake -DTELA_SIM_ASAN=ON): AddressSanitizer watches the host's heap, not these.
-// The firmware's blocks go there then, malloc stays the host's, and the watch's heaps stay
-// empty: their numbers mean nothing in such a build.
+// With SIM_NATIVE_RUNTIME, allocations use the host heap. The firmware's heap queries
+// use the board's default values to keep its resource checks available.
 
 #include "sim_heap.h"
 
@@ -18,7 +17,13 @@
 #include <cstring>
 #include <thread>
 
-#ifndef SIM_ASAN
+#ifdef __APPLE__
+// Mach-O needs definitions for TLSF's optional ESP-IDF heap poisoning hooks.
+extern "C" void block_absorb_post_hook(void*, size_t, bool) {}
+extern "C" bool tlsf_check_hook(void*, size_t, bool) { return true; }
+#endif
+
+#ifndef SIM_NATIVE_RUNTIME
 extern "C" {
 void* __real_malloc(size_t);
 void __real_free(void*);
@@ -54,7 +59,7 @@ std::atomic_flag g_lock = ATOMIC_FLAG_INIT;
 int g_firmware = 0;  // modified only by the simulator thread
 std::atomic<std::thread::id> g_firmware_thread{};
 
-#ifndef SIM_ASAN
+#ifndef SIM_NATIVE_RUNTIME
 bool inFirmware() {
     // Checking a thread-local variable can allocate on MinGW, recursing into malloc.
     const auto owner = g_firmware_thread.load();
@@ -79,7 +84,7 @@ void ready() {  // under the lock
     for (int r = 0; r < 2; ++r) {
         Heap& h = g_heap[r];
         h.size = g_size[r];
-#ifdef SIM_ASAN
+#ifdef SIM_NATIVE_RUNTIME
         h.base = static_cast<uint8_t*>(std::malloc(h.size));
 #else
         h.base = static_cast<uint8_t*>(__real_malloc(h.size));
@@ -141,7 +146,7 @@ int order(size_t n, uint32_t caps, bool plain, int out[2]) {
     return 2;
 }
 
-#ifdef SIM_ASAN
+#ifdef SIM_NATIVE_RUNTIME
 void* allocate(size_t n, uint32_t, bool) { return n ? std::malloc(n) : nullptr; }
 
 void release(void* p) { std::free(p); }
@@ -227,6 +232,7 @@ size_t largest(Heap& h) {
 
 // The sizes, set before the firmware's static constructors allocate: the first allocation makes
 // the heaps. The loop task's stack beyond the first 8 KB comes out of DRAM.
+#ifndef SIM_NATIVE_RUNTIME
 void sizesFromArgs(int argc, char** argv) {
     const size_t loop = getArduinoLoopTaskStackSize ? getArduinoLoopTaskStackSize() : SimHeap::kCalibratedLoopStack;
     if (loop > SimHeap::kCalibratedLoopStack)
@@ -248,6 +254,7 @@ __attribute__((constructor(101))) void readHeapOptions() {
 __attribute__((constructor(101))) void readHeapOptions(int argc, char** argv, char**) {
     sizesFromArgs(argc, argv);
 }
+#endif
 #endif
 
 }  // namespace
@@ -367,7 +374,7 @@ void* ps_calloc(size_t n, size_t size) { return SimHeap::capsCalloc(n, size, MAL
 void* ps_realloc(void* ptr, size_t size) { return SimHeap::capsRealloc(ptr, size, MALLOC_CAP_SPIRAM); }
 
 // ============ Allocation calls wrapped by the linker ============
-#ifndef SIM_ASAN  // under ASan malloc is ASan's
+#ifndef SIM_NATIVE_RUNTIME
 
 void* __wrap_malloc(size_t n) { return inFirmware() ? allocate(n, 0, true) : __real_malloc(n); }
 
@@ -386,6 +393,6 @@ void* __wrap_realloc(void* p, size_t n) {
     if (!p) return __wrap_malloc(n);
     return reallocate(p, n, 0, true);
 }
-#endif  // SIM_ASAN
+#endif  // SIM_NATIVE_RUNTIME
 
 }  // extern "C"
