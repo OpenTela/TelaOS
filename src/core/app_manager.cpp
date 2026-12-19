@@ -1,5 +1,5 @@
 /**
- * Evolution OS - App Manager
+ * TelaOS - App Manager
  * Adapted from ESP-IDF version for PlatformIO/Arduino
  */
 
@@ -276,7 +276,7 @@ namespace App {
 // Manager
 // ============================================
 void Manager::init() {
-    LOG_I(Log::APP, "=== Evolution OS ===");
+    LOG_I(Log::APP, "=== TelaOS ===");
     
     mountLittleFS();
     display_lock();
@@ -955,10 +955,14 @@ bool Manager::loadApp(const P::String& path) {
         
         const int smallLines = display_buffer_lines(BufferSmall);
         if (freeDRAM < 40000 && curLines > smallLines) {
-            // Low DRAM — shrink
-            LOG_W(Log::APP, "DRAM low (%d bytes), shrinking display buffer %d -> %d lines",
-                  (int)freeDRAM, curLines, smallLines);
-            display_set_buffer(BufferSmall);
+            // Low DRAM: smaller a step at a time (BufferOptimal, BufferSmall, BufferMicro) until
+            // 40 000 bytes are free, not straight to BufferSmall, a quarter of BufferMax. excel lands
+            // 1 KB short of them, and at BufferSmall it kept 171 KB of DRAM free: BufferOptimal draws
+            // a screen in half the passes
+            LOG_W(Log::APP, "DRAM low (%d bytes), shrinking display buffer from %d lines", (int)freeDRAM, curLines);
+            MemoryManager::instance().optimizeDRAM();
+            LOG_I(Log::APP, "Display buffer: %d lines, DRAM free: %d bytes", display_get_buffer_lines(),
+                  (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
             lv_obj_invalidate(lv_screen_active());
         } else if (curLines < bootLines) {
             // Buffer below boot level — try to grow back

@@ -2,6 +2,7 @@
 //
 // Boost.Context switches between the firmware's bounded stack and the simulator's stack.
 #include "sim_stack.h"
+#include "freertos/task.h"
 
 #ifdef SIM_NATIVE_RUNTIME
 
@@ -393,3 +394,8 @@ std::string json() {
 
 }  // namespace SimStack
 #endif  // SIM_NATIVE_RUNTIME
+
+// Native runs have no board stack budget and report zero for both counters.
+UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t) {
+    return static_cast<UBaseType_t>(SimStack::size() - SimStack::used());
+}
