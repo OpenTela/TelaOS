@@ -1,6 +1,7 @@
 // sim_tela_shim.cpp — what the ESP32 Arduino core provides on the watch, for the simulator:
 // global objects, log_printf, the clock and the flash file system.
 #include "sim_tela.h"
+#include "sim_host_path.h"
 
 #include "Arduino.h"
 #include "LittleFS.h"  // TelaCI's in-memory LittleFS: same API, already covered by their tests
@@ -65,19 +66,29 @@ uint32_t now() { return g_ms; }
 
 void setDelayHook(std::function<void(uint32_t)> h) { g_delay_hook = std::move(h); }
 
-int flashData(const std::string& data_dir) {
+int flashData(const std::filesystem::path& data_dir) {
     namespace fs = std::filesystem;
     std::error_code ec;
     int files = 0;
     for (auto it = fs::recursive_directory_iterator(data_dir, ec); !ec && it != fs::recursive_directory_iterator();
          it.increment(ec)) {
-        const std::string rel = "/" + fs::relative(it->path(), data_dir).generic_string();
-        if (it->is_directory()) {
+        const auto status = it->status(ec);
+        if (ec)
+            break;
+        const std::string rel = "/" + Sim::pathUtf8(it->path().lexically_relative(data_dir));
+        if (fs::is_directory(status)) {
             LittleFS.mkdir(rel.c_str());
-        } else if (it->is_regular_file()) {
+        } else if (fs::is_regular_file(status)) {
             std::ifstream in(it->path(), std::ios::binary);
-            const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            LittleFS.writeFile(rel.c_str(), bytes.data(), bytes.size());
+            if (!in)
+                return -1;
+            in.exceptions(std::ios::badbit);
+            try {
+                const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                LittleFS.writeFile(rel.c_str(), bytes.data(), bytes.size());
+            } catch (const std::ios_base::failure&) {
+                return -1;
+            }
             ++files;
         }
     }

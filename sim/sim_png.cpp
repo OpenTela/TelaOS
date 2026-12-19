@@ -8,8 +8,12 @@
 
 namespace Sim {
 
-bool writePng(const std::string& path, int w, int h, const uint8_t* rgb) {
+bool writePng(const std::filesystem::path& path, int w, int h, const uint8_t* rgb) {
+#ifdef _WIN32
+    FILE* f = _wfopen(path.c_str(), L"wb");
+#else
     FILE* f = std::fopen(path.c_str(), "wb");
+#endif
     if (!f) return false;
 
     png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
@@ -29,8 +33,7 @@ bool writePng(const std::string& path, int w, int h, const uint8_t* rgb) {
     }
     png_write_end(png, nullptr);
     png_destroy_write_struct(&png, &info);
-    std::fclose(f);
-    return true;
+    return std::fclose(f) == 0;
 }
 
 }  // namespace Sim
