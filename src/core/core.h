@@ -34,6 +34,9 @@ public:
     void initDynamicApp(const char* appPath);   // HTML app: placement new reset + set path
     void    resetUI();                              // Launcher/native: reset LVGL objects only
     int render(const char* html);
+#ifdef TELAOS_SIM
+    void relayout(const char* html);
+#endif
 
     // App state accessor — ref prevents assignment
     DynamicApp& app() { return m_app; }
@@ -105,6 +108,7 @@ public:
     bool appReadonly() const;
 
 private:
+    void resetWidgets();
     DynamicApp m_app{};
     Store      m_store{"State"};
 }; // class Engine

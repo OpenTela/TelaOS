@@ -1,0 +1,18 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string_view>
+
+namespace Sim {
+
+struct FlashPartition {
+    std::string_view name;
+    std::string_view subtype;
+    uintmax_t bytes;
+};
+
+inline constexpr std::array<FlashPartition, @TELA_PARTITION_COUNT@> flashLayout{{
+@TELA_PARTITION_ROWS@}};
+
+}  // namespace Sim

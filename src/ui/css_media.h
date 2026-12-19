@@ -9,7 +9,7 @@
 
 namespace UI {
 
-// The screen a query is asked about: the board's (SCREEN_WIDTH × SCREEN_HEIGHT), a touch screen,
+// The screen a query is asked about: the current display resolution, a touch screen,
 // the dark theme
 struct CssScreen {
     float width = 0;   // px
