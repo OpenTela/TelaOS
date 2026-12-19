@@ -243,6 +243,7 @@ int main() {
 | `lvgl_mock.h` | Mock для захвата LVGL вызовов |
 | `NimBLEDevice.h` | BLE библиотека |
 | `LittleFS.h` | Файловая система |
+| `freertos/timers.h` | Таймеры FreeRTOS — служба, которой управляет тест (`FakeTimers`: очередь команд, занятая задача, выстрел); `delay()` отдаёт ей ход |
 | `esp_heap_caps.h` | ESP32 memory allocation |
 | `lua.h`, `lauxlib.h`, `lualib.h` | Lua API |
 

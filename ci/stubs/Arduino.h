@@ -6,6 +6,7 @@
 #include <cstdarg>
 #include <string>
 #include "freertos/FreeRTOS.h"
+#include "freertos/timers.h"
 #include "esp_system.h"
 
 // Forward declarations
@@ -13,7 +14,8 @@ class String;
 
 inline uint32_t millis() { return 0; }
 inline uint32_t micros() { return 0; }
-inline void delay(uint32_t) {}
+// The loop task blocked gives the timer task, of the same priority, its turn (freertos/timers.h)
+inline void delay(uint32_t) { FakeTimers::idle(); }
 
 // The stack of the loop task, as Arduino-ESP32 2.0.17 lets the firmware set it (main.cpp)
 size_t getArduinoLoopTaskStackSize();
