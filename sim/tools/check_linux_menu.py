@@ -62,6 +62,34 @@ def write_bax(path, text):
                     '<div id="sample" x="30%" y="30%"></div></page></ui></app>', encoding="utf-8")
 
 
+def check_keyboard(exe, root):
+    # Send real X11 events. The robot's "type" bypasses SDL's text input session.
+    path = root / "keyboard.bax"
+    path.write_text('<app os="1.0" title="Keyboard" version="1"><ui default="/main"><page id="main">'
+                    '<input id="entry" x="30" y="12" w="280" h="54"/>'
+                    '<input id="other" x="30" y="100" w="280" h="54"/>'
+                    '</page></ui></app>', encoding="utf-8")
+    script = 'wait 300;shot ready;wait 2500;expect @entry "123";expect @other "456";quit'
+    log_path = root / "keyboard.log"
+    with log_path.open("wb") as log, subprocess.Popen(
+            [exe, "--ephemeral", "--open", path, "--out", root, "--run", script],
+            cwd=root, stdout=log, stderr=subprocess.STDOUT) as sim:
+        try:
+            hwnd = wait_for(lambda: window("TelaOS Sim"), "keyboard test window")
+            wait_for((root / "ready.png").exists, "input fields rendered")
+            # A normal xdotool click inserts a delay long enough to mask a lost first key.
+            xdo("windowfocus", hwnd, "mousemove", "--window", hwnd, 90, 59,
+                "mousedown", 1, "mouseup", 1, "type", "--delay", 5, "123")
+            xdo("key", "--delay", 0, "Tab", "type", "--delay", 5, "456")
+            assert sim.wait(timeout=10) == 0, "X11 keyboard test failed"
+        except Exception:
+            print(log_path.read_text(encoding="utf-8", errors="replace")[-3000:], file=sys.stderr)
+            raise
+        finally:
+            if sim.poll() is None:
+                sim.kill()
+
+
 def exercise(exe, root):
     path = root / "preview.bax"
     profile = root / "profile"
@@ -242,6 +270,8 @@ def main():
             return subprocess.call(["xvfb-run", "-a", "-s", "-screen 0 1240x1000x24 -dpi 96", "dbus-run-session",
                                     sys.executable, Path(__file__).resolve(), exe, "--on-private-display"], env=env)
     with tempfile.TemporaryDirectory(prefix="telaos-ui-") as directory:
+        # Openbox grabs and replays clicks, so X11 may deliver a key before the click.
+        check_keyboard(exe, Path(directory))
         env = {**os.environ, "XDG_CONFIG_HOME": directory}
         with subprocess.Popen(["openbox"], stdout=subprocess.DEVNULL, env=env) as manager:
             try:
@@ -250,7 +280,7 @@ def main():
             finally:
                 if manager.poll() is None:
                     manager.terminate()
-    print("Linux menu passed: LittleFS, BAX, PNG, view, icons, color depth, smoothing, fullscreen, about, exit")
+    print("Linux menu passed: keyboard, LittleFS, BAX, PNG, view, icons, color depth, smoothing, fullscreen, about, exit")
     return 0
 
 

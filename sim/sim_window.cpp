@@ -93,7 +93,12 @@ bool Window::open(Panel& panel, int zoom, const char* title) {
     if (!configurePanel(panel.config(), zoom_))
         return false;
     textWindowFocused_ = (SDL_GetWindowFlags(win_) & SDL_WINDOW_INPUT_FOCUS) != 0;
-    SDL_StopTextInput();
+    // SDL can collect the click and the first characters in the same poll,
+    // before LVGL has focused the field. Only commit text to a focused editor.
+    if (textWindowFocused_)
+        SDL_StartTextInput();
+    else
+        SDL_StopTextInput();
 #ifdef _WIN32
     nativeMenuAttach(win_, *this);
 #endif
@@ -123,21 +128,16 @@ void Window::syncTextInput(bool reposition) {
     auto bounds = textWindowFocused_ ? keyboardInputBounds() : std::nullopt;
     if (bounds == inputBounds_ && !reposition)
         return;
-    if (!bounds) {
-        if (inputBounds_)
-            SDL_StopTextInput();
-        inputBounds_.reset();
-        setComposition({});
-        return;
-    }
-    const bool newField = inputBounds_ && inputBounds_->field != bounds->field;
-    if (newField) {
-        SDL_StopTextInput();
+    const bool leftField = inputBounds_ && (!bounds || inputBounds_->field != bounds->field);
+    if (leftField && !composition_.empty()) {
+#if SDL_VERSION_ATLEAST(2, 0, 22)
+        SDL_ClearComposition();
+#endif
         setComposition({});
     }
-    if (!inputBounds_ || newField)
-        SDL_StartTextInput();
     inputBounds_ = bounds;
+    if (!bounds)
+        return;
     int x = bounds->x * zoom_;
     int y = (bounds->y + toolbarHeight()) * zoom_;
     int right = x + bounds->width * zoom_;
@@ -411,7 +411,9 @@ bool Window::pump() {
     const auto windowId = SDL_GetWindowID(win_);
     syncTextInput();
     SDL_Event ev;
-    while (SDL_PollEvent(&ev)) {
+    // Leave subsequent events in SDL's queue until LVGL processes the click.
+    // A key must neither miss its new field nor reach the previous one.
+    while (!panel_->releasePending() && SDL_PollEvent(&ev)) {
         if (files_.handle(ev) || storageStats_.handle(ev))
             continue;
         switch (ev.type) {
@@ -433,8 +435,11 @@ bool Window::pump() {
                     scrollAt(panel_->width() / 2, panel_->height() / 2, previous ? -1.f : 1.f, 0, true);
                     break;
                 }
-                if (editKey(ev.key))
+                if (editKey(ev.key)) {
+                    if (ev.key.keysym.sym == SDLK_TAB)
+                        return true;  // Apply the focus change before polling text.
                     break;
+                }
                 if (!ev.key.repeat && ev.key.keysym.sym == SDLK_ESCAPE) {
                     if (!fullscreen())
                         return false;
@@ -476,10 +481,12 @@ bool Window::pump() {
                     syncTextInput(true);
                 if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                     textWindowFocused_ = true;
+                    SDL_StartTextInput();
                     syncTextInput();
                 }
                 if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                     textWindowFocused_ = false;
+                    SDL_StopTextInput();
                     syncTextInput();
                     cancelPointer();
                 }

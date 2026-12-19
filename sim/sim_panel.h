@@ -51,6 +51,7 @@ public:
     void touch(int x, int y, bool pressed);
     void cancelTouch();
     bool touchPressed() const { return touch_pressed_; }
+    bool releasePending() const { return !touch_pressed_ && !samples_.empty(); }
     int touchX() const { return touch_x_; }
     int touchY() const { return touch_y_; }
 
