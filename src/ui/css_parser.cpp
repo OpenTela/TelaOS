@@ -16,6 +16,7 @@
 #include "ui/css_values.h"
 #include "ui/dom.h"
 #include "ui/ui_coords.h"
+#include "ui/ui_html_flow.h"
 #include "ui/ui_html_internal.h"
 #include "ui/ui_tag_reader.h"
 #include "core/core.h"
@@ -925,15 +926,86 @@ bool oneLength(std::string_view value, float em, int32_t& px) {
     return true;
 }
 
-// width: 50% (of the parent, at layout time), 10em, 120px
-bool sizeValue(std::string_view value, float em, int32_t& out) {
+enum class Sizing { Auto, Native, Content, Border };
+
+// HTML's initial value is content-box. A few controls and tables have a UA border-box
+// rule. Keep the existing outer dimensions of independently positioned TelaOS widgets.
+Sizing boxModel(lv_obj_t* o, const CssElement& el, std::string_view value) {
+    if (equalsNoCase(value, "border-box"))
+        return Sizing::Border;
+    const bool initial = equalsNoCase(value, "initial") || equalsNoCase(value, "unset");
+    if (initial || equalsNoCase(value, "content-box"))
+        return Sizing::Content;
+    const auto tag = el.tag;
+    if (tag == "button" || tag == "select" || tag == "table")
+        return Sizing::Border;
+    if (tag == "textarea")
+        return Sizing::Content;
+    std::string_view type;
+    if (tag == "input" && Css::findAttr(el.attrs, "type", type)) {
+        for (auto name : {"button", "submit", "reset", "checkbox", "radio", "color", "search"}) {
+            if (equalsNoCase(type, name))
+                return Sizing::Border;
+        }
+        return Sizing::Content;
+    }
+    return HtmlFlow::inFlow(lv_obj_get_parent(o)) ? Sizing::Content : Sizing::Native;
+}
+
+// LVGL sizes the outer box. Percentages stay relative to the parent at layout time.
+bool sizeValue(lv_obj_t* o, std::string_view value, float em, Sizing sizing, bool width, int32_t& out) {
     float v = 0;
     if (cssPercent(value, v)) {
-        if (v < 0) return false;
+        if (v < 0)
+            return false;
         out = lv_pct(static_cast<int32_t>(std::lround(v)));
         return true;
     }
-    return cssLength(value, em, out) && out >= 0;
+    if (!cssLength(value, em, out) || out < 0)
+        return false;
+    if (sizing == Sizing::Native)
+        return true;
+    const auto part = LV_PART_MAIN;
+    const int32_t space = width ? lv_obj_get_style_space_left(o, part) + lv_obj_get_style_space_right(o, part)
+                                : lv_obj_get_style_space_top(o, part) + lv_obj_get_style_space_bottom(o, part);
+    if (sizing == Sizing::Content)
+        out = std::min<int32_t>(LV_COORD_MAX - space, out) + space;
+    else
+        out = std::max(out, space);
+    return true;
+}
+
+// Run after padding and border have settled, regardless of declaration order.
+void applySizes(lv_obj_t* o, const CssElement& el, const P::Array<CssDecl>& decls, float em,
+                std::string_view boxSizing) {
+    Sizing sizing = Sizing::Auto;
+    for (const CssDecl& d : decls) {
+        const std::string_view name = d.name;
+        const bool min = name.substr(0, 4) == "min-";
+        const bool max = name.substr(0, 4) == "max-";
+        const auto axis = min || max ? name.substr(4) : name;
+        const bool width = axis == "width" || name == "w";
+        if (!width && axis != "height" && name != "h")
+            continue;
+        if (sizing == Sizing::Auto)
+            sizing = boxModel(o, el, boxSizing);
+        const Sizing mode = name.size() == 1 ? Sizing::Native : sizing;
+        int32_t v = 0;
+        if (!sizeValue(o, d.value, em, mode, width, v))
+            continue;
+        if (min && width)
+            lv_obj_set_style_min_width(o, v, 0);
+        else if (max && width)
+            lv_obj_set_style_max_width(o, v, 0);
+        else if (min)
+            lv_obj_set_style_min_height(o, v, 0);
+        else if (max)
+            lv_obj_set_style_max_height(o, v, 0);
+        else if (width)
+            lv_obj_set_width(o, v);
+        else
+            lv_obj_set_height(o, v);
+    }
 }
 
 // border-radius: 8px, 50% (a circle); LVGL has one radius for all corners, so the first value
@@ -1370,7 +1442,7 @@ void Css::applyMatching(Widget& w, const CssElement& el, std::string_view inline
     if (m_rules.empty() && inlineStyle.empty()) return;
     const P::Array<CssStateDecls> groups = cascadeStates(el, inlineStyle);
     if (undo) undo->begin(w.handle);  // what CSS changes from here on is kept
-    for (const CssStateDecls& g : groups) applyProps(w, g.decls, g.state);  // the element as it is first
+    for (const CssStateDecls& g : groups) applyProps(w, el, g.decls, g.state);  // the element as it is first
     applyCssTransitions(w.handle, groups);
     if (m_hasPlaceholder && lv_obj_check_type(w.handle, &lv_textarea_class)) {
         // ::placeholder: the hint an empty field shows, a part LVGL draws apart
@@ -1393,7 +1465,7 @@ void Css::applyMatching(Widget& w, const char* tag, const char* id, const char* 
 
 // ============ Apply properties to widget ============
 
-void Css::applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state) const {
+void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& decls, uint16_t state) const {
     lv_obj_t* const o = w.handle;
     if (!o) return;
     // A state (:active...) gets what LVGL can switch per state: colors, opacity, radius, the
@@ -1427,6 +1499,7 @@ void Css::applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state) 
     // Deferred text-valign — needs height to be set first
     P::String deferredTextValign;
     P::String deferredTextAlignV;  // vertical part of compound "center center"
+    std::string_view boxSizing;
 
     for (const CssDecl& d : decls) {
         const P::String& name = d.name;
@@ -1455,18 +1528,8 @@ void Css::applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state) 
             continue;  // the rest is the layout and the text flow of the element itself
         } else if (name == "z-index") {
             g_core.app().setZIndex(o, atoi(d.value.c_str()));
-        } else if (name == "width" || name == "w") {
-            if (sizeValue(value, em, v)) lv_obj_set_width(o, v);
-        } else if (name == "height" || name == "h") {
-            if (sizeValue(value, em, v)) lv_obj_set_height(o, v);
-        } else if (name == "min-height") {
-            if (sizeValue(value, em, v)) lv_obj_set_style_min_height(o, v, 0);
-        } else if (name == "max-height") {
-            if (sizeValue(value, em, v)) lv_obj_set_style_max_height(o, v, 0);
-        } else if (name == "min-width") {
-            if (sizeValue(value, em, v)) lv_obj_set_style_min_width(o, v, 0);
-        } else if (name == "max-width") {
-            if (sizeValue(value, em, v)) lv_obj_set_style_max_width(o, v, 0);
+        } else if (name == "box-sizing") {
+            boxSizing = value;
         } else if (name == "padding") {  // top right bottom left; a missing side takes the opposite one
             if (lengthList(value, em, 4, list, n)) {
                 if (n == 1) {
@@ -1514,6 +1577,8 @@ void Css::applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state) 
         }
     }
     applyCssBox(o, decls, em, state);        // margin, border, outline, box-shadow, gradients, overflow
+    if (base)
+        applySizes(o, el, decls, em, boxSizing);
     if (base) applyCssLayout(o, decls, em);  // flex, position and left/top/right/bottom, visibility
     applyCssText(o, decls, em, state);       // text-decoration, letter-spacing, line-height, one line
     applyCssTransform(o, decls, em, state);  // translate, scale, rotate

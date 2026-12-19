@@ -537,8 +537,13 @@ inline void lv_obj_set_style_pad_left(lv_obj_t* obj, int pad, int) {
 inline void lv_obj_set_style_pad_right(lv_obj_t* obj, int pad, int) {
     if (obj && obj->mock_widget) obj->mock_widget->padRight = pad;
 }
-inline void lv_obj_set_style_pad_all(lv_obj_t* obj, int pad, int) {
-    if (obj && obj->mock_widget) obj->mock_widget->padAll = pad;
+inline void lv_obj_set_style_pad_all(lv_obj_t* obj, int pad, int part) {
+    if (obj && obj->mock_widget)
+        obj->mock_widget->padAll = pad;
+    lv_obj_set_style_pad_top(obj, pad, part);
+    lv_obj_set_style_pad_right(obj, pad, part);
+    lv_obj_set_style_pad_bottom(obj, pad, part);
+    lv_obj_set_style_pad_left(obj, pad, part);
 }
 #define lv_obj_set_style_pad_all lv_obj_set_style_pad_all
 #define lv_obj_set_style_pad_top lv_obj_set_style_pad_top
@@ -1472,6 +1477,21 @@ inline int lv_obj_get_style_min_height(lv_obj_t*, int) { return 0; }
 inline int lv_obj_get_style_max_width(lv_obj_t*, int) { return LV_COORD_MAX; }  // LVGL's default: none
 inline int lv_obj_get_style_min_width(lv_obj_t*, int) { return 0; }
 inline int lv_obj_get_style_pad_top(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padTop : 0; }
+inline int mock_border_space(lv_obj_t* obj, int part, lv_border_side_t side) {
+    return (lv_obj_get_style_border_side(obj, part) & side) ? lv_obj_get_style_border_width(obj, part) : 0;
+}
+inline int lv_obj_get_style_space_left(lv_obj_t* obj, int part) {
+    return lv_obj_get_style_pad_left(obj, part) + mock_border_space(obj, part, LV_BORDER_SIDE_LEFT);
+}
+inline int lv_obj_get_style_space_right(lv_obj_t* obj, int part) {
+    return lv_obj_get_style_pad_right(obj, part) + mock_border_space(obj, part, LV_BORDER_SIDE_RIGHT);
+}
+inline int lv_obj_get_style_space_top(lv_obj_t* obj, int part) {
+    return lv_obj_get_style_pad_top(obj, part) + mock_border_space(obj, part, LV_BORDER_SIDE_TOP);
+}
+inline int lv_obj_get_style_space_bottom(lv_obj_t* obj, int part) {
+    return lv_obj_get_style_pad_bottom(obj, part) + mock_border_space(obj, part, LV_BORDER_SIDE_BOTTOM);
+}
 
 // Touch input states
 #define LV_INDEV_STATE_PRESSED 1

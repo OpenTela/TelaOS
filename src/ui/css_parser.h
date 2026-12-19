@@ -264,7 +264,7 @@ private:
     const CssDetail::Rule* findClass(const P::String& className) const;
 
     // Apply resolved declarations to a widget, as it is (state 0) or for a state
-    void applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state = 0) const;
+    void applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& decls, uint16_t state) const;
 
     // Parsing helpers
     static uint32_t parseColorValue(std::string_view color);

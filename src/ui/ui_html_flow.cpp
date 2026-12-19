@@ -2124,11 +2124,6 @@ void renderInto(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
 void delegate(const TagRef& t, lv_obj_t* box) {  // a TelaOS tag inside HTML content
     if (!t.src) return;
     parse_children(t.src, static_cast<int>(t.next - t.src), box);
-    // inside HTML flow a TelaOS div/table is a block: full width unless it says otherwise
-    // (a content-sized table would also leave its 100%-wide rows nothing to measure against)
-    if ((is(t.name, "div") || is(t.name, "table")) && attr(t, "w").empty()) {
-        if (lv_obj_t* d = lv_obj_get_child(box, -1)) lv_obj_set_width(d, lv_pct(100));
-    }
 }
 
 // The fieldset being rendered, and its rendered legend: the first <legend> right in it, which a

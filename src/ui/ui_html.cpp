@@ -10,6 +10,7 @@
 #include "ui/ui_html_internal.h"
 #include "ui/ui_types.h"
 #include "ui/html_parser.h"
+#include "ui/css_box.h"
 #include "ui/css_parser.h"
 #include "ui/dom.h"
 #include "ui/ui_html_flow.h"
@@ -1664,7 +1665,6 @@ P::String autoId(std::string_view prefix, int n) {
 // What build_div keeps for the content of a <div>: the rest is done before the content is built
 struct DivBox {
     lv_obj_t* container = nullptr;
-    bool flex = false;             // flex= given: the content is not an HTML flow of its own
     bool stretchChildren = false;  // align="stretch"
     bool stretchIsWidth = false;
 };
@@ -1672,7 +1672,7 @@ struct DivBox {
 // A <div> without its content: the container, its attributes, CSS and element. Not inlined into
 // build_div: its strings are gone before the content builds, as the content's own will be. A page
 // nests, and every level of it would hold them on the stack (sim_stack.h)
-__attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* host, lv_obj_t* parent) {
+__attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* host, bool block, bool flow) {
     const UI::Attrs& a = tag.attrs;
     lv_obj_t *container = lv_obj_create(host);
     lv_obj_remove_style_all(container);
@@ -1696,9 +1696,12 @@ __attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* hos
     auto visAttr = a.get("visible");
     auto disAttr = a.get("disabled");
 
-    lv_obj_set_width(container, LV_SIZE_CONTENT);
+    lv_obj_set_width(container, block ? lv_pct(100) : LV_SIZE_CONTENT);
     lv_obj_set_height(container, LV_SIZE_CONTENT);
-    if (host != parent) lv_obj_set_width(container, lv_pct(100));  // in HTML flow: a block
+    // As on other HTML blocks, a child's margins can pass through an open edge.
+    const bool htmlBlock = flow && flexAttr.empty();
+    if (htmlBlock && block && overflowAttr.empty())
+        UI::letOverflow(container);
     if (!wAttr.empty()) lv_obj_set_width(container, parse_size(wAttr.c_str()));
     if (!hAttr.empty()) lv_obj_set_height(container, parse_size(hAttr.c_str()));
 
@@ -1787,6 +1790,11 @@ __attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* hos
         lv_obj_set_flex_grow(container, atoi(growAttr.c_str()));
 
     Widget{container}.applyCss("div", idAttr.c_str(), classAttr.c_str(), a.text());
+    // LVGL implements block flow with a flex column. Install it after CSS so
+    // flex-direction alone cannot turn a block into a flex container.
+    const bool flex = lv_obj_get_style_layout(container, LV_PART_MAIN) == LV_LAYOUT_FLEX;
+    if (htmlBlock && !flex)
+        HtmlFlow::makeFlow(container);
     HtmlFlow::applyDir(container, a.get("dir").c_str());
 
     bool hasDynVisible = !visAttr.empty() && visAttr.find('{') != P::String::npos;
@@ -1809,23 +1817,26 @@ __attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* hos
     LOG_I(Log::UI, "<div> id=%s flex=%s", idAttr.empty() ? "-" : idAttr.c_str(),
              flexAttr.empty() ? "-" : flexAttr.c_str());
 
-    return DivBox{container, !flexAttr.empty(), stretchChildren, stretchIsWidth};
+    return DivBox{container, stretchChildren, stretchIsWidth};
 }
 
 // <div>: a general container; flex= lays its children out in a row or a column
 void build_div(const UI::StartTag& tag, const P::String& content, lv_obj_t* host, lv_obj_t* parent) {
     const UI::Attrs& a = tag.attrs;
-    const DivBox box = make_div(tag, host, parent);
+    // A div in HTML flow is already a block. Giving block-only content a second
+    // implicit body would trap its children's margins inside a scrolling box.
+    const bool block = host != parent || HtmlFlow::inFlow(host);
+    const bool html = block && a.get("flex").empty();
+    const bool flow = html ? HtmlFlow::hasHtml(content.c_str(), content.length())
+                           : HtmlFlow::hasFlowContent(content.c_str(), content.length());
+    const DivBox box = make_div(tag, host, block, flow);
     lv_obj_t* const container = box.container;
     const bool stretchChildren = box.stretchChildren;
     const bool stretchIsWidth = box.stretchIsWidth;
 
     if (!content.empty()) {
         UI::CssScope inside("div", a.text(), std::string_view(content.c_str(), content.length()));  // .card label {}
-        // Direct text (<div>Hello</div>) used to be dropped; render it as HTML flow
-        if (HtmlFlow::hasFlowContent(content.c_str(), content.length())) {
-            if (!box.flex)
-                HtmlFlow::makeFlow(container);
+        if (flow) {
             HtmlFlow::renderContent(content.c_str(), content.length(), container);
         } else {
             parse_children(content.c_str(), content.length(), container);
@@ -1878,7 +1889,8 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
 
     if (tag.id == TagId::Table) {
         // in HTML flow a table is a block; content-sized, its 100%-wide rows would get 0
-        lv_obj_set_width(container, host != parent ? lv_pct(100) : LV_SIZE_CONTENT);
+        const bool block = host != parent || HtmlFlow::inFlow(host);
+        lv_obj_set_width(container, block ? lv_pct(100) : LV_SIZE_CONTENT);
         lv_obj_set_height(container, LV_SIZE_CONTENT);
         s_tableHasHeight = !hAttr.empty();
     } else if (tag.id == TagId::Tr) {

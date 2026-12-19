@@ -2,7 +2,8 @@
   <!--
     Test fixture for CSS in TelaOS (docs/CSS.md): selectors and cascade; values (page "values");
     the box (page "box"); layout (page "layout"); text (page "text"); states (page "states");
-    structure and screen (page "structure"); :not(), :is(), ::placeholder (page "pseudo").
+    structure and screen (page "structure"); :not(), :is(), ::placeholder (page "pseudo");
+    content and border dimensions (page "sizing").
     Flashed by the simulator with --extra-data; driven by tests/tela_css.sim.
     Each line says which rule colors it; a line in white did not get its rule.
   -->
@@ -27,6 +28,7 @@
     .accent { color: var(--accent); }
     .fallback { color: var(--none, #81C784); }
     .pad { padding: 4px 24px; background: #333333; }
+    .outer { box-sizing: border-box; }
     .tint { background: #4FC3F780; }
     .wide { width: 50vw; background: #333333; }
     .gap { gap: 8px 24px; }
@@ -183,5 +185,33 @@
       <p><a href="/main">Back</a></p>
     </page>
 
+    <page id="sizing">
+      <section>
+        <div id="contentBox" style="width: 100px; height: 30px; padding: 3px 5px; border: 2px solid red">Content</div>
+        <div id="borderBox" style="padding: 3px 5px; border: 2px solid red; width: 100px; height: 30px; box-sizing: border-box">Border</div>
+        <div id="limitedBox" style="width: 140px; max-width: 100px; height: 10px; min-height: 20px; border-bottom: 3px solid red; padding: 1px 2px 3px 4px">Limits</div>
+        <button id="nativeBtn" style="width: 100px; padding: 5px; border: 2px solid red"></button>
+        <button id="contentBtn" style="box-sizing: content-box; width: 100px; padding: 5px; border: 2px solid red"></button>
+      </section>
+      <div id="openBox"><ol style="margin: 4px; height: 40px; border: 4px solid red"><li>Open</li></ol></div>
+      <div id="clipBox" style="overflow: hidden"><ol style="margin: 4px; height: 40px; border: 4px solid red"><li>Clipped</li></ol></div>
+      <button id="sizingToggle" onclick="toggleSizing">Toggle sizing</button>
+      <div id="stackBox" style="flex-direction: row">
+        <p style="width: 80px; height: 20px; margin: 0">Stack</p>
+        <p style="width: 80px; height: 20px; margin: 0">Below</p>
+      </div>
+      <div id="flexBox" style="display: flex; gap: 8px">
+        <p style="width: 80px; height: 20px; margin: 0">Row</p>
+        <p id="nextBox" style="width: 80px; height: 20px; margin: 0">Beside</p>
+      </div>
+      <div id="legacyBox" x="0" y="350" style="width: 100px; height: 30px; padding: 5px">BAX</div>
+    </page>
+
   </ui>
+  <script language="lua">
+function toggleSizing()
+  local box = document.getElementById("contentBox")
+  box.classList:toggle("outer")
+end
+  </script>
 </app>

@@ -45,6 +45,9 @@ static const char* APP = R"HTML(
   </style>
   <ui default="/main">
     <page id="main">
+      <label id="sized" style="box-sizing: content-box; width: 100px; height: 20px; padding: 1px 2px 3px 4px; border-left: 3px solid red">content</label>
+      <label id="floor" style="height: 1px; border: 2px solid red; padding: 3px; box-sizing: border-box">floor</label>
+      <label id="alias" style="w: 100px; h: 20px; padding: 4px; box-sizing: content-box">alias</label>
       <label class="m2" id="m2">m2</label>
       <label class="mauto" id="mauto">mauto</label>
       <label class="mneg" id="mneg">mneg</label>
@@ -156,6 +159,13 @@ int main() {
     LvglMock::create_screen(480, 480);
     g_core.store().clear();
     g_core.render(APP);
+
+    const MW* sized = byId("sized");
+    const MW* floorBox = byId("floor");
+    const MW* alias = byId("alias");
+    expectTrue("content-box counts only the sides with a border", sized && sized->w == 109 && sized->h == 24);
+    expectTrue("border-box has room for padding and border", floorBox && floorBox->h == 10);
+    expectTrue("TelaOS w and h are outer dimensions", alias && alias->w == 100 && alias->h == 20);
 
     printf("margin:\n");
     expectMargins("margin: 4px 8px", "m2", 4, 8, 4, 8);

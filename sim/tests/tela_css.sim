@@ -111,3 +111,29 @@ shot css_09_pseudo
 tap "Back"
 wait 200
 expect "Selectors" :visible
+
+> ui nav sizing
+wait 200
+expect @contentBox :w 114
+expect @contentBox :h 40
+expect @borderBox :w 100
+expect @borderBox :h 30
+expect @limitedBox :w 106
+expect @limitedBox :h 27
+expect @nativeBtn :w 100
+expect @contentBtn :w 114
+expect @legacyBox :w 100
+expect @legacyBox :h 30
+expect @openBox :h 48
+expect @clipBox :h 56
+expect @stackBox :h 40
+expect @flexBox :h 20
+expect @nextBox :x 88
+tap @sizingToggle
+wait 200
+expect @contentBox :w 100
+expect @contentBox :h 30
+tap @sizingToggle
+wait 200
+expect @contentBox :w 114
+expect @contentBox :h 40
