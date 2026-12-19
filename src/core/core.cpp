@@ -7,6 +7,9 @@
 #include "lvgl.h"
 #include "core/core.h"
 #include "ui/ui_html_internal.h"
+#ifdef TELAOS_SIM
+#include "ui/dom.h"
+#endif
 #include "widgets/widget_methods.h"
 #include "core/state_store.h"
 #include "utils/string_utils.h"
@@ -55,10 +58,14 @@ bool callFunction(const char* funcName) {
 
 // ============ Lifecycle ============
 
-void Core::initDynamicApp(const char* appPath) {
+void Core::resetWidgets() {
     s_focusedTextarea = nullptr;
     m_app.~DynamicApp();
     new (&m_app) DynamicApp();
+}
+
+void Core::initDynamicApp(const char* appPath) {
+    resetWidgets();
     m_store.clear();
     m_app.setAppPath(appPath ? appPath : "");
     if (appPath) {
@@ -75,6 +82,79 @@ void Core::resetUI() {
 int Core::render(const char* html) {
     return ui_html_render_internal(html);
 }
+
+#ifdef TELAOS_SIM
+void Core::relayout(const char* html) {
+    const auto path = m_app.appPath();
+    P::String page = currentPageId();
+    const int group = m_app.currentGroup();
+    if (group >= 0 && group < m_app.groupsCount())
+        page = m_app.group(group).id + "/" + page;
+
+    // Relayout rebuilds the same markup in document order. This also covers
+    // anonymous tab views, which have no entry in the widget ID map.
+    P::Array<UI::Dom::Node> tabs;
+    P::Array<uint32_t> activeTabs;
+    UI::Dom::querySelectorAll(0, "tabs", tabs);
+    for (auto node : tabs) {
+        auto* view = UI::Dom::objectOf(node);
+        const bool valid = view && lv_obj_check_type(view, &lv_tabview_class);
+        activeTabs.push_back(valid ? lv_tabview_get_tab_active(view) : 0);
+    }
+
+    struct Input {
+        P::String id;
+        P::String text;
+        uint32_t cursor;
+        bool focused;
+    };
+    P::Array<Input> inputs;
+    for (const auto& element : m_app.elements) {
+        auto* obj = element->obj();
+        if (!obj || !lv_obj_check_type(obj, &lv_textarea_class))
+            continue;
+        bool focused = false;
+        for (auto* kb : m_app.keyboards) {
+            if (!lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN))
+                focused |= lv_keyboard_get_textarea(kb) == obj;
+        }
+        inputs.push_back({element->id, lv_textarea_get_text(obj), lv_textarea_get_cursor_pos(obj), focused});
+    }
+
+    // Keep the store live while rebuilding templates, lists and their bindings.
+    resetWidgets();
+    m_app.setAppPath(path);
+    ui_html_render_internal(html, false);
+    if (!page.empty())
+        showPage(page.c_str());
+    syncWidgetValues();
+    for (const auto& entry : m_store.variables()) {
+        const auto& key = entry.first;
+        const auto value = m_store.getAsString(key);
+        ui_update_bindings(key.c_str(), value.c_str());
+    }
+    UI::Dom::querySelectorAll(0, "tabs", tabs);
+    for (size_t i = 0; i < tabs.size() && i < activeTabs.size(); ++i) {
+        auto* view = UI::Dom::objectOf(tabs[i]);
+        if (!view || !lv_obj_check_type(view, &lv_tabview_class))
+            continue;
+        const auto index = activeTabs[i];
+        if (index && index < lv_tabview_get_tab_count(view))
+            lv_tabview_set_active(view, index, LV_ANIM_ON);
+    }
+    m_app.beginBinding();
+    for (const auto& input : inputs) {
+        auto* obj = get(input.id.c_str());
+        if (!obj || !lv_obj_check_type(obj, &lv_textarea_class))
+            continue;
+        lv_textarea_set_text(obj, input.text.c_str());
+        if (input.focused)
+            UI::focusInput(input.id.c_str());
+        lv_textarea_set_cursor_pos(obj, input.cursor);
+    }
+    m_app.endBinding();
+}
+#endif
 
 // ============ Element access ============
 
@@ -99,20 +179,16 @@ const char* Core::currentPageId() const {
 }
 
 bool Core::isKeyboardVisible() const {
-    for (int i = 0; i < g_core.app().pagesCount(); i++) {
-        if (g_core.app().keyboards[i] && !lv_obj_has_flag(g_core.app().keyboards[i], LV_OBJ_FLAG_HIDDEN)) {
+    for (auto* kb : m_app.keyboards) {
+        if (!lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN))
             return true;
-        }
     }
     return false;
 }
 
 void Core::dismissKeyboard() {
-    for (int i = 0; i < g_core.app().pagesCount(); i++) {
-        if (g_core.app().keyboards[i]) {
-            lv_obj_add_flag(g_core.app().keyboards[i], LV_OBJ_FLAG_HIDDEN);
-        }
-    }
+    for (auto* kb : m_app.keyboards)
+        lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
 }
 
 void Core::freeze() {
@@ -266,37 +342,10 @@ bool UI::focusInput(const char* id) {
         return false;
     }
     
-    // Walk up parent chain to find page
-    int page_idx = -1;
-    lv_obj_t* parent = lv_obj_get_parent(obj);
-    while (parent) {
-        for (int i = 0; i < g_core.app().pagesCount(); i++) {
-            if (g_core.app().pageObj(i) == parent) {
-                page_idx = i;
-                break;
-            }
-        }
-        if (page_idx >= 0) break;
-        parent = lv_obj_get_parent(parent);
-    }
-    
-    if (page_idx < 0 || !parent) {
-        LOG_W(Log::UI, "focusInput: page not found for widget '%s'", id);
+    if (!showInputKeyboard(obj)) {
+        LOG_W(Log::UI, "focusInput: cannot show keyboard for '%s'", id);
         return false;
     }
-    
-    // Create keyboard if needed
-    if (!g_core.app().keyboards[page_idx]) {
-        g_core.app().keyboards[page_idx] = lv_keyboard_create(parent);
-        lv_obj_set_size(g_core.app().keyboards[page_idx], lv_pct(FULL_SIZE_PCT), lv_pct(KEYBOARD_HEIGHT_PCT));
-        lv_obj_align(g_core.app().keyboards[page_idx], LV_ALIGN_BOTTOM_MID, 0, 0);
-        lv_obj_add_event_cb(g_core.app().keyboards[page_idx], keyboard_event_handler, LV_EVENT_ALL, nullptr);
-        lv_obj_add_flag(g_core.app().keyboards[page_idx], LV_OBJ_FLAG_GESTURE_BUBBLE);
-        lv_obj_add_flag(g_core.app().keyboards[page_idx], LV_OBJ_FLAG_EVENT_BUBBLE);
-    }
-    
-    lv_keyboard_set_textarea(g_core.app().keyboards[page_idx], obj);
-    lv_obj_clear_flag(g_core.app().keyboards[page_idx], LV_OBJ_FLAG_HIDDEN);
     s_focusedTextarea = obj;
     
     LOG_I(Log::UI, "focusInput: focused '%s'", id);

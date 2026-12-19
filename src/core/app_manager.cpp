@@ -442,7 +442,7 @@ void Manager::printAppList() {
             const char* src = "fs";
             
 #ifdef USE_BUILTIN_ICONS
-            {
+            if (UI::Launcher::embeddedIconsEnabled()) {
                 const BuiltinIcon* entry = findBuiltinEntry(app.name.c_str());
                 if (!entry && path.find(SYS_LVGL_PREFIX SYS_ICONS) == 0) {
                     P::String iconName = path.substr(sizeof(SYS_LVGL_PREFIX SYS_ICONS) - 1);
@@ -511,7 +511,7 @@ void Manager::preloadIcons() {
         
         // --- Hybrid: skip if embedded icon is still fresh ---
 #ifdef USE_BUILTIN_ICONS
-        {
+        if (UI::Launcher::embeddedIconsEnabled()) {
             // Check app icon by name
             const BuiltinIcon* entry = findBuiltinEntry(app.name.c_str());
             
@@ -646,7 +646,7 @@ void Manager::showLauncher() {
     if (curLines < bootLines) {
         static const DisplayBuffer chain[] = { BufferMax, BufferOptimal, BufferSmall };
         for (int i = 0; i < 3; i++) {
-            int target = static_cast<int>(chain[i]);
+            int target = display_buffer_lines(chain[i]);
             if (target <= curLines) break;  // already at or above this level
             if (target > bootLines) continue;  // don't exceed boot ceiling
             if (display_set_buffer(chain[i])) break;  // success
@@ -700,6 +700,40 @@ bool Manager::launch(const P::String& name) {
     LOG_E(Log::APP, "App not found: %s", name.c_str());
     return false;
 }
+
+static void addBubbling(lv_obj_t* obj) {
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_EVENT_BUBBLE);
+    const auto count = lv_obj_get_child_count(obj);
+    for (uint32_t i = 0; i < count; ++i)
+        addBubbling(lv_obj_get_child(obj, i));
+}
+
+#ifdef TELA_APP_RELAYOUT
+void Manager::relayout(const char* html) {
+    // Keep the running script, its timers and the screen's gesture handlers.
+    hideCloseConfirm();
+    WidgetCallbacks::cleanup();
+    g_core.relayout(html);
+    addBubbling(lv_screen_active());
+}
+#endif
+
+#ifdef TELA_APP_PREVIEW
+bool Manager::launchPreview(const P::String& path) {
+    if (!LittleFS.exists(path.c_str()))
+        return false;
+    m_pendingLaunch.clear();
+    m_pendingReturnToLauncher = false;
+    hideCloseConfirm();
+    if (m_currentNative) {
+        m_currentNative->onDestroy();
+        m_currentNative = nullptr;
+    }
+    m_currentAppTitle = "Preview";
+    return loadApp(path);
+}
+#endif
 
 bool Manager::launchNative(NativeApp* app) {
     if (!app) return false;
@@ -779,14 +813,6 @@ bool Manager::loadApp(const P::String& path) {
     lv_obj_t* scr = lv_screen_active();
     lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
     
-    std::function<void(lv_obj_t*)> addBubbling = [&](lv_obj_t* obj) {
-        lv_obj_add_flag(obj, LV_OBJ_FLAG_GESTURE_BUBBLE);
-        lv_obj_add_flag(obj, LV_OBJ_FLAG_EVENT_BUBBLE);
-        uint32_t cnt = lv_obj_get_child_count(obj);
-        for (uint32_t i = 0; i < cnt; i++) {
-            addBubbling(lv_obj_get_child(obj, i));
-        }
-    };
     addBubbling(scr);
     
     lv_obj_add_event_cb(scr, [](lv_event_t* e) {
@@ -825,9 +851,9 @@ bool Manager::loadApp(const P::String& path) {
         const int MAX_DRIFT_PCT = 35;      // clean vertical threshold (was 25 — too strict)
         const int MAX_DRIFT_SLOPPY_PCT = 50; // sloppy but intentional (was 40)
         
-        int startYPct = s_appTouchStartY * 100 / SCREEN_HEIGHT;
-        int dyPct = abs(dy) * 100 / SCREEN_HEIGHT;
-        int dxPct = dx * 100 / SCREEN_WIDTH;
+        int startYPct = s_appTouchStartY * 100 / display_get_height();
+        int dyPct = abs(dy) * 100 / display_get_height();
+        int dxPct = dx * 100 / display_get_width();
         
         bool vertical = dxPct < MAX_DRIFT_PCT;
         bool sloppyVertical = dxPct < MAX_DRIFT_SLOPPY_PCT;
@@ -927,7 +953,8 @@ bool Manager::loadApp(const P::String& path) {
         int curLines = display_get_buffer_lines();
         int bootLines = display_get_boot_lines();
         
-        if (freeDRAM < 40000 && curLines > (int)BufferSmall) {
+        const int smallLines = display_buffer_lines(BufferSmall);
+        if (freeDRAM < 40000 && curLines > smallLines) {
             // Low DRAM: smaller a step at a time (BufferOptimal, BufferSmall, BufferMicro) until
             // 40 000 bytes are free, not straight to BufferSmall, a quarter of BufferMax. excel lands
             // 1 KB short of them, and at BufferSmall it kept 171 KB of DRAM free: BufferOptimal draws
@@ -941,7 +968,7 @@ bool Manager::loadApp(const P::String& path) {
             // Buffer below boot level — try to grow back
             static const DisplayBuffer chain[] = { BufferMax, BufferOptimal, BufferSmall };
             for (int i = 0; i < 3; i++) {
-                int target = static_cast<int>(chain[i]);
+                int target = display_buffer_lines(chain[i]);
                 if (target <= curLines) break;
                 if (target > bootLines) continue;
                 if (display_set_buffer(chain[i])) {
@@ -1007,7 +1034,7 @@ void Manager::processPendingLaunch() {
             Serial.printf("[Cleanup] Restoring buffer: %d -> %d lines\n", currentLines, bootLines);
             static const DisplayBuffer chain[] = { BufferMax, BufferOptimal, BufferSmall };
             for (int i = 0; i < 3; i++) {
-                int target = static_cast<int>(chain[i]);
+                int target = display_buffer_lines(chain[i]);
                 if (target <= currentLines) break;
                 if (target > bootLines) continue;
                 if (display_set_buffer(chain[i])) break;

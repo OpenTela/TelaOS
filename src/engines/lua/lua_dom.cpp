@@ -26,6 +26,9 @@ constexpr const char* kKnown = "TelaOS.elements";       // handle → its userda
 constexpr const char* kListeners = "TelaOS.listeners";  // handle → {type → {listener...}}
 
 lua_State* s_L = nullptr;  // the state the listeners are in
+#ifdef TELAOS_SIM
+bool issuedHandles = false;
+#endif
 
 struct Ref {
     UI::Dom::Node node;
@@ -36,6 +39,9 @@ void push(lua_State* L, UI::Dom::Node n) {
         lua_pushnil(L);
         return;
     }
+#ifdef TELAOS_SIM
+    issuedHandles = true;
+#endif
     lua_getfield(L, LUA_REGISTRYINDEX, kKnown);
     if (lua_rawgeti(L, -1, static_cast<lua_Integer>(n)) != LUA_TNIL) {
         lua_remove(L, -2);
@@ -564,6 +570,10 @@ int tostring(lua_State* L) {
 
 }  // namespace
 
+#ifdef TELAOS_SIM
+bool hasIssuedHandles() { return issuedHandles; }
+#endif
+
 void registerAll(lua_State* L) {
     lua_newtable(L);  // the elements found so far, weak: an element nothing holds is let go
     lua_newtable(L);
@@ -626,6 +636,9 @@ void registerAll(lua_State* L) {
 void shutdown(lua_State* L) {
     if (s_L != L) return;
     s_L = nullptr;
+#ifdef TELAOS_SIM
+    issuedHandles = false;
+#endif
     UI::Dom::setDispatch(nullptr);
 }
 

@@ -1,0 +1,121 @@
+#include "sim_preview.h"
+
+#include "sim_heap.h"
+#include "sim_host_path.h"
+#include "sim_stack.h"
+
+#include "core/app_manager.h"
+#include "LittleFS.h"
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <vector>
+
+namespace {
+
+namespace fs = std::filesystem;
+constexpr std::string_view previewDir = "/.telaos-preview";
+constexpr std::string_view previewFile = "/.telaos-preview/preview.bax";
+fs::path resourceRoot;
+std::set<std::string> loadedAssets;
+
+bool readFile(const fs::path& file, std::vector<uint8_t>& bytes) {
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec))
+        return false;
+    std::ifstream in(file, std::ios::binary);
+    if (!in)
+        return false;
+    in.exceptions(std::ios::badbit);
+    try {
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    } catch (const std::ios_base::failure&) {
+        return false;
+    }
+    return true;
+}
+
+void readAsset(const std::string& path) {
+    const bool outsidePreview = !SimPreview::isPath(path) || path.size() <= previewDir.size();
+    if (outsidePreview)
+        return;
+    SimStack::onHost([&path] {
+        SimHeap::Host host;
+        if (!loadedAssets.insert(path).second)
+            return;
+        const auto relative = Sim::hostPath(std::string_view(path).substr(previewDir.size() + 1));
+        if (relative.has_root_path())
+            return;
+        std::error_code ec;
+        auto source = fs::canonical(resourceRoot / relative, ec);
+        // The firmware resolves stylesheet names under resources/. Standalone BAX projects
+        // can also keep those files beside the document.
+        const bool missingResource = ec && relative.begin() != relative.end() && *relative.begin() == "resources";
+        if (missingResource)
+            source = fs::canonical(resourceRoot / relative.lexically_relative("resources"), ec);
+        const auto inside = source.lexically_relative(resourceRoot);
+        if (ec || inside.empty() || *inside.begin() == "..")
+            return;
+        std::vector<uint8_t> bytes;
+        if (readFile(source, bytes))
+            LittleFS.files.emplace(path, std::move(bytes));
+    });
+}
+
+}  // namespace
+
+namespace SimPreview {
+
+bool isPath(std::string_view path) {
+    return path == previewDir || (path.starts_with(previewDir) && path[previewDir.size()] == '/');
+}
+
+bool open(const fs::path& path, std::string& error) {
+#ifdef TELA_APP_PREVIEW
+    auto ext = Sim::pathUtf8(path.extension());
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return std::tolower(ch); });
+    std::error_code ec;
+    const auto source = fs::canonical(path, ec);
+    std::vector<uint8_t> data;
+    const bool cannotReadBax = ext != ".bax" || ec || !readFile(source, data) || data.empty();
+    if (cannotReadBax) {
+        error = "Cannot read BAX file: " + Sim::pathUtf8(path);
+        return false;
+    }
+
+    // Close the previous preview before dropping copies used by its scripts and image cache.
+    SimStack::run([] {
+        SimHeap::Firmware firmware;
+        auto& app = App::Manager::instance();
+        if (isPath(app.currentApp().c_str())) {
+            app.returnToLauncher();
+            app.processPendingLaunch();
+        }
+    });
+    std::erase_if(LittleFS.files, [](const auto& entry) { return isPath(entry.first); });
+    std::erase_if(LittleFS.dirs, [](const auto& entry) { return isPath(entry); });
+    resourceRoot = source.parent_path();
+    loadedAssets.clear();
+    LittleFS.dirs.emplace(previewDir);
+    LittleFS.files.emplace(std::string(previewFile), std::move(data));
+    LittleFS.setReadHook(readAsset);
+
+    bool launched = false;
+    SimStack::run([&launched] {
+        SimHeap::Firmware firmware;
+        launched = App::Manager::instance().launchPreview(previewFile.data());
+    });
+    if (launched)
+        return true;
+    error = "Cannot launch BAX file: " + Sim::pathUtf8(path);
+#else
+    (void)path;
+    error = "This firmware checkout does not support opening BAX files";
+#endif
+    return false;
+}
+
+}  // namespace SimPreview

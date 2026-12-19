@@ -224,7 +224,11 @@
 
 #define LV_USE_QRCODE 1
 #define LV_USE_FREETYPE 0
+#ifdef TELAOS_SIM
+#define LV_USE_TINY_TTF 1
+#else
 #define LV_USE_TINY_TTF 0
+#endif
 #define LV_USE_RLOTTIE 0
 #define LV_USE_FFMPEG 0
 #define LV_USE_SNAPSHOT 1
