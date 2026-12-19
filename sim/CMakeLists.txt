@@ -25,10 +25,16 @@ set(TELA_SCREEN_H 480 CACHE STRING "SCREEN_HEIGHT (esp4848s040: 480)")
 # ASan job). The firmware's blocks go to the host's heap then, where ASan watches them:
 # the watch's memory is not measured in such a build (sim_heap.cpp)
 option(TELA_SIM_ASAN "Build with AddressSanitizer and UBSan" OFF)
+option(TELA_SIM_NATIVE_RUNTIME "Use the host stack and allocator instead of the board's limits" ${APPLE})
+option(TELA_SIM_32BPP "Support XRGB8888 in the simulator display" ON)
+option(TELA_SIM_EMBEDDED_ICONS "Include the firmware's embedded RGB565 launcher icons" ON)
 if(TELA_SIM_ASAN)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address,undefined)
-  add_compile_definitions(SIM_ASAN=1)
+  set(TELA_SIM_NATIVE_RUNTIME ON)
+endif()
+if(APPLE AND NOT TELA_SIM_NATIVE_RUNTIME)
+  message(FATAL_ERROR "Board stack and heap diagnostics are not available on macOS")
 endif()
 if(NOT EXISTS "${TELAOS_DIR}/src/main.cpp")
   message(FATAL_ERROR "TelaOS not found at ${TELAOS_DIR}")
@@ -45,6 +51,9 @@ set(TELA_DEFINES
 # lv_fs_stdio.c: it reads the simulated LittleFS.
 file(GLOB_RECURSE LVGL_SRC CONFIGURE_DEPENDS "${TELAOS_DIR}/lib/lvgl/src/*.c")
 list(FILTER LVGL_SRC EXCLUDE REGEX "/libs/fsdrv/lv_fs_stdio\\.c$")
+# The simulator can change the coverage of glyph pixels at draw time, after text layout.
+set_source_files_properties("${TELAOS_DIR}/lib/lvgl/src/draw/lv_draw_label.c" PROPERTIES
+  COMPILE_DEFINITIONS "lv_font_get_glyph_bitmap=sim_font_get_glyph_bitmap")
 add_library(tela_lvgl STATIC ${LVGL_SRC})
 target_include_directories(tela_lvgl PUBLIC "${TELAOS_DIR}/include" "${TELAOS_DIR}/lib/lvgl")
 target_compile_definitions(tela_lvgl PUBLIC ${TELA_DEFINES})
@@ -76,7 +85,6 @@ set_source_files_properties(${TELA_C} PROPERTIES COMPILE_OPTIONS "-w")
 
 find_package(SDL2 REQUIRED)
 find_package(PNG REQUIRED)
-find_package(Boost CONFIG REQUIRED COMPONENTS context)
 find_path(MBEDTLS_INCLUDE_DIR mbedtls/gcm.h)
 find_library(MBEDCRYPTO_LIBRARY mbedcrypto)
 if(NOT MBEDTLS_INCLUDE_DIR OR NOT MBEDCRYPTO_LIBRARY)
@@ -89,22 +97,74 @@ add_library(tela_sim_stack STATIC sim_stack.cpp)
 target_include_directories(tela_sim_stack PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/shim"
   "${TELAOS_DIR}/ci/stubs")
-target_link_libraries(tela_sim_stack PUBLIC Boost::context)
 target_compile_options(tela_sim_stack PRIVATE -Werror=misleading-indentation)
-if(WIN32)
-  target_sources(tela_sim_stack PRIVATE sim_stack_win.cpp)
-  target_link_libraries(tela_sim_stack PRIVATE dbghelp)
+if(TELA_SIM_NATIVE_RUNTIME)
+  target_compile_definitions(tela_sim_stack PRIVATE SIM_NATIVE_RUNTIME=1)
+else()
+  find_package(Boost CONFIG REQUIRED COMPONENTS context)
+  target_link_libraries(tela_sim_stack PUBLIC Boost::context)
+  if(WIN32)
+    target_sources(tela_sim_stack PRIVATE sim_stack_win.cpp)
+    target_link_libraries(tela_sim_stack PRIVATE dbghelp)
+  endif()
 endif()
 
 set(SIM_SRC
   sim_tela_main.cpp sim_tela_device.cpp sim_tela_shim.cpp sim_tela_fs.cpp
-  sim_panel.cpp sim_window.cpp sim_robot.cpp sim_png.cpp
-  sim_heap.cpp sim_timers.cpp)
+  sim_panel.cpp sim_window.cpp sim_keyboard.cpp sim_scroll.cpp sim_sdl_menu.cpp sim_sdl_text.cpp sim_fs_viewer.cpp
+  sim_robot.cpp sim_png.cpp sim_host_path.cpp
+  sim_heap.cpp sim_timers.cpp sim_storage.cpp sim_font.cpp sim_preview.cpp sim_desktop.cpp)
 # The simulator's own code: the body of `if` goes on its own line, braces optional (CONTRIBUTING
 # «Код»), so a line indented as if `if` guarded it stops the build. TelaCI does the same for src/
 set_source_files_properties(${SIM_SRC} PROPERTIES COMPILE_OPTIONS "-Werror=misleading-indentation")
 
 add_executable(telaos_sim ${TELA_SRC} ${SIM_SRC} third_party/tlsf/tlsf.c)
+
+# Use the firmware checkout's flash layout in the statistics window.
+set(TELA_PARTITION_FILE "${TELAOS_DIR}/partitions.csv")
+set(TELA_PARTITION_ROWS "")
+set(TELA_PARTITION_COUNT 0)
+if(EXISTS "${TELA_PARTITION_FILE}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TELA_PARTITION_FILE}")
+  file(STRINGS "${TELA_PARTITION_FILE}" TELA_PARTITIONS REGEX "^[ \t]*[^# \t]")
+  foreach(partition IN LISTS TELA_PARTITIONS)
+    if(partition MATCHES "^[ \t]*([A-Za-z0-9_-]+)[ \t]*,[^,]+,[ \t]*([A-Za-z0-9_-]+)[ \t]*,[^,]*,[ \t]*(0[xX][0-9a-fA-F]+|[0-9]+)[ \t]*(,|$)")
+      string(APPEND TELA_PARTITION_ROWS "    {\"${CMAKE_MATCH_1}\", \"${CMAKE_MATCH_2}\", ${CMAKE_MATCH_3}},\n")
+      math(EXPR TELA_PARTITION_COUNT "${TELA_PARTITION_COUNT} + 1")
+    endif()
+  endforeach()
+endif()
+configure_file(sim_flash_layout.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/sim_flash_layout.h" @ONLY)
+set_property(SOURCE sim_fs_viewer.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
+if(NOT TELA_SIM_EMBEDDED_ICONS)
+  target_compile_definitions(telaos_sim PRIVATE NO_BUILTIN_ICONS=1)
+endif()
+file(STRINGS "${TELAOS_DIR}/src/hal/display_hal.h" runtime_color REGEX "^#define TELA_DISPLAY_CONFIGURE_COLOR ")
+if(TELA_SIM_32BPP AND runtime_color)
+  target_compile_definitions(telaos_sim PRIVATE TELA_SUPPORT_32BPP=1)
+endif()
+set_target_properties(telaos_sim PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}$<0:>")
+set(resource_dir "${CMAKE_CURRENT_BINARY_DIR}")
+if(APPLE)
+  enable_language(OBJCXX)
+  target_sources(telaos_sim PRIVATE sim_mac_dialog.mm)
+  find_library(APPKIT_FRAMEWORK AppKit REQUIRED)
+  target_link_libraries(telaos_sim PRIVATE "${APPKIT_FRAMEWORK}")
+  set_target_properties(telaos_sim PROPERTIES
+    OBJCXX_STANDARD 20 MACOSX_BUNDLE TRUE OUTPUT_NAME TelaOS
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/TelaOS-Info.plist.in"
+    MACOSX_BUNDLE_BUNDLE_NAME TelaOS MACOSX_BUNDLE_GUI_IDENTIFIER org.opentela.simulator)
+  set(resource_dir "${resource_dir}/TelaOS.app/Contents/Resources")
+endif()
+add_custom_target(tela_sim_data
+  COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DATA=${TELAOS_DIR}/data"
+    "-DBUILD_DIR=${resource_dir}" -P "${CMAKE_CURRENT_SOURCE_DIR}/stage_resources.cmake"
+  VERBATIM)
+add_dependencies(telaos_sim tela_sim_data)
+foreach(face Regular Bold Italic BoldItalic)
+  configure_file("${CMAKE_CURRENT_SOURCE_DIR}/../fonts/ubuntu/Ubuntu-${face}.ttf"
+    "${resource_dir}/fonts/Ubuntu-${face}.ttf" COPYONLY)
+endforeach()
 # Order matters: sim shims first, real LVGL before TelaCI stubs (which carry a mock lvgl.h)
 target_include_directories(telaos_sim PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/shim"
@@ -118,29 +178,56 @@ target_include_directories(telaos_sim PRIVATE
   "${TELAOS_DIR}/lib/md4c"
   "${MBEDTLS_INCLUDE_DIR}"
   "${TELAOS_DIR}/ci/stubs")
-target_compile_definitions(telaos_sim PRIVATE TELAOS_DATA_DIR="${TELAOS_DIR}/data" PROGMEM= SDL_MAIN_HANDLED)
+target_compile_definitions(telaos_sim PRIVATE PROGMEM= SDL_MAIN_HANDLED)
+execute_process(COMMAND git -C "${TELAOS_DIR}" rev-parse --short HEAD
+  RESULT_VARIABLE revision_status OUTPUT_VARIABLE tela_revision ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT revision_status STREQUAL "0")
+  set(tela_revision local)
+else()
+  execute_process(COMMAND git -C "${TELAOS_DIR}" diff --quiet HEAD
+    RESULT_VARIABLE revision_dirty ERROR_QUIET)
+  if(revision_dirty STREQUAL "1")
+    string(APPEND tela_revision "-local")
+  endif()
+endif()
+set_property(SOURCE sim_desktop.cpp APPEND PROPERTY COMPILE_DEFINITIONS "TELA_BUILD_REVISION=\"${tela_revision}\"")
 # shim/freertos/timers.h comes before TelaCI's stub of the same name. A compiler cache that took the
 # objects built against the stub would not see the new header: the flag changes every command line
 target_compile_definitions(telaos_sim PRIVATE SIM_FREERTOS_TIMERS=1)
 target_link_libraries(telaos_sim PRIVATE tela_lvgl tela_lua tela_sim_stack SDL2::SDL2 PNG::PNG "${MBEDCRYPTO_LIBRARY}" m)
-if(NOT TELA_SIM_ASAN)
+if(TELA_SIM_NATIVE_RUNTIME)
+  target_compile_definitions(telaos_sim PRIVATE SIM_NATIVE_RUNTIME=1)
+else()
   target_link_options(telaos_sim PRIVATE -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free)
   target_compile_options(telaos_sim PRIVATE -fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free)
 endif()
 
 if(WIN32)
+  enable_language(RC)
+  target_sources(telaos_sim PRIVATE sim_windows.rc sim_win_menu.cpp)
+  set_property(SOURCE sim_windows.rc PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/sim_windows.manifest")
+  target_link_libraries(telaos_sim PRIVATE shell32 ole32 uuid comctl32 comdlg32)
   set(TELA_TIME_SYMBOL _time64)
 else()
   set(TELA_TIME_SYMBOL time)
 endif()
-target_compile_definitions(telaos_sim PRIVATE TELA_TIME_WRAPPER=__wrap_${TELA_TIME_SYMBOL})
-target_link_options(telaos_sim PRIVATE -Wl,--wrap=${TELA_TIME_SYMBOL})
-# Functions bound at start, not on their first call: the lazy binding of the dynamic linker saves
-# the CPU's whole register state on the stack it runs on (2.5 KB), the firmware's (sim_stack.h).
-# The C++ library is linked in for that too: its own calls into the C library would bind lazily
-target_link_options(telaos_sim PRIVATE -static-libstdc++ -static-libgcc)
-if(NOT WIN32)
-  target_link_options(telaos_sim PRIVATE -Wl,-z,now)
+if(APPLE)
+  # Mach-O has no --wrap. Redirect the firmware and Lua sources that read the clock.
+  foreach(source src/console/console.cpp src/ui/ui_launcher.cpp
+      lib/lua/src/lmathlib.c lib/lua/src/loslib.c lib/lua/src/lstate.c lib/lua/src/ltablib.c)
+    set_property(SOURCE "${TELAOS_DIR}/${source}" APPEND PROPERTY COMPILE_OPTIONS
+      -include "${CMAKE_CURRENT_SOURCE_DIR}/shim/sim_clock_redirect.h")
+  endforeach()
+  target_compile_definitions(telaos_sim PRIVATE TELA_TIME_WRAPPER=tela_sim_time)
+  target_link_options(telaos_sim PRIVATE -Wl,-headerpad_max_install_names)
+else()
+  target_compile_definitions(telaos_sim PRIVATE TELA_TIME_WRAPPER=__wrap_${TELA_TIME_SYMBOL})
+  target_link_options(telaos_sim PRIVATE -Wl,--wrap=${TELA_TIME_SYMBOL})
+  # Lazy linking would save the CPU register state on the bounded firmware stack.
+  target_link_options(telaos_sim PRIVATE -static-libstdc++ -static-libgcc)
+  if(NOT WIN32)
+    target_link_options(telaos_sim PRIVATE -Wl,-z,now)
+  endif()
 endif()
 
 include(CTest)
@@ -161,7 +248,46 @@ if(BUILD_TESTING)
       --out "${CMAKE_CURRENT_BINARY_DIR}/shots/${name}")
     set_tests_properties("${name}" PROPERTIES TIMEOUT 120)
   endforeach()
-  if(NOT TELA_SIM_ASAN)
+  add_test(NAME simulator_storage COMMAND "${CMAKE_COMMAND}"
+    "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/storage-tests"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_storage.cmake")
+  set_tests_properties(simulator_storage PROPERTIES TIMEOUT 60)
+  file(STRINGS "${TELAOS_DIR}/src/hal/display_hal.h" runtime_resolution REGEX "^#define TELA_DISPLAY_CONFIGURE_RESOLUTION ")
+  if(runtime_resolution)
+    add_test(NAME simulator_resolution COMMAND "${CMAKE_COMMAND}"
+      "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/resolution-tests"
+      "-DNATIVE_RUNTIME=${TELA_SIM_NATIVE_RUNTIME}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_resolution.cmake")
+    set_tests_properties(simulator_resolution PROPERTIES TIMEOUT 60)
+  endif()
+  file(STRINGS "${TELAOS_DIR}/src/core/app_manager.h" preview_support REGEX "^#define TELA_APP_PREVIEW ")
+  if(runtime_resolution AND preview_support)
+    add_test(NAME simulator_desktop COMMAND "${CMAKE_COMMAND}"
+      "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/desktop-tests"
+      "-DNATIVE_RUNTIME=${TELA_SIM_NATIVE_RUNTIME}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_desktop.cmake")
+    set_tests_properties(simulator_desktop PROPERTIES TIMEOUT 60)
+    if(TELAOS_DIR STREQUAL TELAOS_DEFAULT)
+      add_test(NAME simulator_keyboard COMMAND "${CMAKE_COMMAND}"
+        "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/keyboard-tests"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_keyboard.cmake")
+      set_tests_properties(simulator_keyboard PROPERTIES TIMEOUT 30)
+      add_test(NAME simulator_pointer COMMAND "${CMAKE_COMMAND}"
+        "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/pointer-tests"
+        "-DNATIVE_RUNTIME=${TELA_SIM_NATIVE_RUNTIME}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_pointer.cmake")
+      set_tests_properties(simulator_pointer PROPERTIES TIMEOUT 60)
+    endif()
+  endif()
+  file(STRINGS "${TELAOS_DIR}/src/ui/ui_launcher.h" launcher_icon_source REGEX "^#define TELA_LAUNCHER_ICON_SOURCE ")
+  if(launcher_icon_source)
+    add_test(NAME simulator_icons COMMAND "${CMAKE_COMMAND}"
+      "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/icon-tests"
+      "-DEMBEDDED_ICONS=${TELA_SIM_EMBEDDED_ICONS}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_icons.cmake")
+    set_tests_properties(simulator_icons PROPERTIES TIMEOUT 60)
+  endif()
+  if(NOT TELA_SIM_NATIVE_RUNTIME)
     add_executable(tela_stack_probe tests/stack_probe.cpp)
     target_include_directories(tela_stack_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(tela_stack_probe PRIVATE -g1)

@@ -48,7 +48,7 @@ extern void (*g_state_change_handler)(const char* var_name, const char* value);
 
 void ui_set_text_internal(const char* id, const char* text);
 void ui_show_page_internal(const char* path);
-int  ui_html_render_internal(const char* html);
+int  ui_html_render_internal(const char* html, bool initializeState = true);
 
 const char* get_state_value(const char* name);
 P::String extractBindVar(const char* bindStr);
@@ -125,7 +125,7 @@ void list_rebuild_from_array(lv_obj_t* list, int elementIdx, const P::String& ar
 // Layout: table/tr/td (recursive child parsing)
 void parse_children(const char *html, int len, lv_obj_t *parent);
 
-// Keyboard close/enter handler (shared between widget_builder and engine)
-void keyboard_event_handler(lv_event_t *e);
+// Shared by pointer focus, keyboard navigation and the script focus() command.
+bool showInputKeyboard(lv_obj_t* field);
 
 #endif // UI_HTML_INTERNAL_H

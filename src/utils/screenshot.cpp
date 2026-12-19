@@ -1,4 +1,5 @@
 #include "utils/screenshot.h"
+#include "hal/display_hal.h"
 #include "hal/device.h"
 #include "utils/log_config.h"
 #include <Arduino.h>
@@ -214,7 +215,7 @@ bool capture(CaptureResult& out, const char* mode, int scale, const char* color)
     LOG_I(Log::UI, "Capture: mode=%s, scale=%d, color=%s", mode, scale, color);
     
     // Allocate full framebuffer
-    uint32_t fullSize = SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(lv_color_t);
+    uint32_t fullSize = display_get_width() * display_get_height() * sizeof(lv_color_t);
     
     uint8_t* fullBuffer = (uint8_t*)heap_caps_malloc(fullSize, MALLOC_CAP_SPIRAM);
     if (!fullBuffer) {
@@ -225,7 +226,7 @@ bool capture(CaptureResult& out, const char* mode, int scale, const char* color)
     // Capture snapshot
     #if LV_USE_SNAPSHOT
     lv_draw_buf_t draw_buf;
-    lv_draw_buf_init(&draw_buf, SCREEN_WIDTH, SCREEN_HEIGHT, LV_COLOR_FORMAT_RGB565,
+    lv_draw_buf_init(&draw_buf, display_get_width(), display_get_height(), LV_COLOR_FORMAT_RGB565,
                      LV_STRIDE_AUTO, fullBuffer, fullSize);
     
     lv_obj_t* scr = lv_scr_act();
@@ -243,7 +244,7 @@ bool capture(CaptureResult& out, const char* mode, int scale, const char* color)
     #endif
     
     // Allocate work buffers
-    uint32_t maxDownscaledSize = SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(lv_color_t);
+    uint32_t maxDownscaledSize = display_get_width() * display_get_height() * sizeof(lv_color_t);
     
     uint8_t* downscaledBuffer = (uint8_t*)heap_caps_malloc(maxDownscaledSize, MALLOC_CAP_SPIRAM);
     uint8_t* colorBuffer = (uint8_t*)heap_caps_malloc(maxDownscaledSize, MALLOC_CAP_SPIRAM);
@@ -288,11 +289,11 @@ bool capture(CaptureResult& out, const char* mode, int scale, const char* color)
     
     if (tinyMode) {
         for (uint32_t s = 2; s <= 32; s++) {
-            outW = SCREEN_WIDTH / s;
-            outH = SCREEN_HEIGHT / s;
+            outW = display_get_width() / s;
+            outH = display_get_height() / s;
             
             downscale((uint16_t*)fullBuffer, (uint16_t*)downscaledBuffer,
-                          SCREEN_WIDTH, SCREEN_HEIGHT, s);
+                          display_get_width(), display_get_height(), s);
             
             colorSize = doConvert((uint16_t*)downscaledBuffer, outW * outH, outW);
             
@@ -315,15 +316,15 @@ bool capture(CaptureResult& out, const char* mode, int scale, const char* color)
         }
     } else {
         if (scale <= 1) {
-            outW = SCREEN_WIDTH;
-            outH = SCREEN_HEIGHT;
+            outW = display_get_width();
+            outH = display_get_height();
             colorSize = doConvert((uint16_t*)fullBuffer, outW * outH, outW);
         } else {
-            outW = SCREEN_WIDTH / scale;
-            outH = SCREEN_HEIGHT / scale;
+            outW = display_get_width() / scale;
+            outH = display_get_height() / scale;
             
             downscale((uint16_t*)fullBuffer, (uint16_t*)downscaledBuffer,
-                          SCREEN_WIDTH, SCREEN_HEIGHT, scale);
+                          display_get_width(), display_get_height(), scale);
             
             colorSize = doConvert((uint16_t*)downscaledBuffer, outW * outH, outW);
         }

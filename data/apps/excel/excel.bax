@@ -21,15 +21,15 @@
 
   <ui default="/main">
     <page id="main">
-      <!-- Formula bar (absolute px) -->
-      <label x="0" y="0" w="480" h="48" bgcolor="#1b5e20"/>
+      <!-- Formula bar -->
+      <label x="0" y="0" w="100%" h="48" bgcolor="#1b5e20"/>
       <label x="5" y="10" color="#a5d6a7" font="16">{cell}</label>
       <label x="38" y="5" w="264" h="38" bgcolor="#2e7d32"/>
       <label x="48" y="10" color="#fff" font="16">{val}</label>
       <button x="336" y="5" onclick="delRow" w="38" h="38" bgcolor="#388e3c" font="32">-</button>
       <label x="389" y="14" w="14" color="#a5d6a7" font="16">{rows}</label>
       <button x="408" y="5" onclick="addRow" w="38" h="38" bgcolor="#388e3c" font="32">+</button>
-      <input id="edit" x="200%" y="0" bind="val" onenter="apply" oninput="onType" w="1" h="1"/>
+      <input id="edit" x="200%" y="0" bind="val" onenter="apply" oninput="onType" data-keyboard="default" w="1" h="1"/>
 
       <!-- Data grid -->
       <table x="0" y="11%" w="100%" h="43%" cellspacing="1" bgcolor="#000">
@@ -287,7 +287,9 @@
     function kAbc() focus("edit") end
     function kDel()
       local v = state.val
-      if #v > 0 then state.val = string.sub(v, 1, -2)
+      local last = utf8.offset(v, -1)
+      if last then
+        state.val = string.sub(v, 1, last - 1)
         if state.cell ~= "" then D[state.cell] = string.upper(state.val); refreshCell(state.cell) end
       end
     end

@@ -231,6 +231,11 @@ int Font::nearest(int requested) {
 }
 
 const lv_font_t* Font::get(int size, bool bold, bool italic) {
+#ifdef TELA_DESKTOP_FONTS
+    const auto* font = desktopFont(size > 0 ? size : SMALL, bold, italic);
+    if (font)
+        return font;
+#endif
     // The nearest size; without its file, the nearest of the four in flash. Of a size, the face
     // asked for; without its file, the nearest there is: bold italic, bold, italic, regular.
     const int want = (bold ? kBold : 0) | (italic ? kItalic : 0);
@@ -250,6 +255,11 @@ namespace {
 // The face of a font get() gives, kBold and kItalic; -1 for any other font or none
 int faceOf(const lv_font_t* font, int& size) {
     if (!font) return -1;
+#ifdef TELA_DESKTOP_FONTS
+    const int desktop = desktopFontFace(font, size);
+    if (desktop >= 0)
+        return desktop;
+#endif
     for (int i = 0; i < kCount; ++i) {
         for (int face = 0; face < kFaces; ++face) {
             if (font == loadedFace(i, face)) {
