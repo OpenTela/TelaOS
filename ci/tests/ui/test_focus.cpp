@@ -26,6 +26,13 @@
 static const char* HTML = R"(
 <app os="1.0">
   <ui default="/main">
+    <group id="forms" default="edit">
+      <page id="edit">
+        <div w="100%" h="100%">
+          <input id="groupInput" x="10" y="10" w="200" h="35"/>
+        </div>
+      </page>
+    </group>
     <page id="main">
       <button id="btn1" x="10" y="10" w="100" h="40" onclick="doNothing">Click</button>
       <input id="inp1" x="10" y="60" w="200" h="35" bind="val1" placeholder="First"/>
@@ -179,6 +186,29 @@ int main() {
         lv_obj_t* ta = getFocusedTextarea();
         if (ta != nullptr) PASS();
         else FAIL("textarea should be set after Lua focus");
+    }
+
+    TEST("focus inside a group uses the tile as keyboard parent") {
+        g_core.showPage("forms/edit");
+        const bool ok = UI::focusInput("groupInput");
+        const auto& keyboards = g_core.app().keyboards;
+        const bool ownKeyboard = keyboards.size() == 2 && lv_obj_get_parent(keyboards.back()) == g_core.get("forms/edit");
+        if (ok && ownKeyboard)
+            PASS();
+        else
+            FAIL("missing or misplaced keyboard on a tile");
+    }
+
+    TEST("returning to a tile reuses its keyboard") {
+        g_core.showPage("main");
+        const bool dismissed = !g_core.isKeyboardVisible();
+        g_core.showPage("forms/edit");
+        const bool focused = UI::focusInput("groupInput") && g_core.isKeyboardVisible();
+        const bool reused = g_core.app().keyboards.size() == 2;
+        if (dismissed && focused && reused)
+            PASS();
+        else
+            FAIL("page change lost or duplicated the keyboard");
     }
 
     // --- Summary ---

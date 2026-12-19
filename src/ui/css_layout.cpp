@@ -7,7 +7,7 @@
  */
 #include "ui/css_layout.h"
 #include "ui/css_values.h"
-#include "ui_layout.h"  // SCREEN_WIDTH, SCREEN_HEIGHT
+#include "hal/display_hal.h"
 
 #include <algorithm>
 #include <array>
@@ -233,7 +233,7 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em) {
         } else {
             for (size_t k = 0; k < kEdges.size(); ++k) {
                 if (name != kEdges[k]) continue;
-                const int32_t screen = (k == kLeft || k == kRight) ? SCREEN_WIDTH : SCREEN_HEIGHT;
+                const int32_t screen = (k == kLeft || k == kRight) ? display_get_width() : display_get_height();
                 if (cssCoord(value, em, screen, edge[k])) hasEdge[k] = true;
             }
         }

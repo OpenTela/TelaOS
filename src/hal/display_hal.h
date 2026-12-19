@@ -4,18 +4,37 @@
  *
  * Board-independent display initialization and control.
  * Uses Device::inst() for hardware-specific operations.
- * Uses SCREEN_WIDTH / SCREEN_HEIGHT from board_config.h for compile-time constants.
+ * Board builds use the panel dimensions supplied by the build.
  */
 
 #include <lvgl.h>
 
+#ifdef TELAOS_SIM
+#define TELA_DISPLAY_CONFIGURE_RESOLUTION 1
+bool display_configure_resolution(int32_t width, int32_t height);
+#ifdef TELA_SUPPORT_32BPP
+#define TELA_DISPLAY_CONFIGURE_COLOR 1
+bool display_configure_mode(int32_t width, int32_t height, lv_color_format_t format);
+#endif
+int32_t display_get_width();
+int32_t display_get_height();
+#else
+constexpr int32_t display_get_width() { return SCREEN_WIDTH; }
+constexpr int32_t display_get_height() { return SCREEN_HEIGHT; }
+#endif
+
 // Buffer size presets: fractions of screen height (power-of-2 divisors)
 enum DisplayBuffer {
-    BufferMicro   = SCREEN_HEIGHT / 32,   // 1/32 — emergency only
-    BufferSmall   = SCREEN_HEIGHT / 16,   // 1/16 — compact, usable with BLE
-    BufferOptimal = SCREEN_HEIGHT / 8,    // 1/8  — default, LVGL recommended
-    BufferMax     = SCREEN_HEIGHT / 4     // 1/4  — max performance
+    BufferMicro   = 32,  // emergency only
+    BufferSmall   = 16,  // compact, usable with BLE
+    BufferOptimal = 8,   // default, LVGL recommended
+    BufferMax     = 4    // max performance
 };
+
+inline int display_buffer_lines(DisplayBuffer size) {
+    const int lines = display_get_height() / static_cast<int>(size);
+    return lines > 0 ? lines : 1;
+}
 
 // Initialize display hardware + LVGL (board-independent)
 bool display_init();
