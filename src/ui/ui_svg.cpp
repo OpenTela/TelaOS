@@ -61,6 +61,14 @@ struct Numbers {
     bool read(float& x) {
         return next() && cssNumber(text, i, x) && std::abs(x) <= 1000000;
     }
+    bool flag(bool& value) {
+        const auto token = next();
+        if (token != '0' && token != '1')
+            return false;
+        value = token == '1';
+        ++i;
+        return true;
+    }
     bool read(Point& p) { return read(p.x) && read(p.y); }
 };
 
@@ -80,7 +88,68 @@ bool coord(const Attrs& a, const char* key, float& x) {
     return value.empty() || length(value, x);
 }
 
+// Column vectors of the local axes, followed by the translated origin.
+struct Transform {
+    Point x{1, 0}, y{0, 1}, origin;
+
+    Point vector(Point p) const { return x * p.x + y * p.y; }
+    Point map(Point p) const { return vector(p) + origin; }
+    float determinant() const { return x.x * y.y - x.y * y.x; }
+    float scale() const { return std::sqrt(std::max(x.dot(x), y.dot(y))); }
+
+    bool append(const Transform& t) {
+        *this = {vector(t.x), vector(t.y), map(t.origin)};
+        return x.span() <= 1000000 && y.span() <= 1000000 && origin.span() <= 1000000;
+    }
+
+    bool parse(Text list) {
+        Numbers n{list};
+        while (n.next()) {
+            const size_t start = n.i;
+            const size_t end = list.find_first_of("( \n\t\r", start);
+            if (end == list.npos)
+                return false;
+            const auto name = list.substr(start, end - start);
+            n.i = end;
+            if (n.next() != '(')
+                return false;
+            ++n.i;
+            float a[6]{};
+            int count = 0;
+            while (n.next() != ')') {
+                if (count == 6 || !n.read(a[count++]))
+                    return false;
+            }
+            ++n.i;
+            Transform t;
+            if (name == "matrix" && count == 6) {
+                t = {{a[0], a[1]}, {a[2], a[3]}, {a[4], a[5]}};
+            } else if (name == "translate" && (count == 1 || count == 2)) {
+                t.origin = {a[0], a[1]};
+            } else if (name == "scale" && (count == 1 || count == 2)) {
+                t.x.x = a[0];
+                t.y.y = count == 1 ? a[0] : a[1];
+            } else if (name == "rotate" && (count == 1 || count == 3)) {
+                const float angle = std::fmod(a[0], 360.f) * (tau / 360);
+                t.x = {std::cos(angle), std::sin(angle)};
+                t.y = {-t.x.y, t.x.x};
+                const Point pivot{a[1], a[2]};
+                t.origin = pivot - t.vector(pivot);
+            } else if ((name == "skewX" || name == "skewY") && count == 1) {
+                const float slope = std::tan(std::fmod(a[0], 180.f) * (tau / 360));
+                (name == "skewX" ? t.y.x : t.x.y) = slope;
+            } else {
+                return false;
+            }
+            if (!append(t))
+                return false;
+        }
+        return true;
+    }
+};
+
 struct Paint {
+    Transform transform;
     CssColor fill, stroke{0, 0}, color;
     float width = 1;
     bool evenOdd = false;
@@ -117,6 +186,11 @@ struct Paint {
         size_t pos = 0;
         Text name, value;
         while (a.next(pos, name, value)) {
+            if (name == "transform") {
+                if (!transform.parse(value))
+                    return false;
+                continue;
+            }
             if (name != "color" && !property(name, value))
                 return false;
         }
@@ -172,14 +246,15 @@ struct Edge {
 };
 
 struct Path {
-    Viewport view;
+    Transform transform;
+    float scale = 1;
     Edge edges[maxEdges];
     int count = 0;
     Point first, cursor;
 
     bool line(Point p, bool implicit = false) {
-        const Point a = cursor * view.scale + view.origin;
-        const Point b = p * view.scale + view.origin;
+        const Point a = transform.map(cursor);
+        const Point b = transform.map(p);
         if (count == maxEdges || b.span() > 1000000)
             return false;
         if (a.x != b.x || a.y != b.y)
@@ -192,13 +267,13 @@ struct Path {
         if (!line(first, true))
             return false;
         first = cursor = p;
-        return (p * view.scale + view.origin).span() <= 1000000;
+        return transform.map(p).span() <= 1000000;
     }
 
     bool cubic(Point c, Point d, Point end) {
         const auto start = cursor;
         const float span = (start - c).span() + (c - d).span() + (d - end).span();
-        const int steps = int(std::clamp(std::sqrt(span * view.scale) * 2, 4.f, 48.f));
+        const int steps = int(std::clamp(std::sqrt(span * scale) * 2, 4.f, 48.f));
         for (int i = 1; i <= steps; ++i) {
             const float t = float(i) / steps, u = 1 - t;
             const Point p = start * (u*u*u) + c * (3*u*u*t) + d * (3*u*t*t) + end * (t*t*t);
@@ -206,6 +281,47 @@ struct Path {
                 return false;
         }
         return true;
+    }
+
+    // SVG 2, appendix B.2. Map the chord to a unit circle, then choose its centre.
+    bool arc(Point r, float degrees, bool large, bool sweep, Point end) {
+        if (end.x == cursor.x && end.y == cursor.y)
+            return true;
+        if (!r.x || !r.y)
+            return line(end);
+        const float angle = std::fmod(degrees, 360.f) * (tau / 360);
+        const Point x{std::cos(angle), std::sin(angle)}, y{-x.y, x.x};
+        const Point half = (cursor - end) * 0.5f;
+        double rx = std::abs(r.x), ry = std::abs(r.y);
+        double u = half.dot(x) / rx, v = half.dot(y) / ry;
+        double length = std::sqrt(u*u + v*v);
+        if (length > 1) {
+            rx *= length;
+            ry *= length;
+            u /= length;
+            v /= length;
+            length = 1;
+        }
+        if (!length || std::max(rx, ry) > 1000000)
+            return false;
+        const double side = (large == sweep ? -1 : 1) * std::sqrt(1 - length*length);
+        const double cx = side * v / length, cy = -side * u / length;
+        const Point center = (cursor + end) * 0.5f + x * float(rx*cx) + y * float(ry*cy);
+        const float start = std::atan2(float(v - cy), float(u - cx));
+        float span = 2 * std::asin(float(length));
+        if (large)
+            span = tau - span;
+        if (!sweep)
+            span = -span;
+        const float size = float(std::max(rx, ry)) * scale;
+        const int steps = int(std::ceil(std::clamp(std::sqrt(size), 3.f, 24.f) * std::abs(span)));
+        for (int i = 1; i < steps; ++i) {
+            const float a = start + span * i / steps;
+            const auto p = center + x * (float(rx)*std::cos(a)) + y * (float(ry)*std::sin(a));
+            if (!line(p))
+                return false;
+        }
+        return line(end);
     }
 
     bool commands(Text text) {
@@ -244,6 +360,15 @@ struct Path {
                     command = relative ? 'l' : 'L';
                 } else if (!line(p + offset))
                     return false;
+            } else if (op == 'A') {
+                float rotation;
+                bool large, sweep;
+                if (!n.read(a) || !n.read(rotation))
+                    return false;
+                if (!n.flag(large) || !n.flag(sweep) || !n.read(p))
+                    return false;
+                if (!arc(a, rotation, large, sweep, p + offset))
+                    return false;
             } else if (op == 'Q' || op == 'T' || op == 'S' || op == 'C') {
                 if (op == 'Q' || op == 'C') {
                     if (!n.read(a))
@@ -277,6 +402,7 @@ struct Path {
     bool shape(const StartTag& tag) {
         count = 0;
         first = cursor = {};
+        scale = transform.scale();
         const auto& a = tag.attrs;
         const auto& name = tag.name;
         if (name == "path")
@@ -338,7 +464,7 @@ struct Path {
             return false;
         if (r.x <= 0 || r.y <= 0 || !move({p.x + r.x, p.y}))
             return false;
-        const int steps = int(std::clamp(std::sqrt(r.span() * view.scale) * 6, 16.f, 96.f));
+        const int steps = int(std::clamp(std::sqrt(r.span() * scale) * 6, 16.f, 96.f));
         for (int i = 1; i < steps; ++i) {
             const float a = tau * i / steps;
             if (!line({p.x + r.x * std::cos(a), p.y + r.y * std::sin(a)}))
@@ -366,6 +492,7 @@ void blend(uint32_t& dst, CssColor paint, unsigned coverage) {
 
 struct Raster {
     Path path;
+    Paint paints[5];
     struct Crossing { float x; int winding; };
     Crossing hits[maxEdges];
     uint8_t samples[maxSide * 2];
@@ -395,28 +522,29 @@ struct Raster {
     }
 
     // Union the segments first so overlapping round joins keep the stroke's opacity.
-    bool strokeRow(float y, int width, float radius) {
+    bool strokeRow(float y, int width, float radius, Point margin, const Transform& inverse) {
         for (int i = 0; i < path.count; ++i) {
             const auto& e = path.edges[i];
             if (e.implicit)
                 continue;
-            const float low = std::min(e.a.y, e.b.y) - radius;
-            const float high = std::max(e.a.y, e.b.y) + radius;
+            const float low = std::min(e.a.y, e.b.y) - margin.y;
+            const float high = std::max(e.a.y, e.b.y) + margin.y;
             if (y < low || y > high)
                 continue;
-            const Point d = e.b - e.a;
+            // Measure distances in the path's own coordinates, even under shear.
+            const Point d = inverse.vector(e.b - e.a);
             const float size = d.dot(d);
             if (size < 1e-10f)
                 continue;
-            const float start = std::min(e.a.x, e.b.x) - radius;
-            const float end = std::max(e.a.x, e.b.x) + radius;
+            const float start = std::min(e.a.x, e.b.x) - margin.x;
+            const float end = std::max(e.a.x, e.b.x) + margin.x;
             const int left = std::clamp(int(start * 2), 0, width * 2);
             const int right = std::clamp(int(end * 2 + 1), 0, width * 2);
             budget -= right - left;
             if (budget < 0)
                 return false;
             for (int x = left; x < right; ++x) {
-                const Point p = Point{x * 0.5f + 0.25f, y} - e.a;
+                const Point p = inverse.vector(Point{x * 0.5f + 0.25f, y} - e.a);
                 const auto delta = p - d * std::clamp(p.dot(d) / size, 0.f, 1.f);
                 if (delta.dot(delta) <= radius * radius)
                     samples[x] = 1;
@@ -427,9 +555,20 @@ struct Raster {
 
     bool draw(Bitmap& bitmap, const Paint& paint, bool stroke) {
         const auto color = stroke ? paint.stroke : paint.fill;
-        const float radius = std::min(paint.width * path.view.scale / 2, 2000000.f);
+        const float radius = paint.width / 2;
         if (!color.alpha || !path.count || (stroke && !radius))
             return true;
+        Point margin;
+        Transform inverse;
+        if (stroke) {
+            const auto& t = path.transform;
+            const float k = 1 / t.determinant();
+            inverse.x = {t.y.y * k, -t.x.y * k};
+            inverse.y = {-t.y.x * k, t.x.x * k};
+            const Point dx{t.x.x, t.y.x}, dy{t.x.y, t.y.y};
+            margin.x = std::min(radius * std::sqrt(dx.dot(dx)), 2000000.f);
+            margin.y = std::min(radius * std::sqrt(dy.dot(dy)), 2000000.f);
+        }
         const int w = bitmap.width;
         budget -= bitmap.height * (w + path.count) * 2;
         if (budget < 0)
@@ -441,7 +580,7 @@ struct Raster {
                 const float sy = y + row * 0.5f + 0.25f;
                 if (!stroke)
                     fillRow(sy, w, paint.evenOdd);
-                else if (!strokeRow(sy, w, radius))
+                else if (!strokeRow(sy, w, radius, margin, inverse))
                     return false;
                 for (int x = 0; x < w; ++x)
                     coverage[x] += samples[2*x] + samples[2*x+1];
@@ -457,7 +596,6 @@ struct Raster {
     bool render(Bitmap& bitmap, Text source, const Paint& base) {
         TagReader reader(source);
         StartTag tag;
-        Paint paints[5];
         paints[0] = base;
         int depth = 0, shapes = 0;
         while (!reader.done()) {
@@ -489,7 +627,13 @@ struct Raster {
                 paints[++depth] = paint;
                 continue;
             }
-            if (++shapes > 64 || !path.shape(tag))
+            path.transform = paint.transform;
+            if (++shapes > 64)
+                return false;
+            // A singular transform suppresses this shape, not its siblings.
+            if (std::abs(path.transform.determinant()) < 1e-20f)
+                continue;
+            if (!path.shape(tag))
                 return false;
             if (!draw(bitmap, paint, false) || !draw(bitmap, paint, true))
                 return false;
@@ -513,7 +657,11 @@ lv_obj_t* create(lv_obj_t* parent, Text attributes, Text source) {
     base.color.rgb = lv_color_to_u32(lv_obj_get_style_text_color(parent, LV_PART_MAIN)) & 0xffffff;
     if (!bitmap || !raster || !base.apply(attrs))
         return nullptr;
-    if (!raster->path.view.init(attrs, *bitmap))
+    Viewport view;
+    if (!view.init(attrs, *bitmap))
+        return nullptr;
+    const Transform viewport{{view.scale, 0}, {0, view.scale}, view.origin};
+    if (!base.transform.append(viewport))
         return nullptr;
     if (!raster->render(*bitmap, source, base))
         return nullptr;
