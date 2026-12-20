@@ -31,7 +31,7 @@ file(WRITE "${dir}/Проба.HTML" [=[
 <LINK REL=stylesheet HREF="./theme.css?v=1">
 <link rel="stylesheet" href="../outside.css">
 <style>#inline { display: none; }</style>
-<script>error('not Lua')</script></HEAD>
+<script type="text/lua">error('not Lua')</script></HEAD>
 <BODY><H1 ID=title>HTML &amp; CSS</H1>
 <p id=external>External</p><p id=inline>Inline</p><p id=safe>{literal}</p>
 <img id="icon" src="images/Icon.png#test" alt="missing">
@@ -42,3 +42,61 @@ check_document(board "${dir}/Проба.HTML"
 
 file(WRITE "${dir}/fragment.HtM" "<title>Hidden</title><p id='text'>Привет</p>")
 check_document(desktop "${dir}/fragment.HtM" "expect @text \"Привет\"" --desktop-scale 150 ${memory_options})
+
+set(counter "${CMAKE_CURRENT_LIST_DIR}/counter.html")
+if(NOT JAVASCRIPT)
+  check_document(static "${counter}" "expect @status \"JavaScript отключён\"; tap @plus; expect @count 0")
+  return()
+endif()
+check_document(counter "${counter}" [=[
+expect @status "JavaScript работает"
+tap @plus; tap @plus; expect @count 2; tap @reset; expect @count 0
+> app launch dom_tags
+wait 800; scroll @btn; tap @btn; wait 200
+expect @btn Tapped; expect @readTap "read: BUTTON tap"]=]
+  --extra-data "${CMAKE_CURRENT_LIST_DIR}/fixtures")
+file(WRITE "${dir}/local.js" "order += 'B';")
+file(WRITE "${root}/outside.js" "order += 'outside';")
+file(WRITE "${dir}/events.htm" [=[
+<!doctype html>
+<script>let order = 'A';</script>
+<SCRIPT SRC="local.js?v=3">order += 'ignored';</SCRIPT>
+<script src="../outside.js"></script>
+<script type="application/json">order += 'json';</script>
+<script language="lua">order += 'lua';</script>
+<script type="module">order += 'module';</script>
+<template><script>order += 'template';</script></template>
+<noscript><script>order += 'noscript';</script></noscript>
+<p id="result">initial</p>
+<button id="test">Click</button>
+<script type="text/javascript">
+  const result = document.getElementById('result');
+  document.addEventListener('DOMContentLoaded', () => {
+    result.textContent = order + 'C';
+    const button = document.querySelectorAll('button')[0];
+    button.addEventListener('click', event => {
+      if (event.currentTarget !== button) throw Error('unstable element');
+      result.classList.add('done');
+      result.style.color = 'red';
+      result.setAttribute('data-ok', 'yes');
+      if (result.getAttribute('data-ok') === 'yes' && result.classList.contains('done'))
+        result.textContent += 'D';
+    }, {once: true});
+  });
+</script>
+]=])
+check_document(events "${dir}/events.htm" "expect @result ABC; tap @test; tap @test; expect @result ABCD")
+
+file(WRITE "${dir}/inline.html" [=[
+<input id="field" value="hello" oninput="this.value = 'recursive'">
+<button id="submit" onclick="const field = document.getElementById('field'); field.value += '!'; this.textContent = field.value">Click</button>
+]=])
+check_document(inline "${dir}/inline.html" "tap @submit; expect @submit hello!")
+
+file(WRITE "${dir}/interrupt.html" [=[
+<p id="result">initial</p>
+<script>throw Error('test');</script>
+<script>while (true) {}</script>
+<script>document.getElementById('result').textContent = 'recovered';</script>
+]=])
+check_document(interrupt "${dir}/interrupt.html" "expect @result recovered")

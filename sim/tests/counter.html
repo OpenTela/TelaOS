@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Счётчик</title>
+  <style>
+    body { background: #f3f6ed; color: #233832; margin: 28px; }
+    h1 { font-size: 32px; }
+    #count { font-size: 48px; color: #216454; }
+    button { padding: 12px; background: #216454; color: white; }
+    #status { color: #465850; }
+  </style>
+</head>
+<body>
+  <h1>Счётчик</h1>
+  <p id="count">0</p>
+  <button id="plus">Добавить</button>
+  <button id="reset">Сбросить</button>
+  <p id="status">JavaScript отключён</p>
+  <script>
+    const output = document.getElementById('count');
+    let count = 0;
+    document.querySelector('#plus').addEventListener('click', () => {
+      output.textContent = ++count;
+    });
+    document.getElementById('reset').onclick = () => {
+      count = 0;
+      output.textContent = count;
+    };
+    document.getElementById('status').textContent = 'JavaScript работает';
+  </script>
+</body>
+</html>

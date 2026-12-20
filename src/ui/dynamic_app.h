@@ -88,6 +88,10 @@ public:
     const P::String& defaultPage()      const { return ui_default_page; }
     bool             appReadonly()      const { return app_readonly; }
     bool isHtmlDocument() const { return html_document; }
+#ifdef TELA_HTML_JS
+    P::Array<P::String> documentScripts;
+    bool documentHandlers = false;
+#endif
     void setHtmlDocument(bool enabled) { html_document = enabled; }
     void setAppPath(const P::String& p)           { app_path = p; }
     void setAppVersion(const P::String& v)        { app_version = v; }

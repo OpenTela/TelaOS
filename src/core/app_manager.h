@@ -53,6 +53,9 @@ public:
 #define TELA_HTML_DOCUMENT 1
     bool launchPreview(const P::String& path, bool htmlDocument = false);
 #define TELA_APP_RELAYOUT 1
+#ifdef TELA_HTML_JS
+    bool hasDocumentScript() const { return m_scriptEngine && !m_scriptMgr; }
+#endif
     void relayout(const char* html);
 #define TELA_PAGE_INPUT 1
     void stepLauncherPage(int delta) { m_launcher.stepPage(delta); }

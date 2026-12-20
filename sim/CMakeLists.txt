@@ -28,6 +28,7 @@ option(TELA_SIM_ASAN "Build with AddressSanitizer and UBSan" OFF)
 option(TELA_SIM_NATIVE_RUNTIME "Use the host stack and allocator instead of the board's limits" ${APPLE})
 option(TELA_SIM_32BPP "Support XRGB8888 in the simulator display" ON)
 option(TELA_SIM_EMBEDDED_ICONS "Include the firmware's embedded RGB565 launcher icons" ON)
+option(TELA_SIM_JS "Run JavaScript in trusted local HTML documents using QuickJS-NG" OFF)
 if(TELA_SIM_ASAN)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address,undefined)
@@ -119,6 +120,9 @@ set(SIM_SRC
 set_source_files_properties(${SIM_SRC} PROPERTIES COMPILE_OPTIONS "-Werror=misleading-indentation")
 
 add_executable(telaos_sim ${TELA_SRC} ${SIM_SRC} third_party/tlsf/tlsf.c)
+if(TELA_SIM_JS AND EXISTS "${TELAOS_DIR}/src/engines/js/js_engine.h")
+  include(javascript.cmake)
+endif()
 
 # Use the firmware checkout's flash layout in the statistics window.
 set(TELA_PARTITION_FILE "${TELAOS_DIR}/partitions.csv")
@@ -270,6 +274,7 @@ if(BUILD_TESTING)
     if(TELAOS_DIR STREQUAL TELAOS_DEFAULT)
       add_test(NAME simulator_html_document COMMAND "${CMAKE_COMMAND}"
         "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/html-tests"
+        "-DJAVASCRIPT=${TELA_SIM_JS}"
         "-DNATIVE_RUNTIME=${TELA_SIM_NATIVE_RUNTIME}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_html_document.cmake")
       set_tests_properties(simulator_html_document PROPERTIES TIMEOUT 60)

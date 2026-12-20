@@ -15,6 +15,9 @@
 #include "engines/lua/lua_engine.h"
 #include "engines/lua/lua_system.h"
 #include "engines/bf/bf_engine.h"
+#ifdef TELA_HTML_JS
+#include "engines/js/js_engine.h"
+#endif
 #include "utils/log_config.h"
 #include "utils/memory_manager.h"
 #include "_generated_icons.h"
@@ -923,7 +926,17 @@ bool Manager::loadApp(const P::String& path, bool htmlDocument) {
     display_unlock();
     
     const char* scriptCode = g_core.scriptCode();
-    if (scriptCode && scriptCode[0]) {
+    if (htmlDocument) {
+#ifdef TELA_HTML_JS
+        auto& app = g_core.app();
+        if (app.documentHandlers || !app.documentScripts.empty()) {
+            m_scriptEngine = std::make_unique<JsEngine>();
+            if (!m_scriptEngine->init())
+                m_scriptEngine.reset();
+            app.documentScripts.clear();
+        }
+#endif
+    } else if (scriptCode && scriptCode[0]) {
         const char* lang = g_core.scriptLang();
         
         if (lang && strcmp(lang, "brainfuck") == 0) {

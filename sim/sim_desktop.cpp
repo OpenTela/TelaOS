@@ -280,6 +280,10 @@ bool Desktop::applyDisplay(bool running, WindowCommand change) {
     if (running && rebuild) {
         const auto& manager = App::Manager::instance();
         if (!manager.inLauncher()) {
+#ifdef TELA_HTML_JS
+            if (manager.hasDocumentScript())
+                return false;
+#endif
             // The Lua DOM handles belong to this exact tree. Never silently
             // invalidate them or restart the application on a display change.
             if (LuaDom::hasIssuedHandles() || manager.currentApp().empty())

@@ -1,11 +1,11 @@
-# DOM v0.6
+# DOM v0.7
 
-DOM в TelaOS: элементы приложения для его скрипта на Lua — так, как браузер даёт их JavaScript.
-Браузер без JS — всё остальное должно быть: HTML (`docs/HTML_TAGS.md`), CSS (`docs/CSS.md`)
-и DOM.
+Общее дерево элементов TelaOS доступно из Lua в BAX и из JavaScript в локальном HTML
+при включённой опции `TELA_SIM_JS`.
 
 ## Changelog
 
+- **v0.7** — Первая привязка JavaScript к `UI::Dom` для HTML в симуляторе.
 - **v0.6**: Дерево: `document:createElement`, `appendChild`, `insertBefore`, `removeChild`; к ним
   `el.parentElement`. Новый элемент строится так, как его построила бы разметка; вынутый ждёт
   скрытым и возвращается таким, каким был. Работает 20 из 20.
@@ -26,6 +26,22 @@ DOM в TelaOS: элементы приложения для его скрипт�
   `setAttribute` делает то, что атрибут делает в разметке: `hidden`, `disabled`, `checked`, `value`…
 
 ---
+
+## JavaScript в HTML
+
+[Пример со счётчиком](../sim/tests/counter.html) использует отдельный контекст QuickJS
+для каждого открытия документа. После выполнения скриптов приходят `DOMContentLoaded`
+на `document` и `load` на `window`. Сообщения `console.log`, `warn` и `error` идут в журнал симулятора.
+
+- Поиск через `document.getElementById`, `querySelector` и `querySelectorAll` (возвращает массив).
+  У элемента есть оба метода поиска по селектору. Повторный поиск даёт тот же объект.
+- Доступны `textContent`, `value`, `id` и `tagName` (последние два для чтения), атрибуты,
+  `className`, `classList` и отдельные свойства `style`.
+- Обработчики `click`, `input`, `change`, `focus`, `blur` задаются атрибутами HTML,
+  свойствами вроде `onclick` или через `addEventListener` и `removeEventListener`.
+  Есть `target`, `currentTarget`, `preventDefault()` и `stopPropagation()`.
+- В этой привязке пока нет изменения структуры дерева, таймеров и загрузки по сети.
+  Полный список методов ниже относится к Lua.
 
 ## Как это выглядит
 

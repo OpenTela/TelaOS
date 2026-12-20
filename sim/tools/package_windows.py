@@ -72,6 +72,9 @@ def runtime_dlls(executable, runtime_bins, system, objdump):
 
 def package_files(executable, data, runtime_bins, system, objdump):
     files = {EXECUTABLE: executable, "LICENSE": ROOT / "LICENSE"}
+    js_license = executable.parent / "QuickJS-LICENSE.txt"
+    if js_license.is_file():
+        files["licenses/QuickJS-LICENSE.txt"] = js_license
     for library in runtime_dlls(executable, runtime_bins, system, objdump):
         files[library.name] = library
         for pattern, package in RUNTIME_LICENSES.items():

@@ -3429,6 +3429,52 @@ void linkStylesheet(std::string_view rel, std::string_view href, std::string_vie
 
 namespace {
 
+#ifdef TELA_HTML_JS
+bool classicScript(std::string_view attrs) {
+    std::string_view value;
+    const bool typed = UI::Css::findAttr(attrs, "type", value);
+    if (!typed)
+        UI::Css::findAttr(attrs, "language", value);
+    auto kind = UI::Css::trim(value);
+    for (auto& ch : kind) {
+        if (ch >= 'A' && ch <= 'Z')
+            ch += 'a' - 'A';
+    }
+    if (kind.empty())
+        return true;
+    if (!typed)
+        return kind == "javascript" || kind == "ecmascript";
+    return kind == "text/javascript" || kind == "application/javascript" ||
+           kind == "text/ecmascript" || kind == "application/ecmascript";
+}
+
+void collectScript(std::string_view attrs, std::string_view source) {
+    if (!classicScript(attrs))
+        return;
+    auto& scripts = g_core.app().documentScripts;
+    constexpr size_t kMaxSource = 256 * 1024;
+    size_t available = kMaxSource;
+    for (const auto& script : scripts)
+        available -= script.size();
+    if (scripts.size() >= 32 || !available)
+        return;
+    std::string_view url;
+    if (UI::Css::findAttr(attrs, "src", url)) {
+        const auto path = resolve_resource_path(P::String(url));
+        if (path.empty() || !LittleFS.exists(path.c_str()))
+            return;
+        File file = LittleFS.open(path.c_str(), "r");
+        if (!file || file.size() > available)
+            return;
+        P::String code(file.size(), '\0');
+        code.resize(file.readBytes(code.data(), code.size()));
+        scripts.push_back(std::move(code));
+    } else if (!source.empty() && source.size() <= available) {
+        scripts.emplace_back(source);
+    }
+}
+#endif
+
 // HTML attribute names are case insensitive. Preserve values (including case
 // in filenames) and keep application event handlers and bindings out of HTML.
 void documentAttrs(P::String& out, std::string_view attrs) {
@@ -3437,10 +3483,26 @@ void documentAttrs(P::String& out, std::string_view attrs) {
     std::string_view name, value;
     while (attributes.next(pos, name, value)) {
         const auto key = lower(P::String(name));
-        if (key.compare(0, 2, "on") == 0 || key == "bind")
+        if (key == "bind")
             continue;
-        out += ' ';
-        out += key;
+        if (key.compare(0, 2, "on") == 0) {
+#ifdef TELA_HTML_JS
+            // Keep JS handlers away from the widget builders' Lua callbacks.
+            static constexpr const char* events[] = {"onclick", "oninput", "onchange", "onfocus", "onblur", "onload"};
+            if (!oneOf(key, events) || value.empty())
+                continue;
+            g_core.app().documentHandlers = true;
+            out += " data-tela-js-";
+            out += key;
+#else
+            continue;
+#endif
+        } else {
+            if (key.compare(0, 13, "data-tela-js-") == 0)
+                continue;  // never turn a page's own data attributes into code
+            out += ' ';
+            out += key;
+        }
         if (value.data()) {
             const char* after = name.data() + name.size();
             out.append(after, attrs.data() + pos - after);
@@ -3504,6 +3566,12 @@ bool documentWrapper(std::string_view name) {
         }
         p = t.next;
         const auto name = std::string_view(t.name);
+        if (name == "template" || name == "noscript") {
+            const auto* start = t.next;
+            readTag(t.src, end, t);
+            p = t.next == start ? end : t.next;
+            continue;
+        }
         if (name == "html" || name == "body") {
             documentAttrs(name == "html" ? doc.htmlAttrs : doc.bodyAttrs, rawAttrs(t));
             continue;
@@ -3526,6 +3594,10 @@ bool documentWrapper(std::string_view name) {
             p = gt ? gt + 1 : end;
             if (name == "style")
                 parseStyleTag(t);
+#ifdef TELA_HTML_JS
+            if (name == "script")
+                collectScript(rawAttrs(t), {t.cstart, static_cast<size_t>(t.cend - t.cstart)});
+#endif
             if (name == "script" || name == "title" || name == "style")
                 continue;
         }

@@ -84,7 +84,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: &native_simulator_checks |
-          cmake -S sim -B build/sim -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S sim -B build/sim -G Ninja -DCMAKE_BUILD_TYPE=Release -DTELA_SIM_JS=ON
           cmake --build build/sim
           ctest --test-dir build/sim --output-on-failure
           python3 -X utf8 -m unittest discover -s sim/tools -p 'test_*.py'
