@@ -1,15 +1,46 @@
 """Exercise the real HTTP transport, scripts and WebView against a local origin."""
 import base64
 import os
+import struct
 from contextlib import ExitStack
 import subprocess
 import sys
 import tempfile
 import threading
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from sim_screens import read_png
+
 requests = []
+
+
+def stripes():
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    row = b"\0" + b"\xff\0\0\xff" * 8 + b"\0\xff\0\x80" * 8 + b"\xff\xff\xff\0" * 8
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 24, 16, 8, 6, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(row * 16)) + chunk(b"IEND", b""))
+
+
+PICTURES = """<body style="margin:0;background:#0000ff">
+<img id="png" src="stripes.png" width="72" height="48" alt="missing"><img
+id="narrow" src="stripes.png" width="12"><p id="done">Ready</p></body>"""
+
+
+def check_pixels(path, probes):
+    width, _, pixels = read_png(path)
+    errors = []
+    for x, y, color in probes:
+        start = 3 * (width * y + x)
+        actual = pixels[start:start + 3]
+        if max(abs(a - b) for a, b in zip(actual, bytes.fromhex(color))) > 9:
+            errors.append(f"{path.stem} ({x},{y}) #{actual.hex()}, expected #{color}")
+    if errors:
+        raise AssertionError(", ".join(errors))
 
 
 class Site(BaseHTTPRequestHandler):
@@ -79,6 +110,10 @@ class Site(BaseHTTPRequestHandler):
             self.wfile.write(b'window.peer="peer"' if self.path == "/other.js" else b'Y')
         elif self.path == "/dir/style.css":
             self.send(b'#title{width:123px}', mime="text/css")
+        elif self.path == "/pictures":
+            self.send(PICTURES.encode())
+        elif self.path == "/stripes.png":
+            self.send(stripes(), mime="image/png")
         elif self.path == "/image.png":
             self.send(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), mime="image/png")
         elif self.path == "/dir/second":
@@ -93,7 +128,7 @@ class Site(BaseHTTPRequestHandler):
         self.send(self.rfile.read(int(self.headers['Content-Length'])), 201, "text/plain")
 
 
-def check(path, content, steps):
+def check(path, content, steps, extra=()):
     if content is not None:
         path.write_text(content.replace("ORIGIN", origin), encoding="utf-8")
         source = path
@@ -101,7 +136,7 @@ def check(path, content, steps):
         source = Path(__file__).resolve().parents[2] / "data/apps/web/web.bax"
     script = path.with_suffix(".sim")
     script.write_text(steps.replace("; ", "\n") + "\nshot page\nquit\n", encoding="utf-8")
-    result = subprocess.run([exe, "--ephemeral", "--open", source, "--screen", "480x480",
+    result = subprocess.run([exe, "--ephemeral", *extra, "--open", source, "--screen", "480x480",
                              "--script", script, "--out", path.parent / path.stem],
                             env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
                                      NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"),
@@ -125,6 +160,16 @@ if __name__ == "__main__":
         threading.Thread(target=second.serve_forever, daemon=True).start()
         cleanup.callback(second.shutdown)
         folder = Path(tmp)
+        (folder / "stripes.png").write_bytes(stripes())
+        check(folder / "local.html", PICTURES, "waitfor @done Ready 5000; expect @png :w 72; expect @narrow :h 8",
+              ("--color-depth", "16"))
+        check(folder / "pictures.bax", """
+          <app title="Pictures"><ui default="/main"><page id="main">
+            <webview id="a" w="100%" h="100%" network="true" src="ORIGIN/pictures"/>
+          </page></ui></app>""", "waitfor @a::done Ready 5000; expect @a::png :w 72; expect @a::narrow :h 8")
+        for name in ("local", "pictures"):
+            check_pixels(folder / name / "page.png", [(10, 8, "ff0000"), (35, 25, "00807f"),
+                                                      (60, 25, "0000ff"), (10, 40, "ff0000")])
         if js == "ON":
             check(folder / "fetch.html", """
               <p id="result">start</p><script>

@@ -2663,7 +2663,7 @@ struct ListEntry {
     if (const P::String alt = attr(t, "alt"); !alt.empty()) a += " alt=\"" + alt + "\"";  // shown if the file is not there
     if (!id.empty()) a += " id=\"" + id + "\"";
     UI::Dom::As as(t.name, rawAttrs(t));  // for scripts it stays the <img> it is
-    create_image(a.c_str(), a.c_str() + a.size(), parent);
+    create_image(a.c_str(), a.c_str() + a.size(), parent, true);
 }
 
 [[gnu::noinline]] void preElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {

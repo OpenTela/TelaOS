@@ -1528,8 +1528,29 @@ static bool image_exists(const char* lvglPath) {
 #endif
 }
 
-// Image element - displays PNG image with optional click handler
-void create_image(const char *astart, const char *aend, lv_obj_t *parent) {
+#ifndef LVGL_MOCK_ENABLED
+// HTML sizes the pixels as well as the box. Keep native <image> alignment unchanged.
+static void sizeHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h) {
+    if ((w <= 0 && h <= 0) || w > 4096 || h > 4096)
+        return;
+    const auto* src = lv_image_get_src(img);
+    lv_image_header_t info{};
+    const bool decoded = src && lv_image_decoder_get_info(src, &info) == LV_RESULT_OK;
+    if (!decoded || !info.w || !info.h)
+        return;
+    if (w <= 0)
+        w = std::clamp<int32_t>((h * info.w + info.h / 2) / info.h, 1, 4096);
+    if (h <= 0)
+        h = std::clamp<int32_t>((w * info.h + info.w / 2) / info.w, 1, 4096);
+    lv_obj_set_size(img, w, h);
+    if (w == info.w && h == info.h)
+        return;
+    lv_obj_update_layout(img);
+    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_STRETCH);
+}
+#endif
+
+void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool html) {
     auto attrs = parseCommonAttrs(astart, aend);
     auto src = getAttr(astart, aend, "src");
     auto onclick = getAttr(astart, aend, "onclick");
@@ -1563,6 +1584,10 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent) {
         img = widget.handle;
     }
     
+#ifndef LVGL_MOCK_ENABLED
+    if (html && lv_obj_check_type(img, &lv_image_class))
+        sizeHtmlImage(img, w, h);
+#endif
     UI::Dom::element(img, "image", std::string_view(astart, static_cast<size_t>(aend - astart)));  // no CSS, still an element
 
     if (align == "center") {
