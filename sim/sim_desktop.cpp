@@ -280,7 +280,7 @@ bool Desktop::applyDisplay(bool running, WindowCommand change) {
     if (running && rebuild) {
         const auto& manager = App::Manager::instance();
         if (!manager.inLauncher()) {
-#ifdef TELA_HTML_JS
+#if TELA_SUPPORT_JS
             if (manager.hasDocumentScript())
                 return false;
 #endif

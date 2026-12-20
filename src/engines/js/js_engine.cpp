@@ -1,9 +1,12 @@
-#ifdef TELA_HTML_JS
+#include "core/script_features.h"
+#if TELA_SUPPORT_JS
 #include "engines/js/js_engine.h"
 #include "core/core.h"
+#include <esp_heap_caps.h>
 #include <lvgl.h>
 #include <quickjs.h>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 
@@ -13,6 +16,51 @@ using Clock = std::chrono::steady_clock;
 JsEngine* active = nullptr;  // Dom dispatches events for one active tree.
 Clock::time_point deadline;
 constexpr auto kTimeSlice = std::chrono::milliseconds(200);
+
+// newlib does not supply malloc_usable_size to QuickJS. Keep the requested
+// size with each allocation so the VM enforces its limit on every target.
+struct alignas(std::max_align_t) Block {
+    size_t size;
+};
+
+void release(void*, void* ptr) {
+    if (ptr)
+        heap_caps_free(static_cast<Block*>(ptr) - 1);
+}
+
+void* resize(void*, void* ptr, size_t size) {
+    if (!size) {
+        release(nullptr, ptr);
+        return nullptr;
+    }
+    if (size > ScriptFeatures::jsHeap)
+        return nullptr;
+    auto* old = ptr ? static_cast<Block*>(ptr) - 1 : nullptr;
+    auto* block = static_cast<Block*>(heap_caps_realloc(old, size + sizeof(Block), MALLOC_CAP_SPIRAM));
+    if (!block)
+        return nullptr;
+    block->size = size;
+    return block + 1;
+}
+
+void* allocate(void*, size_t size) {
+    return resize(nullptr, nullptr, size);
+}
+
+void* zeroed(void*, size_t count, size_t size) {
+    if (!size || count > ScriptFeatures::jsHeap / size)
+        return nullptr;
+    void* ptr = allocate(nullptr, count * size);
+    if (ptr)
+        std::memset(ptr, 0, count * size);
+    return ptr;
+}
+
+size_t usable(const void* ptr) {
+    return ptr ? (static_cast<const Block*>(ptr) - 1)->size : 0;
+}
+
+constexpr JSMallocFunctions memory{zeroed, allocate, release, resize, usable};
 
 // A programmatic change (e.g. input.value) may synchronously trigger LVGL.
 // It must not re-enter the VM or reset the current script's deadline.
@@ -171,26 +219,22 @@ int invoke(JSContext* ctx, const char* name, int count, JSValue* args) {
 }  // namespace
 
 bool JsEngine::init() {
-    bool ready = false;
-    runJsTask([&] {
-        runtime_ = JS_NewRuntime();
-        if (!runtime_)
-            return;
-        JS_SetMemoryLimit(runtime_, 8 * 1024 * 1024);
-        JS_SetMaxStackSize(runtime_, 256 * 1024);
-        context_ = JS_NewContext(runtime_);
-        if (!context_)
-            return;
-        JS_SetInterruptHandler(runtime_, interrupt, nullptr);
-        auto global = JS_GetGlobalObject(context_);
-        JS_SetPropertyStr(context_, global, "__dom", JS_NewCFunction(context_, domCall, "__dom", 4));
-        JS_FreeValue(context_, global);
-        static constexpr char bindings[] =
+    runtime_ = JS_NewRuntime2(&memory, nullptr);
+    if (!runtime_)
+        return false;
+    JS_SetMemoryLimit(runtime_, ScriptFeatures::jsHeap);
+    JS_SetMaxStackSize(runtime_, ScriptFeatures::jsStack);
+    context_ = JS_NewContext(runtime_);
+    if (!context_)
+        return false;
+    JS_SetInterruptHandler(runtime_, interrupt, nullptr);
+    auto global = JS_GetGlobalObject(context_);
+    JS_SetPropertyStr(context_, global, "__dom", JS_NewCFunction(context_, domCall, "__dom", 4));
+    JS_FreeValue(context_, global);
+    static constexpr char bindings[] =
 #include "js_dom.inc"
-        ;
-        ready = evaluate(context_, bindings, "dom.js");
-    });
-    if (!ready)
+    ;
+    if (!evaluate(context_, bindings, "dom.js"))
         return false;
     active = this;
     Dom::setDispatch(dispatch);
@@ -201,32 +245,26 @@ bool JsEngine::init() {
 }
 
 bool JsEngine::execute(const char* source) {
-    bool ok = false;
-    runJsTask([&] { ok = evaluate(context_, source, "document.js"); });
-    return ok;
+    return evaluate(context_, source, "document.js");
 }
 
 bool JsEngine::call(const char* name) {
-    int result = -1;
-    runJsTask([&] { result = invoke(context_, name, 0, nullptr); });
-    return result >= 0;
+    return invoke(context_, name, 0, nullptr) >= 0;
 }
 
 void JsEngine::dispatch(Dom::Event& e) {
     if (!active || executing)
         return;
-    runJsTask([&] {
-        auto* ctx = active->context_;
-        JSValue args[] = {JS_NewStringLen(ctx, e.type.data(), e.type.size()), JS_NewUint32(ctx, e.target),
-                          JS_NewUint32(ctx, e.currentTarget), JS_NewBool(ctx, e.defaultPrevented)};
-        const int flags = invoke(ctx, "__dispatch", 4, args);
-        for (auto value : args)
-            JS_FreeValue(ctx, value);
-        if (flags >= 0) {
-            e.defaultPrevented |= (flags & 1) != 0;
-            e.stopped |= (flags & 2) != 0;
-        }
-    });
+    auto* ctx = active->context_;
+    JSValue args[] = {JS_NewStringLen(ctx, e.type.data(), e.type.size()), JS_NewUint32(ctx, e.target),
+                      JS_NewUint32(ctx, e.currentTarget), JS_NewBool(ctx, e.defaultPrevented)};
+    const int flags = invoke(ctx, "__dispatch", 4, args);
+    for (auto value : args)
+        JS_FreeValue(ctx, value);
+    if (flags >= 0) {
+        e.defaultPrevented |= (flags & 1) != 0;
+        e.stopped |= (flags & 2) != 0;
+    }
 }
 
 void JsEngine::shutdown() {
@@ -234,13 +272,10 @@ void JsEngine::shutdown() {
         Dom::setDispatch(nullptr);
         active = nullptr;
     }
-    if (!runtime_)
-        return;
-    runJsTask([&] {
-        if (context_)
-            JS_FreeContext(context_);
+    if (context_)
+        JS_FreeContext(context_);
+    if (runtime_)
         JS_FreeRuntime(runtime_);
-    });
     context_ = nullptr;
     runtime_ = nullptr;
 }

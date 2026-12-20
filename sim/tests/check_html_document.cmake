@@ -44,6 +44,73 @@ file(WRITE "${dir}/fragment.HtM" "<title>Hidden</title><p id='text'>Привет
 check_document(desktop "${dir}/fragment.HtM" "expect @text \"Привет\"" --desktop-scale 150 ${memory_options})
 
 set(counter "${CMAKE_CURRENT_LIST_DIR}/counter.html")
+# The firmware path: no host preview. A BAX with an adjacent HTML file must
+# still run Lua. Both languages then take turns on the very same device.
+set(apps "${root}/flash/apps")
+file(MAKE_DIRECTORY "${apps}/counterjs" "${apps}/capability")
+configure_file("${counter}" "${apps}/counterjs/index.html" COPYONLY)
+configure_file("${counter}" "${apps}/capability/index.html" COPYONLY)
+file(WRITE "${apps}/capability/capability.bax" [=[
+<app title="Lua"><ui default="/main"><page id="main">
+  <p id="cap">pending</p>
+  <button id="open" onclick="showCounter">Open</button>
+</page></ui>
+<script>
+document.getElementById("cap").textContent = "Lua " .. tostring(app.supportsJavaScript)
+function showCounter() app.launch("counterjs") end
+</script>
+</app>
+]=])
+if(JAVASCRIPT)
+  set(cap "Lua true")
+  set(clicks 1)
+else()
+  set(cap "Lua false")
+  set(clicks 0)
+endif()
+file(WRITE "${root}/launch.sim" "wait 500
+> app launch capability
+wait 500
+expect @cap \"${cap}\"
+tap @open
+wait 500
+tap @plus
+expect @count ${clicks}
+tree html1
+> app launch capability
+wait 500
+expect @cap \"${cap}\"
+tree lua
+> app launch counterjs
+wait 500
+expect @count 0
+tap @plus
+expect @count ${clicks}
+tree html2
+")
+execute_process(
+  COMMAND "${SIMULATOR}" --headless --ephemeral --extra-data "${root}/flash"
+    --script "${root}/launch.sim" --out "${root}/installed"
+  RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_VARIABLE err TIMEOUT 15
+)
+if(NOT status STREQUAL "0")
+  message(FATAL_ERROR "LittleFS HTML launch (${status})\n${log}\n${err}")
+endif()
+
+if(JAVASCRIPT AND NOT NATIVE_RUNTIME)
+  if(NOT PYTHON)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(PYTHON "${Python3_EXECUTABLE}")
+  endif()
+  execute_process(
+    COMMAND "${PYTHON}" "${CMAKE_CURRENT_LIST_DIR}/../tools/check_js_memory.py" "${root}/installed"
+    RESULT_VARIABLE status
+  )
+  if(NOT status STREQUAL "0")
+    message(FATAL_ERROR "JS memory accounting failed")
+  endif()
+endif()
+
 if(NOT JAVASCRIPT)
   check_document(static "${counter}" "expect @status \"JavaScript отключён\"; tap @plus; expect @count 0")
   return()
@@ -100,3 +167,15 @@ file(WRITE "${dir}/interrupt.html" [=[
 <script>document.getElementById('result').textContent = 'recovered';</script>
 ]=])
 check_document(interrupt "${dir}/interrupt.html" "expect @result recovered")
+
+file(WRITE "${dir}/memory.html" [=[
+<p id="result">initial</p>
+<script>
+  // QuickJS can abort this entire evaluation on OOM, bypassing catch.
+  document.getElementById('result').textContent = 'started';
+  new Uint8Array(2 * 1024 * 1024);
+  document.getElementById('result').textContent = 'unbounded';
+</script>
+<script>document.getElementById('result').textContent += '-alive';</script>
+]=])
+check_document(memory "${dir}/memory.html" "expect @result started-alive")

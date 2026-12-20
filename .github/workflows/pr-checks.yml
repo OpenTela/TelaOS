@@ -84,7 +84,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: &native_simulator_checks |
-          cmake -S sim -B build/sim -G Ninja -DCMAKE_BUILD_TYPE=Release -DTELA_SIM_JS=ON
+          cmake -S sim -B build/sim -G Ninja -DCMAKE_BUILD_TYPE=Release -DTELA_SUPPORT_JS=ON
           cmake --build build/sim
           ctest --test-dir build/sim --output-on-failure
           python3 -X utf8 -m unittest discover -s sim/tools -p 'test_*.py'
@@ -145,7 +145,7 @@ jobs:
         run: python3 .github/scripts/style_check.py --base HEAD^1 .
 
   firmware:
-    name: Firmware (${{ matrix.board }})
+    name: Firmware (${{ matrix.board }}, JS ${{ matrix.js }})
     if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -154,7 +154,10 @@ jobs:
       matrix:
         # esp8048w550 is left out: its panel code sets num_fbs and bounce_buffer_size_px,
         # which ESP-IDF 4.4 (espressif32@6.12.0) does not have
-        board: [esp4848s040, twatch2020]
+        include:
+          - {board: esp4848s040, js: '0'}
+          - {board: esp4848s040, js: '1'}
+          - {board: twatch2020, js: '0'}
     steps:
       - uses: actions/checkout@v6
       - name: PlatformIO packages
@@ -170,7 +173,22 @@ jobs:
           echo "$HOME/pio/bin" >> "$GITHUB_PATH"
       - name: Build
         shell: bash
+        env:
+          TELA_SUPPORT_JS: ${{ matrix.js }}
         run: pio run -e "${{ matrix.board }}" 2>&1 | tee build.log
+      - name: Check linked JavaScript capability
+        shell: bash
+        run: |
+          elf=".pio/build/${{ matrix.board }}/firmware.elf"
+          nm "$elf" > symbols.txt
+          grep -q ' lua_newstate$' symbols.txt
+          if [[ '${{ matrix.js }}' == '1' ]]; then
+            grep -q ' JS_NewRuntime2$' symbols.txt
+            grep -q ' JS_Eval$' symbols.txt
+          elif grep -q ' JS_NewRuntime2$' symbols.txt; then
+            echo "Unexpected JavaScript VM in the Lua-only build"
+            exit 1
+          fi
       - name: Size in the job summary
         if: always()
         shell: bash

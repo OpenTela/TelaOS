@@ -3429,7 +3429,7 @@ void linkStylesheet(std::string_view rel, std::string_view href, std::string_vie
 
 namespace {
 
-#ifdef TELA_HTML_JS
+#if TELA_SUPPORT_JS
 bool classicScript(std::string_view attrs) {
     std::string_view value;
     const bool typed = UI::Css::findAttr(attrs, "type", value);
@@ -3486,7 +3486,7 @@ void documentAttrs(P::String& out, std::string_view attrs) {
         if (key == "bind")
             continue;
         if (key.compare(0, 2, "on") == 0) {
-#ifdef TELA_HTML_JS
+#if TELA_SUPPORT_JS
             // Keep JS handlers away from the widget builders' Lua callbacks.
             static constexpr const char* events[] = {"onclick", "oninput", "onchange", "onfocus", "onblur", "onload"};
             if (!oneOf(key, events) || value.empty())
@@ -3594,7 +3594,7 @@ bool documentWrapper(std::string_view name) {
             p = gt ? gt + 1 : end;
             if (name == "style")
                 parseStyleTag(t);
-#ifdef TELA_HTML_JS
+#if TELA_SUPPORT_JS
             if (name == "script")
                 collectScript(rawAttrs(t), {t.cstart, static_cast<size_t>(t.cend - t.cstart)});
 #endif

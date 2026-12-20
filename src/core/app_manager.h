@@ -24,7 +24,7 @@ struct AppInfo {
     P::String title;
     P::String category;       // "game", "tool", etc. for icon fallback
     P::String iconPath;       // LVGL path, e.g. SYS_LVGL_PREFIX SYS_APPS "myapp/icon.png"
-    enum Source { HTML, Native } source = HTML;
+    enum Source { Bax, Native, IndexHtml, IndexHtm, NamedHtml, NamedHtm } source = Bax;
     NativeApp* nativePtr = nullptr;
     
     // Pre-decoded icon in PSRAM (zero DRAM allocations at render time)
@@ -32,11 +32,8 @@ struct AppInfo {
     uint8_t* iconData = nullptr;   // Raw pixel buffer in PSRAM
     bool hasIcon = false;
     
-    P::String path() const {
-        char buf[64];
-        snprintf(buf, sizeof(buf), SYS_APPS "%s/%s.bax", name.c_str(), name.c_str());
-        return buf;
-    }
+    bool isDocument() const { return source != Bax && source != Native; }
+    P::String path() const;
 };
 
 class Manager {
@@ -53,7 +50,7 @@ public:
 #define TELA_HTML_DOCUMENT 1
     bool launchPreview(const P::String& path, bool htmlDocument = false);
 #define TELA_APP_RELAYOUT 1
-#ifdef TELA_HTML_JS
+#if TELA_SUPPORT_JS
     bool hasDocumentScript() const { return m_scriptEngine && !m_scriptMgr; }
 #endif
     void relayout(const char* html);
@@ -78,6 +75,7 @@ private:
     void preloadIcons();
     void printAppList();
     void showLauncher();
+    void stopScripts();
     bool loadApp(const P::String& path, bool htmlDocument = false);
     bool launchNative(NativeApp* app);
     

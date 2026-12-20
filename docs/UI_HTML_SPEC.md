@@ -1,9 +1,10 @@
-# UI HTML Specification v0.15
+# UI HTML Specification v0.16
 
 Декларативный язык разметки для создания интерфейсов на ESP32 с LVGL.
 
 ## Changelog
 
+- **v0.16** — Проверка доступности JavaScript из Lua, запуск HTML через `app.launch`.
 - **v0.15**: `<link rel="stylesheet" href="style.css">` — стили из файла в `resources/`: [CSS.md](CSS.md).
 - **v0.14**: `document:createElement()`, `el:appendChild()`, `insertBefore()`, `removeChild()` — дерево из Lua: [DOM.md](DOM.md).
 - **v0.13**: `el:addEventListener()` — события из Lua: `click`, `input`, `change`, `focus`, `blur`: [DOM.md](DOM.md).
@@ -597,6 +598,7 @@ Raw HTML → parse_templates() → цикл (max 8 проходов):
 |---------|----------|
 | `app.exit([code[, msg]])` | Выйти в launcher |
 | `app.launch(name)` | Запустить другое приложение |
+| `app.supportsJavaScript` | Логическое значение, показывающее, включён ли JS для [HTML в LittleFS](HTML_TAGS.md#html-в-littlefs) |
 
 **Алиас:** `exit()`
 

@@ -7,6 +7,7 @@
  */
 
 #include "ui/ui_types.h"
+#include "core/script_features.h"
 #include <cstdint>
 #include <unordered_map>
 
@@ -88,7 +89,7 @@ public:
     const P::String& defaultPage()      const { return ui_default_page; }
     bool             appReadonly()      const { return app_readonly; }
     bool isHtmlDocument() const { return html_document; }
-#ifdef TELA_HTML_JS
+#if TELA_SUPPORT_JS
     P::Array<P::String> documentScripts;
     bool documentHandlers = false;
 #endif

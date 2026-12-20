@@ -50,6 +50,14 @@ int main() {
         if (err == 0) PASS(); else { FAIL(lua_tostring(L, -1)); lua_settop(L, 0); }
     }
 
+    TEST("app reports the JavaScript build capability") {
+        const int error = luaL_dostring(L, "assert(type(app.supportsJavaScript) == 'boolean')");
+        if (!error)
+            PASS();
+        else
+            FAIL("missing app.supportsJavaScript");
+    }
+
     TEST("app.launch is function") {
         int err = luaL_dostring(L, "assert(type(app.launch) == 'function')");
         if (err == 0) PASS(); else { FAIL(lua_tostring(L, -1)); lua_settop(L, 0); }

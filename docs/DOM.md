@@ -1,10 +1,11 @@
-# DOM v0.7
+# DOM v0.8
 
 Общее дерево элементов TelaOS доступно из Lua в BAX и из JavaScript в локальном HTML
-при включённой опции `TELA_SIM_JS`.
+при включённой опции `TELA_SUPPORT_JS`.
 
 ## Changelog
 
+- **v0.8** — Привязка JS используется в общем ядре, включая сборку для ESP32-S3.
 - **v0.7** — Первая привязка JavaScript к `UI::Dom` для HTML в симуляторе.
 - **v0.6**: Дерево: `document:createElement`, `appendChild`, `insertBefore`, `removeChild`; к ним
   `el.parentElement`. Новый элемент строится так, как его построила бы разметка; вынутый ждёт

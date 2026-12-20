@@ -20,6 +20,3 @@ private:
     JSContext* context_ = nullptr;
     static void dispatch(UI::Dom::Event& event);
 };
-
-// A target provides the stack and allocator for its JS runtime.
-void runJsTask(const std::function<void()>& task);

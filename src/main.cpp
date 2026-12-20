@@ -30,7 +30,10 @@ Core g_core;
 // an HTML page nests 11-13 objects deep; building a page goes as deep as its markup. On 8 KB the
 // watch rebooted on the calculator ("Stack canary watchpoint triggered (loopTask)"). The simulator
 // runs the firmware on this stack and stops where it would run out (sim/sim_stack.h). It is DRAM
-SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+#include "core/script_features.h"
+// The JS parser and callbacks share this task with LVGL. Its size also sets
+// the simulator's stack guard and the corresponding DRAM reservation.
+SET_LOOP_TASK_STACK_SIZE(ScriptFeatures::loopStack);
 
 // BOOT button — PIN_BOOT from board_config.h
 static volatile bool g_buttonPressed = false;
