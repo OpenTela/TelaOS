@@ -3,10 +3,10 @@
     <page id="main" bgcolor="#153c39">
       <label id="heading" x="5%" y="4%" w="90%" h="8%" color="#ffffff">Путеводитель</label>
       <webview id="reader" x="0" y="12%" w="100%" h="73%" src="index.html"/>
-      <button id="back" x="3%" y="87%" w="23%" h="10%" bgcolor="#2c5651" color="#ffffff" onclick="back">Назад</button>
-      <button id="forward" x="28%" y="87%" w="23%" h="10%" bgcolor="#2c5651" color="#ffffff" onclick="forward">Вперёд</button>
-      <button id="reload" x="53%" y="87%" w="23%" h="10%" bgcolor="#2c5651" color="#ffffff" onclick="reload">Заново</button>
-      <button id="home" x="78%" y="87%" w="19%" h="10%" bgcolor="#f6ce77" color="#17322f" onclick="home">Домой</button>
+      <button id="back" x="2%" y="87%" w="22%" h="10%" font="14" bgcolor="#2c5651" color="#ffffff" onclick="back">Назад</button>
+      <button id="forward" x="26%" y="87%" w="23%" h="10%" font="14" bgcolor="#2c5651" color="#ffffff" onclick="forward">Вперёд</button>
+      <button id="reload" x="51%" y="87%" w="22%" h="10%" font="14" bgcolor="#2c5651" color="#ffffff" onclick="reload">Заново</button>
+      <button id="home" x="75%" y="87%" w="23%" h="10%" font="14" bgcolor="#f6ce77" color="#17322f" onclick="home">Домой</button>
     </page>
   </ui>
   <script>

@@ -189,7 +189,9 @@ static void roomHitTest(lv_event_t* e) {
 void fingerRoom(lv_obj_t* o, int px, bool html) {
     lv_obj_set_ext_click_area(o, px);
 #if !defined(LVGL_MOCK_ENABLED)
-    if (!html) return;
+    // A toolbar drawn over a WebView must not take taps on links at its edge.
+    if (!html && !UI::WebView::present())
+        return;
     lv_obj_add_flag(o, LV_OBJ_FLAG_ADV_HITTEST);
     lv_obj_add_event_cb(o, roomHitTest, LV_EVENT_HIT_TEST, nullptr);
 #else

@@ -4,11 +4,11 @@ set(root "${TEST_ROOT}/${run}")
 set(app "${root}/flash/apps/browser")
 file(MAKE_DIRECTORY "${app}/resources/sub")
 
-function(scenario name steps)
+function(scenario name size steps)
   file(WRITE "${root}/${name}.sim" "${steps}\nquit\n")
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
-      "${SIMULATOR}" --ephemeral --screen 480x480 ${ARGN}
+      "${SIMULATOR}" --ephemeral --screen "${size}" ${ARGN}
       --script "${root}/${name}.sim" --out "${root}/${name}"
     RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_VARIABLE err TIMEOUT 25
   )
@@ -28,7 +28,7 @@ else()
   set(count 0)
   set(reply "load")
 endif()
-scenario(guide "wait 500
+scenario(guide 480x480 "wait 500
 expect @heading \"Урал   /   Путеводитель\"
 expect @reader::heading \"Чёртово городище\"
 ${save}
@@ -47,6 +47,19 @@ expect @reader::heading \"Чёртово городище\"
 tap @reload
 wait 250
 ${saved}
+" --open "${CMAKE_CURRENT_LIST_DIR}/../examples/webview/webview.bax")
+
+# The link scrolls to the very bottom of the viewport, inside the larger
+# touch target of the BAX toolbar. A visible link must win that hit test.
+scenario(watch 240x240 "wait 500
+expect @reader :w 240
+scroll @reader::route
+tap @reader::route
+wait 250
+expect @reader::heading \"От станции к скалам\"
+tap @back
+wait 250
+expect @reader::heading \"Чёртово городище\"
 " --open "${CMAKE_CURRENT_LIST_DIR}/../examples/webview/webview.bax")
 
 file(WRITE "${app}/browser.bax" [=[
@@ -102,7 +115,7 @@ document.getElementById('plus').onclick = () => document.getElementById('count')
 document.getElementById('field').oninput = function () { TelaOS.postMessage('JS:' + this.value); };
 ]=])
 
-scenario(pair "wait 500
+scenario(pair 480x480 "wait 500
 > app launch browser
 wait 500
 expect @a::hidden :hidden
@@ -194,7 +207,7 @@ else()
   set(result Static)
   set(navigation "tap @a::go; wait 150; expect @a::text Static")
 endif()
-scenario(isolation "wait 500
+scenario(isolation 480x480 "wait 500
 > app launch browser
 wait 500
 expect @a::text ${result}

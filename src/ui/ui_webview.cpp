@@ -205,6 +205,7 @@ bool View::queue(Command action, std::string_view value) {
 }
 
 bool isFrame(lv_obj_t* object) { return byFrame(object) != nullptr; }
+bool present() { return views && !views->empty(); }
 
 void attribute(lv_obj_t* object, std::string_view name, std::string_view value) {
     if (auto* view = byFrame(object)) {

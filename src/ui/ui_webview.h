@@ -47,6 +47,7 @@ bool navigate(Command command);
 P::String location();
 bool message(std::string_view data);
 bool isFrame(lv_obj_t* object);
+bool present();
 void attribute(lv_obj_t* object, std::string_view name, std::string_view value);
 #ifdef TELAOS_SIM
 void appendInputs(lv_obj_t* frame, P::Array<lv_obj_t*>& fields);
