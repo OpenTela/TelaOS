@@ -20,6 +20,7 @@
 namespace UI::WebView {
 namespace {
 constexpr size_t maxHistory = 16;
+constexpr size_t maxResources = 24;
 constexpr size_t maxHtml = 256 * 1024;
 constexpr size_t maxUrl = 1024;
 constexpr size_t maxMessage = 4096;
@@ -42,8 +43,13 @@ struct Page {
 
 enum class Kind { Image, Style, Script };
 
+P::String resourceUrl(std::string_view page, std::string_view href) {
+    const auto path = href.substr(0, href.find('#'));
+    return path.empty() ? P::String{} : Http::resolve(page, path);
+}
+
 struct Resource {
-    P::String href, bytes;
+    P::String url, bytes;
     Kind kind;
     lv_image_dsc_t image{};
 
@@ -68,29 +74,33 @@ struct Download {
 
     bool scripts = false, local = false, localNetwork = false;
 
-    void discover() {
+    // Keep source order within each pass. Images must not displace styles or scripts.
+    void discover(bool images) {
         TagReader reader(source);
         StartTag tag;
-        while (!reader.done() && resources.size() < 8) {
+        while (!reader.done() && resources.size() < maxResources) {
             if (reader.next(tag) != TagReader::Step::Tag)
                 continue;
             const bool js = tag.name == "script";
             const bool css = tag.name == "link" && tag.attrs.get("rel") == "stylesheet";
-            if (js || tag.name == "style")
+            if (js || tag.name == "style" || tag.name == "svg")
                 reader.content(tag);
-            if (!css && tag.name != "img" && !(js && scripts))
+            const bool wanted = images ? tag.name == "img" : css || (js && scripts);
+            if (!wanted)
                 continue;
             const auto kind = js ? Kind::Script : css ? Kind::Style : Kind::Image;
             auto href = tag.attrs.get(css ? "href" : "src");
             if (href.empty())
                 continue;
-            const auto target = Http::resolve(url, href);
+            auto target = resourceUrl(url, href);
+            if (!Http::valid(target))
+                continue;
             if (!js && !Http::sameOrigin(url, target))
                 continue;
-            const auto matching = [&](const Resource& r) { return r.href == href && r.kind == kind; };
+            const auto matching = [&](const Resource& r) { return r.url == target && r.kind == kind; };
             const bool duplicate = std::any_of(resources.begin(), resources.end(), matching);
             if (!duplicate)
-                resources.push_back({std::move(href), {}, kind});
+                resources.push_back({std::move(target), {}, kind});
         }
     }
 
@@ -104,7 +114,8 @@ struct Download {
             url = std::move(request->url);
             local = localNetwork || (local && Http::localAddress(url));
             source = std::move(request->body);
-            discover();
+            discover(false);
+            discover(true);
         } else {
             auto& item = resources[cursor++];
             const bool ok = request->status == 200 && bytes + request->body.size() <= maxHtml;
@@ -115,7 +126,7 @@ struct Download {
         }
         while (cursor < resources.size() && bytes < maxHtml) {
             request = P::create<Http::Request>();
-            const auto path = Http::resolve(url, resources[cursor].href);
+            const auto& path = resources[cursor].url;
             const bool lan = localNetwork || (local && Http::sameOrigin(url, path));
             const bool allowed = request && request->fromDocument(url, path, lan);
             const bool ok = allowed && request->start(path, "GET", nullptr, false, nullptr, {}, false);
@@ -407,15 +418,24 @@ bool remote() {
     return view && !view->history.empty() && external(view->history[view->index].url);
 }
 
-static const P::String* resource(std::string_view href, Kind kind) {
+static Resource* findResource(std::string_view href, Kind kind) {
     auto* view = byFrame(g_core.app().viewport);
-    if (view && view->document) {
-        for (auto& item : view->document->resources) {
-            if (item.kind == kind && item.href == href)
-                return &item.bytes;
-        }
+    if (!view || !view->document || view->history.empty())
+        return nullptr;
+    auto& resources = view->document->resources;
+    if (resources.empty())
+        return nullptr;
+    const auto url = resourceUrl(view->history[view->index].url, href);
+    for (auto& item : resources) {
+        if (item.kind == kind && item.url == url)
+            return &item;
     }
     return nullptr;
+}
+
+static const P::String* resource(std::string_view href, Kind kind) {
+    auto* item = findResource(href, kind);
+    return item ? &item->bytes : nullptr;
 }
 
 const P::String* stylesheet(std::string_view href) { return resource(href, Kind::Style); }
@@ -425,17 +445,13 @@ const P::String* imageBytes(std::string_view href) { return resource(href, Kind:
 
 const lv_image_dsc_t* image(std::string_view href) {
 #ifndef LVGL_MOCK_ENABLED
-    auto* view = byFrame(g_core.app().viewport);
-    if (view && view->document) {
-        for (auto& item : view->document->resources) {
-            if (item.kind != Kind::Image || item.href != href || !item.png())
-                continue;
-            item.image.header.magic = LV_IMAGE_HEADER_MAGIC;
-            item.image.header.cf = LV_COLOR_FORMAT_RAW_ALPHA;
-            item.image.data = reinterpret_cast<const uint8_t*>(item.bytes.data());
-            item.image.data_size = item.bytes.size();
-            return &item.image;
-        }
+    auto* item = findResource(href, Kind::Image);
+    if (item && item->png()) {
+        item->image.header.magic = LV_IMAGE_HEADER_MAGIC;
+        item->image.header.cf = LV_COLOR_FORMAT_RAW_ALPHA;
+        item->image.data = reinterpret_cast<const uint8_t*>(item->bytes.data());
+        item->image.data_size = item->bytes.size();
+        return &item->image;
     }
 #endif
     return nullptr;

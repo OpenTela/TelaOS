@@ -27,6 +27,7 @@ set(TELA_SCREEN_H 480 CACHE STRING "SCREEN_HEIGHT (esp4848s040: 480)")
 option(TELA_SIM_ASAN "Build with AddressSanitizer and UBSan" OFF)
 option(TELA_SIM_NATIVE_RUNTIME "Use the host stack and allocator instead of the board's limits" ${APPLE})
 option(TELA_SIM_32BPP "Support XRGB8888 in the simulator display" ON)
+option(TELA_SUPPORT_JPEG "Decode baseline JPEG in HTML and WebView" ON)
 option(TELA_SIM_EMBEDDED_ICONS "Include the firmware's embedded RGB565 launcher icons" ON)
 option(TELA_SUPPORT_JS "Run JavaScript in trusted local HTML documents using QuickJS-NG" OFF)
 if(TELA_SIM_ASAN)
@@ -150,6 +151,10 @@ if(EXISTS "${TELA_PARTITION_FILE}")
 endif()
 configure_file(sim_flash_layout.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/sim_flash_layout.h" @ONLY)
 set_property(SOURCE sim_fs_viewer.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
+if(NOT TELA_SUPPORT_JPEG)
+  set_property(SOURCE "${TELAOS_DIR}/src/ui/ui_jpeg.cpp" "${TELAOS_DIR}/src/ui/ui_jpeg_codec.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS TELA_SUPPORT_JPEG=0)
+endif()
 if(NOT TELA_SIM_EMBEDDED_ICONS)
   target_compile_definitions(telaos_sim PRIVATE NO_BUILTIN_ICONS=1)
 endif()
@@ -302,7 +307,8 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_svg.py" "$<TARGET_FILE:telaos_sim>" "${TELA_SIM_32BPP}")
       set_tests_properties(simulator_svg PROPERTIES TIMEOUT 40)
       add_test(NAME simulator_http COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_http.py" "$<TARGET_FILE:telaos_sim>" "${TELA_SUPPORT_JS}")
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_http.py" "$<TARGET_FILE:telaos_sim>" "${TELA_SUPPORT_JS}"
+        "${TELA_SUPPORT_JPEG}")
       set_tests_properties(simulator_http PROPERTIES TIMEOUT 55)
       add_test(NAME simulator_keyboard COMMAND "${CMAKE_COMMAND}"
         "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/keyboard-tests"

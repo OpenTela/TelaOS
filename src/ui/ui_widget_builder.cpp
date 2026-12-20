@@ -13,6 +13,7 @@
 #include "core/core.h"
 #include "ui/ui_webview.h"
 #include "ui/ui_svg.h"
+#include "ui/ui_jpeg.h"
 #include <LittleFS.h>
 #include "ui/ui_html_internal.h"
 #include "ui/xml_utils.h"
@@ -36,6 +37,7 @@
 
 #include "esp_heap_caps.h"
 #if !defined(LVGL_MOCK_ENABLED)
+#include "src/draw/lv_image_decoder_private.h"
 #include "src/core/lv_obj_event_private.h"  // lv_hit_test_info_t: the point of a hit test and its answer
 #endif
 
@@ -1531,36 +1533,84 @@ static bool image_exists(const char* lvglPath) {
 }
 
 #ifndef LVGL_MOCK_ENABLED
+// A decoded PNG larger than the LVGL cache cannot be inserted, even after eviction.
+// Keep that decoder open for the lifetime of the image, without copying its pixels.
+struct LargePng {
+    lv_image_decoder_dsc_t session{};
+    static inline size_t livePixels = 0;
+
+    static void release(lv_event_t* event) {
+        P::Ptr<LargePng> png(static_cast<LargePng*>(lv_event_get_user_data(event)));
+        auto& decoder = png->session;
+        livePixels -= size_t(decoder.header.w) * decoder.header.h;
+        lv_image_cache_drop(decoder.decoded);
+        lv_image_decoder_close(&decoder);
+    }
+
+    static bool prepare(lv_obj_t* img, const void* src, const lv_image_header_t& info) {
+        constexpr size_t limit = 256 * 1024;
+        const size_t pixels = size_t(info.w) * info.h;
+        const bool fits = pixels <= LV_CACHE_DEF_SIZE / 4;
+        if (info.cf != LV_COLOR_FORMAT_ARGB8888 || fits)
+            return true;
+        if (pixels > limit || pixels + livePixels > 2 * limit)
+            return false;
+        auto png = P::create<LargePng>();
+        if (!png)
+            return false;
+        lv_image_decoder_args_t args{};
+        args.no_cache = true;
+        args.stride_align = LV_DRAW_BUF_STRIDE_ALIGN != 1;
+        auto& decoder = png->session;
+        const auto result = lv_image_decoder_open(&decoder, src, &args);
+        if (result != LV_RESULT_OK)
+            return false;
+        if (!decoder.decoded) {
+            lv_image_decoder_close(&decoder);
+            return false;
+        }
+        livePixels += pixels;
+        lv_image_set_src(img, decoder.decoded);
+        lv_obj_add_event_cb(img, release, LV_EVENT_DELETE, png.release());
+        return true;
+    }
+};
+
 // HTML sizes the pixels as well as the box. Keep native <image> alignment unchanged.
-static void sizeHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h) {
-    if ((w <= 0 && h <= 0) || w > 4096 || h > 4096)
-        return;
+static bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h) {
     const auto* src = lv_image_get_src(img);
     lv_image_header_t info{};
     const bool decoded = src && lv_image_decoder_get_info(src, &info) == LV_RESULT_OK;
     if (!decoded || !info.w || !info.h)
-        return;
+        return false;
+    if (!LargePng::prepare(img, src, info))
+        return false;
+    if ((w <= 0 && h <= 0) || w > 4096 || h > 4096)
+        return true;
     if (w <= 0)
         w = std::clamp<int32_t>((h * info.w + info.h / 2) / info.h, 1, 4096);
     if (h <= 0)
         h = std::clamp<int32_t>((w * info.h + info.w / 2) / info.w, 1, 4096);
     lv_obj_set_size(img, w, h);
-    if (w == info.w && h == info.h)
-        return;
-    lv_obj_update_layout(img);
-    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_STRETCH);
+    if (w != info.w || h != info.h) {
+        lv_obj_update_layout(img);
+        lv_image_set_inner_align(img, LV_IMAGE_ALIGN_STRETCH);
+    }
+    return true;
 }
 #endif
 
-static lv_obj_t* svgFile(lv_obj_t* parent, const P::String& path, int w, int h) {
+static lv_obj_t* imageFile(lv_obj_t* parent, const P::String& path, int w, int h, bool jpeg) {
+    const size_t limit = jpeg ? 256 * 1024 : 32768;
     File file = LittleFS.open(path.c_str(), "r");
-    if (!file || file.isDirectory() || file.size() > 32768)
+    if (!file || file.isDirectory() || file.size() > limit)
         return nullptr;
-    P::String xml;
-    xml.resize(file.size());
-    if (file.readBytes(xml.data(), xml.size()) != xml.size())
+    P::String bytes;
+    bytes.resize(file.size());
+    const auto count = file.readBytes(bytes.data(), bytes.size());
+    if (count != bytes.size())
         return nullptr;
-    return UI::Svg::document(parent, xml, w, h);
+    return jpeg ? UI::Jpeg::create(parent, bytes) : UI::Svg::document(parent, bytes, w, h);
 }
 
 void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool html) {
@@ -1585,32 +1635,40 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
     lv_obj_t* img = nullptr;
     const P::String alt = getAttr(astart, aend, "alt");
     const bool remote = html && UI::WebView::remote();
-    const bool fileSvg = html && imgPath.size() >= 4 &&
-                         toLowerCopy(imgPath.substr(imgPath.size() - 4)) == ".svg";
+    const auto dot = imgPath.rfind('.');
+    const auto ext = html && dot != imgPath.npos ? toLowerCopy(imgPath.substr(dot)) : P::String{};
+    const bool jpeg = ext == ".jpg" || ext == ".jpeg";
+    const bool customFile = jpeg || ext == ".svg";
     if (remoteImage) {
         img = lv_image_create(parent);
         lv_image_set_src(img, remoteImage);
     } else if (remote) {
-        if (const auto* data = UI::WebView::imageBytes(src))
-            img = UI::Svg::document(parent, *data, w, h);
-    } else if (fileSvg) {
-        img = svgFile(parent, imgPath, w, h);
+        if (const auto* data = UI::WebView::imageBytes(src)) {
+            const bool photo = data->size() >= 2 && !data->compare(0, 2, "\xff\xd8");
+            img = photo ? UI::Jpeg::create(parent, *data) : UI::Svg::document(parent, *data, w, h);
+        }
+    } else if (customFile) {
+        img = imageFile(parent, imgPath, w, h, jpeg);
     }
-    const bool fallback = remote || fileSvg || (!img && !alt.empty() && !image_exists(lvglPath));
-    if (!img && fallback) {
-        Label text = {.text = alt, .color = 0xAAAAAA};
-        text.create(parent);
-        img = text.handle;
-    } else if (!img) {
+    const bool fallback = remote || customFile || (!img && !alt.empty() && !image_exists(lvglPath));
+    if (!img && !fallback) {
         Image widget = { .src = lvglPath };
         widget.create(parent);
         img = widget.handle;
     }
     
 #ifndef LVGL_MOCK_ENABLED
-    if (html && lv_obj_check_type(img, &lv_image_class))
-        sizeHtmlImage(img, w, h);
+    const bool htmlImage = html && img && lv_obj_check_type(img, &lv_image_class);
+    if (htmlImage && !prepareHtmlImage(img, w, h)) {
+        lv_obj_delete(img);
+        img = nullptr;
+    }
 #endif
+    if (!img) {
+        Label text = {.text = alt, .color = 0xAAAAAA};
+        text.create(parent);
+        img = text.handle;
+    }
     UI::Dom::element(img, "image", std::string_view(astart, static_cast<size_t>(aend - astart)));  // no CSS, still an element
 
     if (align == "center") {

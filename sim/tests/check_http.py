@@ -21,17 +21,33 @@ def chunk(name, data):
     return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 
 
-def png(mode, row, palette=b""):
-    header = struct.pack(">IIBBBBB", 24, 16, 8, mode, 0, 0, 0)
+def png(mode, row, palette=b"", width=24, height=16):
+    header = struct.pack(">IIBBBBB", width, height, 8, mode, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + palette +
-            chunk(b"IDAT", zlib.compress((b"\0" + row) * 16)) + chunk(b"IEND", b""))
+            chunk(b"IDAT", zlib.compress((b"\0" + row) * height)) + chunk(b"IEND", b""))
 
 
-# Eight distinct resources including the two SVGs, exactly the WebView limit.
+# A single 8x8 red JPEG block. Quantizer 8, DC differences -52, -43, +127.
+def red_jpeg():
+    def segment(marker, data):
+        return b"\xff" + bytes([marker]) + struct.pack(">H", len(data) + 2) + data
+
+    tables = b"".join(bytes([n, 0, 2]) + bytes(14) + b"\x06\x07" +
+                      bytes([n + 16, 1]) + bytes(16) for n in (0, 1))
+    bits = "000010110" + "000101000" + "0111111110" + "1111"
+    return (b"\xff\xd8" + segment(0xdb, bytes([0]) + bytes([8])*64) +
+            segment(0xc0, bytes.fromhex("08 0008 0008 03 011100 021100 031100")) +
+            segment(0xc4, tables) + segment(0xda, bytes.fromhex("03 0100 0211 0311 003f00")) +
+            int(bits, 2).to_bytes(4, "big") + b"\xff\xd9")
+
+
+JPEG = red_jpeg()
+
 GREEN = chunk(b"PLTE", b"\0\xff\0")
 PNGS = {
     "stripes.png": png(6, b"\xff\0\0\xff" * 8 + b"\0\xff\0\x80" * 8 + b"\xff\xff\xff\0" * 8),
-    "rgb.png": png(2, b"\xff\x80\0" * 24),
+    # 64 KiB after decoding, larger than LVGL's 48 KiB cache.
+    "rgb.png": png(2, b"\xff\x80\0" * 128, width=128, height=128),
     "gray.png": png(0, b"\x80" * 24),
     "gray-alpha.png": png(4, b"\xff\x80" * 24),
     "palette.png": png(3, b"\0" * 24, GREEN),
@@ -58,8 +74,9 @@ ART = b"""<?xml version="1.0"?>
 PICTURES = """<body style="margin:0;background:#0000ff">
 <img id="png" src="stripes.png" width="72" height="48" alt="missing"><img
 id="narrow" src="stripes.png" width="12"><img id="art" src="art.svg?v=2" width="96" alt="absent"><img
-src="rgb.png"><img src="gray.png"><img src="gray-alpha.png"><img src="palette.png"><img
-src="palette-alpha.png"><img id="broken" src="bad.svg" alt="fallback"><p id="done">Ready</p></body>"""
+src="rgb.png" width="24" height="16"><img src="gray.png"><img src="gray-alpha.png"><img src="palette.png"><img
+src="palette-alpha.png"><img id="photo" alt="JPEG" width="32" src="photo.JPEG"><img
+src="short.jpg" id="short" alt="invalid"><img id="broken" src="bad.svg" alt="fallback"><p id="done">Ready</p></body>"""
 
 
 def check_pixels(path, probes):
@@ -145,8 +162,17 @@ class Site(BaseHTTPRequestHandler):
             self.send(ART, mime="image/svg+xml")
         elif self.path == "/bad.svg":
             self.send(BAD_SVG, mime="image/svg+xml")
+        elif self.path in ("/photo.JPEG", "/short.jpg"):
+            self.send(JPEG if self.path == "/photo.JPEG" else JPEG[:60], mime="image/jpeg")
         elif self.path == "/pictures":
-            self.send(PICTURES.encode())
+            images = "".join(f'<img src="/extra{i}">' for i in range(18))
+            aliases = '<img src="/photo.JPEG#same"><img src="photo.JPEG">'
+            style = '<link rel="stylesheet" href="/late.css">'
+            self.send(PICTURES.replace("</body>", aliases + images + style + "</body>").encode())
+        elif self.path == "/late.css":
+            self.send(b"#done {width:101px}", mime="text/css")
+        elif self.path.startswith("/extra"):
+            self.send(PNGS["gray.png"], mime="image/png")
         elif self.path[1:] in PNGS:
             self.send(PNGS[self.path[1:]], mime="image/png")
         elif self.path == "/image.png":
@@ -183,7 +209,9 @@ def check(path, content, steps, extra=()):
 
 
 if __name__ == "__main__":
-    exe, js = sys.argv[1:]
+    exe, js = sys.argv[1:3]
+    jpeg = sys.argv[3:4] != ["OFF"]
+    photo_check = ":h 32" if jpeg else "JPEG"
     with ExitStack() as cleanup:
         site = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Site))
         tmp = cleanup.enter_context(tempfile.TemporaryDirectory())
@@ -197,16 +225,23 @@ if __name__ == "__main__":
         folder = Path(tmp)
         for name, data in PNGS.items():
             (folder / name).write_bytes(data)
+        (folder / "photo.JPEG").write_bytes(JPEG)
+        (folder / "short.jpg").write_bytes(JPEG[:60])
         (folder / "art.svg").write_bytes(ART)
         (folder / "bad.svg").write_bytes(BAD_SVG)
         check(folder / "local.html", PICTURES, "waitfor @done Ready 5000; expect @png :w 72; expect @narrow :h 8; "
-              "expect @art :h 48; expect @broken fallback",
+              f"expect @art :h 48; expect @broken fallback; expect @photo {photo_check}; expect @short invalid",
               ("--color-depth", "16"))
         check(folder / "pictures.bax", """
           <app title="Pictures"><ui default="/main"><page id="main">
             <webview id="a" w="100%" h="100%" network="true" src="ORIGIN/pictures"/>
-          </page></ui></app>""", "waitfor @a::done Ready 5000; expect @a::png :w 72; expect @a::narrow :h 8; "
-          "expect @a::art :h 48; expect @a::broken fallback")
+          </page></ui></app>""", "waitfor @a::done Ready 9000; expect @a::done :w 101; expect @a::png :w 72; expect @a::narrow :h 8; "
+          f"expect @a::art :h 48; expect @a::broken fallback; expect @a::photo {photo_check}; expect @a::short invalid")
+        images = requests[requests.index("/pictures")+1:]
+        if len(images) != 24 or images[0] != "/late.css" or images.count("/photo.JPEG") != 1:
+            raise RuntimeError(f"Incorrect resource scheduling: {images}")
+        if "/short.jpg" not in images or "/bad.svg" not in images or "/extra12" not in images:
+            raise RuntimeError(f"Missing late resources: {images}")
         if requests.count("/art.svg?v=2") != 1 or "/never.js" in requests:
             raise RuntimeError(f"Unexpected image requests: {requests}")
         for name in ("local", "pictures"):
@@ -217,6 +252,8 @@ if __name__ == "__main__":
                                                       (177, 2, "0000ff"), (192, 40, "ff8000"),
                                                       (216, 40, "808080"), (240, 40, "8080ff"),
                                                       (264, 40, "00ff00"), (288, 40, "00807f")])
+            if jpeg:
+                check_pixels(folder / name / "page.png", [(316, 29, "ff0000")])
         if js == "ON":
             check(folder / "fetch.html", """
               <p id="result">start</p><script>
