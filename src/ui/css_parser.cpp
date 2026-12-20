@@ -968,6 +968,14 @@ void applySizes(lv_obj_t* o, const CssElement& el, const P::Array<CssDecl>& decl
         int32_t v = 0;
         if (!sizeValue(o, d.value, em, mode, width, v))
             continue;
+        // A percentage min-height cannot use a parent sized by its children.
+        // Otherwise each layout adds the child's margins to the previous height.
+        if (min && !width && LV_COORD_IS_PCT(v)) {
+            auto* parent = lv_obj_get_parent(o);
+            const bool indefinite = parent && lv_obj_get_style_height(parent, 0) == LV_SIZE_CONTENT;
+            if (indefinite)
+                v = 0;
+        }
         if (min && width)
             lv_obj_set_style_min_width(o, v, 0);
         else if (max && width)

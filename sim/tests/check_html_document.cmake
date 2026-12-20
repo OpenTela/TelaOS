@@ -22,6 +22,15 @@ endfunction()
 check_document(sample "${CMAKE_CURRENT_LIST_DIR}/standalone.html"
   "expect @heading \"К гранитным скалам\"; expect @heading :w 432")
 
+file(WRITE "${dir}/percent.html" [=[
+<body style="margin:0">
+<div style="padding:5px"><div id="auto" style="min-height:100%;margin-bottom:10px">
+<div style="height:25px"></div></div></div>
+<div style="height:100px"><div id="fixed" style="min-height:50%">OK</div></div>
+</body>
+]=])
+check_document(percent "${dir}/percent.html" "expect @auto :h 25; expect @fixed :h 50")
+
 file(WRITE "${dir}/center.html" [=[
 <body style="margin:0"><hr id="rule" style="width:118px">
 <p id="half" style="width:50%;margin:0 auto">Centered</p>
