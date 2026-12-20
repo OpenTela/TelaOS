@@ -3,7 +3,7 @@
     Test fixture for CSS in TelaOS (docs/CSS.md): selectors and cascade; values (page "values");
     the box (page "box"); layout (page "layout"); text (page "text"); states (page "states");
     structure and screen (page "structure"); :not(), :is(), ::placeholder (page "pseudo");
-    content and border dimensions (page "sizing"); flow ("vertical", "tables", "standalone", "columns").
+    content and border dimensions (page "sizing"); flow ("vertical", "tables", "standalone", "columns", "lines").
     Flashed by the simulator with --extra-data; driven by tests/tela_css.sim.
     Each line says which rule colors it; a line in white did not get its rule.
   -->
@@ -31,6 +31,8 @@
     .outer { box-sizing: border-box; }
     .spacedRows { border-spacing: 4px 6px; }
     .wideTable { width: 206px; }
+    .bigLines { line-height: 1.5; }
+    .fixedLines { line-height: 24px; }
     .tint { background: #4FC3F780; }
     .wide { width: 50vw; background: #333333; }
     .gap { gap: 8px 24px; }
@@ -281,6 +283,30 @@
       <button id="cssWidth" onclick="cssWidth">Width</button>
     </page>
 
+    <page id="lines">
+      <section id="lineGroup" class="bigLines">
+        <p id="oneLine" style="margin: 0">One line</p>
+        <p id="twoLines" style="margin: 0; width: 64px">hello hello</p>
+        <p id="richLines" style="margin: 0; padding: 3px"><b>First</b><br>Second</p>
+        <p id="largeLine" style="margin: 0; font-size: 24px">Larger text</p>
+        <p id="normalLine" style="margin: 0; line-height: normal">Normal</p>
+        <p id="linksLine" style="margin: 0"><a href="#oneLine">One</a> <a href="#twoLines">Two</a></p>
+        <p id="explicitLine" style="height: 32px; margin: 0">Fixed height</p>
+      </section>
+      <p id="compact" style="margin: 0; line-height: 1">Compact</p>
+      <section style="line-height: 150%">
+        <p id="inheritedPx" style="margin: 0; font-size: 24px">Inherited percent</p>
+      </section>
+      <table id="rowTable">
+        <tr id="lineRow"><td class="fixedLines" id="rowText">hello</td><td id="rowPeer">A</td></tr>
+        <tr id="tallRow"><td style="height: 32px; margin: 8px">Tall</td><td id="tallPeer">B</td></tr>
+      </table>
+      <p style="margin: 0" id="noBreak">a&nbsp;b &#160; c</p>
+      <ul style="margin: 0; line-height: 1"><li id="tightItem">Item</li></ul>
+      <section style="width: 20px"><table id="joined"><tr><td>a&nbsp;b</td></tr></table></section>
+      <button id="switchLines" onclick="switchLines">Spacing</button>
+      <button id="switchCell" onclick="switchCell">Cell</button>
+    </page>
   </ui>
   <script language="lua">
 function toggleSizing()
@@ -306,6 +332,14 @@ end
 
 function cssWidth()
   document.getElementById("autoTable").classList:toggle("wideTable")
+end
+
+function switchLines()
+  document.getElementById("lineGroup").classList:toggle("bigLines")
+end
+
+function switchCell()
+  document.getElementById("rowText").classList:toggle("fixedLines")
 end
   </script>
 </app>

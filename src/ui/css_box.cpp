@@ -466,7 +466,7 @@ void letOverflow(lv_obj_t* o, bool visible) {
     lv_obj_refresh_ext_draw_size(o);
 }
 
-void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t state) {
+void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t state, bool tableCell) {
     if (!o) return;
     const bool base = state == 0;
     const lv_style_selector_t sel = LV_PART_MAIN | state;
@@ -487,6 +487,8 @@ void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t
             if (outlineDecl(d, em, outline)) outline.any = true;
         } else if (!base && (startsNoCase(name, "margin") || startsNoCase(name, "overflow"))) {
             continue;  // where the element sits and what it shows: the element itself, not a state
+        } else if (tableCell && startsNoCase(name, "margin")) {
+            continue;  // border-spacing separates table cells
         } else if (name == "margin") {
             std::array<int32_t, 4> m{};
             if (fourSides(value, m, [em](std::string_view p, int32_t& x) { return marginValue(p, em, x); })) {

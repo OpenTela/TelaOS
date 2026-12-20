@@ -216,6 +216,46 @@ int32_t autoWidth(lv_obj_t* table, int32_t preferred) {
     return width;
 }
 
+// Measure from the children, independently of the minimum we set last time.
+// In particular a row must shrink again after a word moves back to line one.
+int32_t cellHeight(lv_obj_t* cell) {
+    const int32_t h = lv_obj_get_style_height(cell, 0);
+    const int32_t requested = h == LV_SIZE_CONTENT || LV_COORD_IS_PCT(h) ? 0 : h;
+    const int32_t edges = lv_obj_get_style_space_top(cell, 0) + lv_obj_get_style_space_bottom(cell, 0);
+    if (!inFlow(cell))
+        return std::max(requested, edges);
+    int32_t content = 0;
+    const uint32_t count = lv_obj_get_child_count(cell);
+    for (uint32_t i = 0; i < count; ++i) {
+        lv_obj_t* item = lv_obj_get_child(cell, i);
+        const bool positioned = lv_obj_has_flag(item, LV_OBJ_FLAG_IGNORE_LAYOUT) ||
+                                lv_obj_has_flag(item, LV_OBJ_FLAG_FLOATING);
+        const bool dependent = LV_COORD_IS_PCT(lv_obj_get_style_height(item, 0)) ||
+                               lv_obj_get_style_flex_grow(item, 0) > 0;
+        const bool skip = positioned || dependent || lv_obj_has_flag(item, LV_OBJ_FLAG_HIDDEN);
+        if (skip)
+            continue;
+        content += lv_obj_get_height(item) + lv_obj_get_style_margin_top(item, 0) +
+                   lv_obj_get_style_margin_bottom(item, 0);
+    }
+    return std::max(requested, edges + content);
+}
+
+void alignCells(lv_obj_t* row) {
+    const uint32_t count = lv_obj_get_child_count(row);
+    int32_t tallest = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        lv_obj_t* cell = lv_obj_get_child(row, i);
+        if (!lv_obj_has_flag(cell, LV_OBJ_FLAG_HIDDEN))
+            tallest = std::max(tallest, cellHeight(cell));
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        lv_obj_t* cell = lv_obj_get_child(row, i);
+        if (lv_obj_get_style_min_height(cell, 0) != tallest)
+            lv_obj_set_style_min_height(cell, tallest, 0);
+    }
+}
+
 void layoutTable(lv_event_t* e) {
     auto* table = static_cast<lv_obj_t*>(lv_event_get_user_data(e));
     const int32_t gap = lv_obj_get_style_pad_column(table, 0);
@@ -268,9 +308,10 @@ void layoutTable(lv_event_t* e) {
         lv_obj_t* row = lv_obj_get_child(table, i);
         // Malformed markup can leave other controls directly under a table.
         // Their own layout must be free to set their width.
-        if (isRow(row))
+        if (isRow(row)) {
             lv_obj_set_width(row, width - 2 * gap);
-        else if (isCaption(row))
+            alignCells(row);
+        } else if (isCaption(row))
             lv_obj_set_width(row, width);
     }
     for (const Cell& cell : cells) {

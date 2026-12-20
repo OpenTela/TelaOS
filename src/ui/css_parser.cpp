@@ -928,6 +928,17 @@ bool oneLength(std::string_view value, float em, int32_t& px) {
 
 enum class Sizing { Auto, Native, Content, Border };
 
+bool htmlCell(const CssElement& el) {
+    if (el.tag != "td" && el.tag != "th")
+        return false;
+    const auto& stack = CssScope::ancestors();
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+        if (it->tag == "table")
+            return HtmlFlow::isHtmlTable(it->attrs);
+    }
+    return false;
+}
+
 // HTML's initial value is content-box. A few controls and tables have a UA border-box
 // rule. Keep the existing outer dimensions of independently positioned TelaOS widgets.
 Sizing boxModel(lv_obj_t* o, const CssElement& el, std::string_view value) {
@@ -939,7 +950,7 @@ Sizing boxModel(lv_obj_t* o, const CssElement& el, std::string_view value) {
     const auto tag = el.tag;
     if (tag == "button" || tag == "select" || tag == "table")
         return Sizing::Border;
-    if (tag == "textarea")
+    if (tag == "textarea" || htmlCell(el))
         return Sizing::Content;
     std::string_view type;
     if (tag == "input" && Css::findAttr(el.attrs, "type", type)) {
@@ -1488,6 +1499,7 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
     int style = 0;   // font-style, or the style of font: italic 16px
     CssLayout layout = base ? defaultLayout(o, el) : CssLayout::Native;
     bool blockTable = false;
+    bool cell = base && htmlCell(el);
     for (const CssDecl& d : decls) {
         if (!base) break;
         int px = 0;
@@ -1497,6 +1509,7 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
         else if (d.name == "font-weight") w = cssFontWeight(d.value);
         else if (d.name == "font-style") s = cssFontStyle(d.value);
         else if (d.name == "display") {
+            cell = cell && equalsNoCase(d.value, "table-cell");
             const bool flex = equalsNoCase(d.value, "flex") || equalsNoCase(d.value, "inline-flex");
             blockTable = el.tag == "table" && layout == CssLayout::Block && equalsNoCase(d.value, "block");
             if (flex)
@@ -1595,7 +1608,7 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
             deferredTextValign.assign(value.data(), value.size());
         }
     }
-    applyCssBox(o, decls, em, state);        // margin, border, outline, box-shadow, gradients, overflow
+    applyCssBox(o, decls, em, state, cell);
     if (base)
         applySizes(o, el, decls, em, boxSizing);
     // display:block fills the line but its anonymous inner table still sizes to its cells.

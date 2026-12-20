@@ -222,3 +222,46 @@ expect @both :w 202
 tap @cssWidth
 wait 200
 expect @autoTable :w 54
+
+> ui nav lines
+wait 200
+# 16px with line-height 1.5 gives 24px even on a single line.
+expect @oneLine :h 24
+expect @twoLines :h 48
+expect @richLines :h 54
+expect @linksLine :h 24
+expect @normalLine :h 18
+expect @explicitLine :h 32
+expect @compact :h 16
+expect @tightItem :h 16
+# A number follows the child's font, a percentage inherits the resolved px.
+expect @largeLine :h 36
+expect @inheritedPx :h 24
+# The non-breaking space stays in the word even in a 20px container.
+expect @joined :w 27
+expect @joined :h 24
+expect @noBreak "a b   c"
+expect @lineRow :h 26
+expect @rowPeer :h 26
+expect @tallRow :h 34
+expect @tallPeer :h 34
+tap @switchLines
+wait 200
+expect @oneLine :h 18
+expect @twoLines :h 36
+expect @richLines :h 42
+expect @linksLine :h 18
+expect @largeLine :h 28
+tap @switchCell
+wait 200
+expect @lineRow :h 20
+expect @rowPeer :h 20
+tap @switchLines
+wait 200
+expect @oneLine :h 24
+expect @richLines :h 54
+expect @largeLine :h 36
+tap @switchCell
+wait 200
+expect @lineRow :h 26
+expect @rowPeer :h 26

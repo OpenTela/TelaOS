@@ -2021,6 +2021,8 @@ void build_table_part(const UI::StartTag& tag, const P::String& content, lv_obj_
         if (tag.id == TagId::Td &&
             HtmlFlow::hasFlowContent(content.c_str(), content.length())) {
             HtmlFlow::makeFlow(container);
+            if (s_table.html)
+                lv_obj_set_style_flex_main_place(container, LV_FLEX_ALIGN_CENTER, LV_PART_MAIN);
             HtmlFlow::renderContent(content.c_str(), content.length(), container, s_table.html);
         } else {
             parse_children(content.c_str(), content.length(), container);

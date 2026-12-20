@@ -63,29 +63,65 @@ bool decorValue(std::string_view v, lv_text_decor_t& d) {
     return true;
 }
 
-// line-height: normal, 1.5 (times the font size), 150%, 24px — in px, 0 for normal
-bool lineHeightValue(std::string_view v, float fontPx, int32_t& px) {
+// A number inherits as a multiplier, a length or percentage as a pixel height.
+// Keep this distinction when a child changes fonts. A negative value encodes
+// a multiplier in thousandths, zero means normal and positive values are px.
+#ifndef LVGL_MOCK_ENABLED
+lv_style_prop_t lineHeightProp() {
+    static const auto prop = lv_style_register_prop(LV_STYLE_PROP_FLAG_INHERITABLE | LV_STYLE_PROP_FLAG_LAYOUT_UPDATE);
+    return prop;
+}
+#endif
+
+int32_t leadingFor(int32_t rule, int32_t fontPx, const lv_font_t* font) {
+    if (!rule)
+        return 0;
+    const int32_t height = rule < 0 ? (fontPx * -rule + 500) / 1000 : rule;
+    // Keep a positive line advance in LVGL, including for a CSS height of zero.
+    return std::clamp<int32_t>(height, 1, INT16_MAX) - lv_font_get_line_height(font);
+}
+
+bool lineHeightValue(std::string_view v, float fontPx, int32_t& rule) {
     v = trimmed(v);
     if (equalsNoCase(v, "normal")) {
-        px = 0;
+        rule = 0;
         return true;
     }
     size_t i = 0;
     float n = 0;
     if (cssNumber(v, i, n) && i == v.size()) {
         if (n < 0) return false;
-        px = static_cast<int32_t>(std::lround(n * fontPx));
+        rule = -std::max<int32_t>(1, std::lround(std::min(n, 1000.0f) * 1000));
         return true;
     }
     if (cssPercent(v, n)) {
         if (n < 0) return false;
-        px = static_cast<int32_t>(std::lround(n * fontPx / 100));
+        rule = std::max<int32_t>(1, std::lround(std::min(n * fontPx / 100, static_cast<float>(INT16_MAX))));
         return true;
     }
-    return cssLength(v, fontPx, px) && px >= 0;
+    if (!cssLength(v, fontPx, rule) || rule < 0)
+        return false;
+    rule = std::max<int32_t>(1, rule);
+    return true;
 }
 
 }  // namespace
+
+int32_t cssLeading(lv_obj_t* text) {
+#ifndef LVGL_MOCK_ENABLED
+    const auto prop = lineHeightProp();
+    if (prop == LV_STYLE_PROP_INV)
+        return 0;
+    const int32_t rule = lv_obj_get_style_prop(text, LV_PART_MAIN, prop).num;
+    if (!rule)
+        return 0;
+    const lv_font_t* font = lv_obj_get_style_text_font(text, LV_PART_MAIN);
+    return leadingFor(rule, UI::Font::sizeOf(font), font);
+#else
+    (void)text;
+    return 0;
+#endif
+}
 
 void applyCssText(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t state) {
     if (!o) return;
@@ -102,11 +138,19 @@ void applyCssText(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_
             if (equalsNoCase(v, "normal")) lv_obj_set_style_text_letter_space(o, 0, sel);
             else if (cssLength(v, em, px)) lv_obj_set_style_text_letter_space(o, px, sel);
         } else if (name == "line-height") {
-            int32_t px = 0;
-            if (lineHeightValue(value, em, px)) {
+            int32_t rule = 0;
+            if (lineHeightValue(value, em, rule)) {
                 // LVGL adds this much between lines; normal is the font's own line
-                const int32_t font = lv_font_get_line_height(UI::Font::get(static_cast<int>(em)));
-                lv_obj_set_style_text_line_space(o, px == 0 ? 0 : px - font, sel);
+                const int32_t px = static_cast<int32_t>(em);
+                lv_obj_set_style_text_line_space(o, leadingFor(rule, px, UI::Font::get(px)), sel);
+#ifndef LVGL_MOCK_ENABLED
+                const auto prop = lineHeightProp();
+                if (prop != LV_STYLE_PROP_INV) {
+                    lv_style_value_t v{};
+                    v.num = rule;
+                    lv_obj_set_local_style_prop(o, prop, v, sel);
+                }
+#endif
             }
         } else if (name == "white-space") {
             nowrap = equalsNoCase(trimmed(value), "nowrap");

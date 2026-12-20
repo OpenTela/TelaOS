@@ -20,6 +20,7 @@
 #include "ui/css_box.h"
 #include "ui/css_media.h"
 #include "ui/css_parser.h"
+#include "ui/css_text.h"
 #include "ui/css_values.h"
 #include "ui/dom.h"
 #include "ui/ui_coords.h"
@@ -510,7 +511,7 @@ struct Entity {
 };
 const Entity kEntities[] = {
     {"amp", '&'},      {"lt", '<'},       {"gt", '>'},       {"quot", '"'},     {"apos", '\''},
-    {"nbsp", ' '},     {"copy", 0xA9},    {"reg", 0xAE},     {"trade", 0x2122}, {"deg", 0xB0},
+    {"nbsp", 0xA0},    {"copy", 0xA9},    {"reg", 0xAE},     {"trade", 0x2122}, {"deg", 0xB0},
     {"plusmn", 0xB1},  {"times", 0xD7},   {"divide", 0xF7},  {"middot", 0xB7},  {"sect", 0xA7},
     {"para", 0xB6},    {"laquo", 0xAB},   {"raquo", 0xBB},   {"ndash", 0x2013}, {"mdash", 0x2014},
     {"lsquo", 0x2018}, {"rsquo", 0x2019}, {"sbquo", 0x201A}, {"ldquo", 0x201C}, {"rdquo", 0x201D},
@@ -528,7 +529,8 @@ const char* decodeEntity(const char* p, const char* end, P::String& out) {
     if (p[1] == '#') {
         const bool hex = (p[2] == 'x' || p[2] == 'X');
         const uint32_t cp = static_cast<uint32_t>(strtoul(p + (hex ? 3 : 2), nullptr, hex ? 16 : 10));
-        if (cp) appendUtf8(out, cp == 0xA0 ? ' ' : cp);
+        if (cp)
+            appendUtf8(out, cp);
         return semi + 1;
     }
     const std::string_view name(p + 1, static_cast<size_t>(semi - p - 1));
@@ -773,8 +775,11 @@ constexpr lv_style_prop_t kMarginProp[] = {LV_STYLE_MARGIN_TOP, LV_STYLE_MARGIN_
 
 struct Margin {
     int16_t own[2] = {0, 0};  // above, below: the page's CSS, or else a browser's
-    uint8_t ua[2] = {0, 0};   // a browser's, in hundredths of the font size...
-    float em = 0;             // ...a heading's as a browser works it out; 0: the object's font
+    uint8_t ua[2] = {0, 0};   // a browser's, in hundredths of the font size
+    int16_t leading = 0;      // extra line space already included in the text's padding
+    float em = 0;             // a heading's computed size, 0 for the object's font
+    bool text = false;
+    bool adjustedSpace = false;
     bool keep = false;        // not a block: a line of text, a TelaOS widget (not a <div> of text: a
                               // flow box). Its margins stay as CSS gave them, flex adds them up;
                               // margins around it do not join
@@ -999,12 +1004,17 @@ void ownMargins(lv_obj_t* o, Margin& m) {
 }
 
 // o, new in box: its margins (under its address: what was there before is gone)
-[[gnu::noinline]] void noteObj(lv_obj_t* box, lv_obj_t* o, uint8_t above, uint8_t below, float em = 0, bool keep = false) {
+[[gnu::noinline]] void noteObj(lv_obj_t* box, lv_obj_t* o, uint8_t above, uint8_t below, float em = 0, bool keep = false,
+                              bool html = true) {
     Margin m;
     m.ua[kAbove] = above;
     m.ua[kBelow] = below;
     m.em = em;
     m.keep = keep;
+    m.text = html && lv_obj_check_type(o, &lv_label_class);
+#if LV_USE_SPAN
+    m.text = m.text || (html && lv_obj_check_type(o, &lv_spangroup_class));
+#endif
     ownMargins(o, m);
     s_margins[box].kids[o] = m;
 }
@@ -1020,10 +1030,11 @@ void ownMargins(lv_obj_t* o, Margin& m) {
     const float em = heading ? static_cast<float>(UI::Font::sizeOf(lv_obj_get_style_text_font(box, LV_PART_MAIN))) *
                                    kHeadingEm[name[1] - '1']
                              : 0;
-    const bool tela = !info(t.name);  // a TelaOS widget in HTML: as TelaOS lays it out
+    const bool htmlTable = is(t.name, "table") && isHtmlTable(rawAttrs(t));
+    const bool tela = !info(t.name) && !htmlTable;
     for (uint32_t i = from; i < n; ++i) {
         lv_obj_t* const o = lv_obj_get_child(box, static_cast<int32_t>(i));
-        noteObj(box, o, i == from ? ua : 0, i + 1 == n ? ua : 0, em, tela && !s_flow.count(o));
+        noteObj(box, o, i == from ? ua : 0, i + 1 == n ? ua : 0, em, tela && !s_flow.count(o), !tela);
     }
 }
 
@@ -1100,11 +1111,13 @@ void setPx(lv_obj_t* o, lv_style_prop_t prop, int v) {
     lv_obj_set_local_style_prop(o, prop, val, LV_PART_MAIN);
 }
 
+void updateLineBox(lv_obj_t* text, Margin& m);
+
 // The used margins of box's children, written into them: flex adds a child's margin below to the
 // next one's above, and that sum is the collapsed margin. The body's 8px margin joins its first
 // and last child's: its padding takes them. true: what comes out of the box changed, the box
 // around it needs its margins again
-[[gnu::noinline]] bool collapse(lv_obj_t* box) {
+[[gnu::noinline]] bool collapse(lv_obj_t* box, bool laidOut = false) {
     BoxMargins& bm = s_margins[box];
     const bool root = isRoot(box);
     const bool block = stacks(box);
@@ -1128,7 +1141,9 @@ void setPx(lv_obj_t* o, lv_style_prop_t prop, int v) {
             r.first->second.keep = !s_flow.count(c);
             ownMargins(c, r.first->second);
         }
-        const Margin& m = r.first->second;
+        Margin& m = r.first->second;
+        if (laidOut && m.text)
+            updateLineBox(c, m);
         if (lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN) || lv_obj_has_flag(c, LV_OBJ_FLAG_IGNORE_LAYOUT) ||
             lv_obj_has_flag(c, LV_OBJ_FLAG_FLOATING)) {
             continue;
@@ -1185,9 +1200,36 @@ void collapseOut(lv_obj_t* box) {
 }
 
 // Flex laid a flow box out: its children may have changed (one shown, hidden, added, gone)
+// LVGL adds line space only between lines. CSS also leaves half of it
+// above the first baseline and half below the last, even for one line.
+// Applying just the difference keeps CSS padding and explicit heights intact.
+void setLeading(lv_obj_t* text, Margin& m, int32_t leading) {
+    if (leading == m.leading)
+        return;
+    const int32_t top = leading / 2 - m.leading / 2;
+    const int32_t bottom = leading - m.leading - top;
+    m.leading = static_cast<int16_t>(leading);
+    if (top)
+        lv_obj_set_style_pad_top(text, lv_obj_get_style_pad_top(text, 0) + top, 0);
+    if (bottom)
+        lv_obj_set_style_pad_bottom(text, lv_obj_get_style_pad_bottom(text, 0) + bottom, 0);
+}
+
+void updateLineBox(lv_obj_t* text, Margin& m) {
+    const int32_t leading = UI::cssLeading(text);
+#ifndef LVGL_MOCK_ENABLED
+    if (lv_obj_get_style_text_line_space(text, 0) != leading) {
+        lv_obj_set_style_text_line_space(text, leading, 0);
+        m.adjustedSpace = true;
+    }
+#endif
+    setLeading(text, m, leading);
+}
+
 void onFlowLayout(lv_event_t* e) {
     lv_obj_t* const box = static_cast<lv_obj_t*>(lv_event_get_user_data(e));
-    if (!collapse(box)) return;
+    if (!collapse(box, true))
+        return;
     if (lv_obj_t* const outer = outerOf(box)) lv_obj_mark_layout_as_dirty(outer);
 }
 
@@ -1717,7 +1759,9 @@ void lineUpRow(lv_obj_t* row) {
     if (spent)
         return;
     const lv_font_t* font = lv_obj_get_style_text_font(row, LV_PART_MAIN);
-    const int32_t ascent = ascentOf(font), descent = font ? font->base_line : 0;
+    const int32_t leading = UI::cssLeading(row);
+    const int32_t ascent = ascentOf(font) + leading / 2;
+    const int32_t descent = (font ? font->base_line : 0) + leading - leading / 2;
     LinedRow& lined = s_linedRows[row];
     P::Array<LineItem> items;
     P::Array<Line> lines;
@@ -1744,10 +1788,15 @@ void lineUpRow(lv_obj_t* row) {
         if (fresh)
             lines.push_back(Line{items.size(), items.size(), ascent, descent, 0});
         fresh = false;
-        const LineItem it = lineItem(c, lined, font);
+        LineItem it = lineItem(c, lined, font);
         Line& line = lines.back();
-        line.above = std::max(line.above, it.top + it.base - it.shift);
-        line.below = std::max(line.below, it.h - it.base + it.bottom + it.shift);
+        // A word contributes its CSS line box. Inline controls contribute
+        // their actual outer height and keep their own baseline.
+        const int32_t extra = lv_obj_check_type(c, &lv_label_class) ? UI::cssLeading(c) : 0;
+        if (extra || leading)
+            it.placed = false;
+        line.above = std::max(line.above, it.top + it.base - it.shift + extra / 2);
+        line.below = std::max(line.below, it.h - it.base + it.bottom + it.shift + extra - extra / 2);
         items.push_back(it);
         line.end = items.size();
     }
@@ -2335,9 +2384,28 @@ P::String olMarker(int n, char type) {
     return decimal(n) + ".";
 }
 
+void alignMarker(lv_obj_t* row, lv_obj_t* marker) {
+    const int32_t leading = UI::cssLeading(row);
+    setPx(marker, LV_STYLE_PAD_TOP, leading / 2);
+    setPx(marker, LV_STYLE_PAD_BOTTOM, leading - leading / 2);
+}
+
 // What an item draws out of its box: its marker, in the list's padding (LVGL draws the children of
 // an object only so far out of it)
-void markerRoom(lv_event_t* e) { lv_event_set_ext_draw_size(e, kListPad + kMarkerGap); }
+void markerRoom(lv_event_t* e) {
+    if (lv_event_get_code(e) == LV_EVENT_REFR_EXT_DRAW_SIZE) {
+        lv_event_set_ext_draw_size(e, kListPad + kMarkerGap);
+        return;
+    }
+    if (lv_event_get_code(e) != LV_EVENT_STYLE_CHANGED)
+        return;
+    // The marker follows the first line and must not make a tight line taller.
+    auto* row = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
+    auto* marker = lv_obj_get_child(row, 0);
+    if (!marker)
+        return;
+    alignMarker(row, marker);
+}
 
 // An item: its marker outside it, in the list's padding, as a browser's list-style-position:
 // outside; the item is as wide as the list's content
@@ -2348,7 +2416,7 @@ void markerRoom(lv_event_t* e) { lv_event_set_ext_draw_size(e, kListPad + kMarke
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     UI::letOverflow(row);
-    lv_obj_add_event_cb(row, markerRoom, LV_EVENT_REFR_EXT_DRAW_SIZE, nullptr);
+    lv_obj_add_event_cb(row, markerRoom, LV_EVENT_ALL, nullptr);
     lv_obj_refresh_ext_draw_size(row);
     lv_obj_t* m = lv_label_create(row);
     lv_label_set_text(m, marker.c_str());
@@ -2362,6 +2430,7 @@ void markerRoom(lv_event_t* e) { lv_event_set_ext_draw_size(e, kListPad + kMarke
     lv_obj_set_width(body, 0);
     lv_obj_set_flex_grow(body, 1);
     applyGlobal(li, row);
+    alignMarker(row, m);
     setContentBox(row, body);
     if (s_flow.count(parent)) noteObj(parent, row, 0, 0);
     Ctx inner = ctx;
@@ -3450,7 +3519,7 @@ bool setText(lv_obj_t* obj, const char* text) {
         UI::Dom::contentReplaced(owner);
         g_core.app().forgetInside(obj);  // {var} and ui.* no longer reach what is deleted here
         lv_obj_clean(obj);
-        newTextLabel(obj, s);
+        noteObj(obj, newTextLabel(obj, s), 0, 0, 0, true);
         return true;
     }
     return false;
@@ -3464,10 +3533,25 @@ lv_obj_t* contentOf(lv_obj_t* obj) {
 void marginsAside(lv_obj_t* obj) {
     lv_obj_t* const box = obj ? lv_obj_get_parent(obj) : nullptr;
     if (!box || !s_flow.count(box)) return;
+#ifndef LVGL_MOCK_ENABLED
+    auto& kids = s_margins[box].kids;
+    const auto it = kids.find(obj);
+    if (it != kids.end() && it->second.text) {
+        Margin& m = it->second;
+        setLeading(obj, m, 0);
+        if (m.adjustedSpace) {
+            lv_obj_remove_local_style_prop(obj, LV_STYLE_TEXT_LINE_SPACE, LV_PART_MAIN);
+            m.adjustedSpace = false;
+        }
+    }
+#endif
     for (int side : {kAbove, kBelow}) lv_obj_remove_local_style_prop(obj, kMarginProp[side], LV_PART_MAIN);
 }
 
 void spaceTableRows(lv_obj_t* table) {
+    lv_obj_t* parent = lv_obj_get_parent(table);
+    if (inFlow(parent))
+        noteObj(parent, table, 0, 0);
     // The column layout already adds one vertical gap between successive rows.
     // Margins add the outer gaps without overwriting the table's own CSS padding.
     const int32_t x = lv_obj_get_style_pad_column(table, LV_PART_MAIN);
