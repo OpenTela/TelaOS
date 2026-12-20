@@ -48,6 +48,7 @@ bool bridgeAllowed();
 bool localAllowed(std::string_view url);
 const P::String* script(std::string_view href);
 const P::String* stylesheet(std::string_view href);
+const P::String* imageBytes(std::string_view href);
 const lv_image_dsc_t* image(std::string_view href);
 bool follow(std::string_view href);
 bool navigate(Command command);

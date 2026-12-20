@@ -26,9 +26,26 @@ def stripes():
             chunk(b"IDAT", zlib.compress(row * 16)) + chunk(b"IEND", b""))
 
 
+BAD_SVG = b'<svg width="20" height="20"><script src="/never.js"/></svg>'
+ART = b"""<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24" viewBox="0 0 48 24">
+  <rect width="24" height="24" fill="url(#sun)"/>
+  <rect x="24" width="24" height="24" style="fill:url(#moon)"/>
+  <defs>
+    <linearGradient id="sun">
+      <stop stop-color="#f00"/><stop offset="50%" style="stop-color:lime"/>
+      <stop offset="1" stop-color="#00f"/>
+    </linearGradient>
+    <radialGradient id="moon">
+      <stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+</svg>"""
+
 PICTURES = """<body style="margin:0;background:#0000ff">
 <img id="png" src="stripes.png" width="72" height="48" alt="missing"><img
-id="narrow" src="stripes.png" width="12"><p id="done">Ready</p></body>"""
+id="narrow" src="stripes.png" width="12"><img id="art" src="art.svg?v=2" width="96" alt="absent"><img
+id="broken" src="bad.svg" alt="fallback"><p id="done">Ready</p></body>"""
 
 
 def check_pixels(path, probes):
@@ -110,6 +127,10 @@ class Site(BaseHTTPRequestHandler):
             self.wfile.write(b'window.peer="peer"' if self.path == "/other.js" else b'Y')
         elif self.path == "/dir/style.css":
             self.send(b'#title{width:123px}', mime="text/css")
+        elif self.path == "/art.svg?v=2":
+            self.send(ART, mime="image/svg+xml")
+        elif self.path == "/bad.svg":
+            self.send(BAD_SVG, mime="image/svg+xml")
         elif self.path == "/pictures":
             self.send(PICTURES.encode())
         elif self.path == "/stripes.png":
@@ -161,15 +182,24 @@ if __name__ == "__main__":
         cleanup.callback(second.shutdown)
         folder = Path(tmp)
         (folder / "stripes.png").write_bytes(stripes())
-        check(folder / "local.html", PICTURES, "waitfor @done Ready 5000; expect @png :w 72; expect @narrow :h 8",
+        (folder / "art.svg").write_bytes(ART)
+        (folder / "bad.svg").write_bytes(BAD_SVG)
+        check(folder / "local.html", PICTURES, "waitfor @done Ready 5000; expect @png :w 72; expect @narrow :h 8; "
+              "expect @art :h 48; expect @broken fallback",
               ("--color-depth", "16"))
         check(folder / "pictures.bax", """
           <app title="Pictures"><ui default="/main"><page id="main">
             <webview id="a" w="100%" h="100%" network="true" src="ORIGIN/pictures"/>
-          </page></ui></app>""", "waitfor @a::done Ready 5000; expect @a::png :w 72; expect @a::narrow :h 8")
+          </page></ui></app>""", "waitfor @a::done Ready 5000; expect @a::png :w 72; expect @a::narrow :h 8; "
+          "expect @a::art :h 48; expect @a::broken fallback")
+        if requests.count("/art.svg?v=2") != 1 or "/never.js" in requests:
+            raise RuntimeError(f"Unexpected image requests: {requests}")
         for name in ("local", "pictures"):
             check_pixels(folder / name / "page.png", [(10, 8, "ff0000"), (35, 25, "00807f"),
-                                                      (60, 25, "0000ff"), (10, 40, "ff0000")])
+                                                      (60, 25, "0000ff"), (10, 40, "ff0000"),
+                                                      (95, 10, "857a00"), (119, 10, "00857a"),
+                                                      (155, 23, "f7f7ff"), (167, 23, "8585ff"),
+                                                      (177, 2, "0000ff")])
         if js == "ON":
             check(folder / "fetch.html", """
               <p id="result">start</p><script>

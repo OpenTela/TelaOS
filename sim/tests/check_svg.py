@@ -48,6 +48,16 @@ CURVES = """<body style="margin:0;background:#fff">
   <rect transform="translate(82 42) skewX(45)" width="4" height="10" fill="blue"/>
   <rect transform="translate(52 48) skewY(45)" width="8" height="3" fill="red"/>
   <rect transform="scale(0)" width="100" height="60"/>
+  <defs>
+    <linearGradient id="tint" gradientUnits="userSpaceOnUse" x2="100%">
+      <stop stop-color="#f00"/><stop offset="1" stop-color="#00f"/>
+    </linearGradient>
+    <linearGradient id="stripe" gradientTransform="rotate(90 .5 .5)">
+      <stop stop-color="black"/><stop offset="1" stop-color="white"/>
+    </linearGradient>
+  </defs>
+  <path d="M5 57H95" stroke="url(#tint)" stroke-width="2"/>
+  <g transform="translate(40 3)" fill="url('#stripe')"><rect width="8" height="8"/></g>
 </svg>
 <svg id="flag" width="20" height="20"><path d="M0 0A3 3 0 2 1 10 10"/></svg>
 <svg id="matrix" width="20" height="20"><g transform="matrix(1 2)"><circle r="8"/></g></svg>
@@ -91,7 +101,9 @@ def check(exe, root, bits, embedded, curves=False):
                   (35, 80, "344667"), (24, 84, "ffffff"), (72, 91, "ffa500"),
                   (79, 82, "ffffff"), (86, 82, "00ffff"), (114, 80, "ffff00"),
                   (144, 84, "ff0000"), (148, 84, "ffffff"), (140, 100, "ffffff"),
-                  (156, 88, "204060"), (184, 100, "0000ff"), (116, 110, "ff0000")]
+                  (156, 88, "204060"), (184, 100, "0000ff"), (116, 110, "ff0000"),
+                  (49, 114, "c0003f"), (149, 114, "4000bf"),
+                  (87, 9, "383838"), (87, 18, "c7c7c7")]
     for x, y, expected in probes:
         i = 3 * (width * y + x)
         actual = pixels[i:i + 3]

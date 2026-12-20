@@ -12,6 +12,8 @@
 #include "lvgl.h"
 #include "core/core.h"
 #include "ui/ui_webview.h"
+#include "ui/ui_svg.h"
+#include <LittleFS.h>
 #include "ui/ui_html_internal.h"
 #include "ui/xml_utils.h"
 #include "ui/css_parser.h"
@@ -1550,6 +1552,17 @@ static void sizeHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h) {
 }
 #endif
 
+static lv_obj_t* svgFile(lv_obj_t* parent, const P::String& path, int w, int h) {
+    File file = LittleFS.open(path.c_str(), "r");
+    if (!file || file.isDirectory() || file.size() > 32768)
+        return nullptr;
+    P::String xml;
+    xml.resize(file.size());
+    if (file.readBytes(xml.data(), xml.size()) != xml.size())
+        return nullptr;
+    return UI::Svg::document(parent, xml, w, h);
+}
+
 void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool html) {
     auto attrs = parseCommonAttrs(astart, aend);
     auto src = getAttr(astart, aend, "src");
@@ -1571,14 +1584,24 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
     // onclick, visible=) is the picture's
     lv_obj_t* img = nullptr;
     const P::String alt = getAttr(astart, aend, "alt");
+    const bool remote = html && UI::WebView::remote();
+    const bool fileSvg = html && imgPath.size() >= 4 &&
+                         toLowerCopy(imgPath.substr(imgPath.size() - 4)) == ".svg";
     if (remoteImage) {
         img = lv_image_create(parent);
         lv_image_set_src(img, remoteImage);
-    } else if (!alt.empty() && !image_exists(lvglPath)) {
+    } else if (remote) {
+        if (const auto* data = UI::WebView::imageBytes(src))
+            img = UI::Svg::document(parent, *data, w, h);
+    } else if (fileSvg) {
+        img = svgFile(parent, imgPath, w, h);
+    }
+    const bool fallback = remote || fileSvg || (!img && !alt.empty() && !image_exists(lvglPath));
+    if (!img && fallback) {
         Label text = {.text = alt, .color = 0xAAAAAA};
         text.create(parent);
         img = text.handle;
-    } else {
+    } else if (!img) {
         Image widget = { .src = lvglPath };
         widget.create(parent);
         img = widget.handle;

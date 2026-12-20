@@ -421,6 +421,8 @@ static const P::String* resource(std::string_view href, Kind kind) {
 const P::String* stylesheet(std::string_view href) { return resource(href, Kind::Style); }
 const P::String* script(std::string_view href) { return resource(href, Kind::Script); }
 
+const P::String* imageBytes(std::string_view href) { return resource(href, Kind::Image); }
+
 const lv_image_dsc_t* image(std::string_view href) {
 #ifndef LVGL_MOCK_ENABLED
     auto* view = byFrame(g_core.app().viewport);

@@ -148,7 +148,172 @@ struct Transform {
     }
 };
 
+bool fraction(Text value, float& x, float basis = 1) {
+    if (value.empty())
+        return true;
+    if (value.back() == '%') {
+        if (!length(value.substr(0, value.size() - 1), x))
+            return false;
+        x *= 0.01f * basis;
+        return true;
+    }
+    return length(value, x);
+}
+
+struct Stop {
+    float offset = 0;
+    CssColor color;
+
+    bool read(const Attrs& a, float minimum) {
+        if (!fraction(valueOf(a, "offset"), offset))
+            return false;
+        offset = std::clamp(offset, minimum, 1.f);
+        float opacity = 1;
+        const auto c = valueOf(a, "stop-color");
+        if (!c.empty() && !cssColor(c, color))
+            return false;
+        if (!fraction(valueOf(a, "stop-opacity"), opacity))
+            return false;
+        for (const auto& d : Css::declarations(valueOf(a, "style"))) {
+            if (d.name == "stop-color" && !cssColor(d.value, color))
+                return false;
+            const bool alpha = d.name == "stop-opacity";
+            if (alpha && !fraction(d.value, opacity))
+                return false;
+        }
+        color.alpha = uint8_t(color.alpha * std::clamp(opacity, 0.f, 1.f) + 0.5f);
+        return true;
+    }
+};
+
+struct Gradient {
+    Text id;
+    Transform transform;
+    Point start, axis;
+    bool radial = false, relative = true;
+    Stop stops[12];
+    int count = 0;
+
+    bool read(const StartTag& tag, Text body, Point viewport) {
+        const auto& a = tag.attrs;
+        id = valueOf(a, "id");
+        const auto units = valueOf(a, "gradientUnits");
+        const auto spread = valueOf(a, "spreadMethod");
+        const bool linked = a.has("href") || a.has("xlink:href");
+        if (linked || (!spread.empty() && spread != "pad"))
+            return false;
+        relative = units.empty() || units == "objectBoundingBox";
+        if (!relative && units != "userSpaceOnUse")
+            return false;
+        if (!transform.parse(valueOf(a, "gradientTransform")))
+            return false;
+        const Point size = relative ? Point{1, 1} : viewport;
+        radial = tag.name == "radialgradient";
+        if (radial) {
+            start = size * 0.5f;
+            const float diagonal = std::sqrt(size.dot(size) * 0.5f);
+            axis.x = diagonal * 0.5f;
+            const bool ok = fraction(valueOf(a, "cx"), start.x, size.x) &&
+                            fraction(valueOf(a, "cy"), start.y, size.y) &&
+                            fraction(valueOf(a, "r"), axis.x, diagonal);
+            if (!ok || axis.x < 0 || a.has("fr"))
+                return false;
+            Point focus = start;
+            const bool centered = fraction(valueOf(a, "fx"), focus.x, size.x) &&
+                                  fraction(valueOf(a, "fy"), focus.y, size.y) &&
+                                  focus.x == start.x && focus.y == start.y;
+            if (!centered)
+                return false;
+        } else {
+            Point end{size.x, 0};
+            const bool ok = fraction(valueOf(a, "x1"), start.x, size.x) &&
+                            fraction(valueOf(a, "y1"), start.y, size.y) &&
+                            fraction(valueOf(a, "x2"), end.x, size.x) &&
+                            fraction(valueOf(a, "y2"), end.y, size.y);
+            if (!ok)
+                return false;
+            axis = end - start;
+        }
+        TagReader reader(body);
+        StartTag stop;
+        while (!reader.done()) {
+            if (reader.next(stop) != TagReader::Step::Tag)
+                continue;
+            if (stop.name != "stop" || count == 12)
+                return false;
+            const float min = count ? stops[count-1].offset : 0;
+            if (!stops[count].read(stop.attrs, min))
+                return false;
+            ++count;
+        }
+        return count != 0;
+    }
+
+    CssColor sample(Point p) const {
+        const Point d = p - start;
+        const float norm = axis.dot(axis);
+        if (norm < 1e-20f)
+            return stops[count-1].color;
+        const float t = radial ? std::sqrt(d.dot(d) / norm) : d.dot(axis) / norm;
+        int i = 0;
+        while (i < count && stops[i].offset <= t)
+            ++i;
+        if (i == 0 || i == count)
+            return stops[i ? i-1 : 0].color;
+        const auto& a = stops[i-1];
+        const auto& b = stops[i];
+        const float weight = (t - a.offset) / (b.offset - a.offset);
+        const auto mix = [weight](uint8_t l, uint8_t r) {
+            return uint8_t(l + (int(r) - l) * weight + 0.5f);
+        };
+        CssColor result{0, mix(a.color.alpha, b.color.alpha)};
+        for (int shift = 0; shift < 24; shift += 8)
+            result.rgb |= uint32_t(mix(a.color.rgb >> shift, b.color.rgb >> shift)) << shift;
+        return result;
+    }
+};
+
+bool gradientTag(Text name) {
+    return name == "lineargradient" || name == "radialgradient";
+}
+
+// Resolve local references in either order. Views stay valid during this render only.
+struct Gradients {
+    Gradient entries[8];
+    int count = 0;
+
+    bool collect(Text source, Point viewport) {
+        if (source.find("url(") == source.npos)
+            return true;
+        TagReader reader(source);
+        StartTag tag;
+        while (!reader.done()) {
+            if (reader.next(tag) != TagReader::Step::Tag)
+                continue;
+            if (!gradientTag(tag.name))
+                continue;
+            if (count == 8)
+                return false;
+            if (entries[count].read(tag, reader.content(tag), viewport))
+                ++count;
+            else
+                entries[count] = {};
+        }
+        return true;
+    }
+
+    const Gradient* find(Text id) const {
+        for (int i = 0; i < count; ++i) {
+            if (!id.empty() && entries[i].id == id)
+                return &entries[i];
+        }
+        return nullptr;
+    }
+};
+
 struct Paint {
+    const Gradients* palette = nullptr;
+    const Gradient *fillGradient = nullptr, *strokeGradient = nullptr;
     Transform transform;
     CssColor fill, stroke{0, 0}, color;
     float width = 1;
@@ -164,6 +329,21 @@ struct Paint {
         if (name != "stroke" && name != "fill" && name != "color")
             return true;
         CssColor& paint = name == "fill" ? fill : name == "stroke" ? stroke : color;
+        if (name != "color") {
+            auto& gradient = name == "fill" ? fillGradient : strokeGradient;
+            gradient = nullptr;
+            if (value.substr(0, 4) == "url(" && value.back() == ')') {
+                auto ref = value.substr(4, value.size() - 5);
+                const bool quoted = ref.size() >= 2 && ref.front() == ref.back() &&
+                                    (ref.front() == '"' || ref.front() == '\'');
+                if (quoted)
+                    ref = ref.substr(1, ref.size() - 2);
+                if (ref.empty() || ref.front() != '#')
+                    return false;
+                gradient = palette->find(ref.substr(1));
+                return gradient != nullptr;
+            }
+        }
         if (value == "none")
             paint.alpha = 0;
         else if (value == "currentColor" || value == "currentcolor")
@@ -203,10 +383,10 @@ struct Paint {
 };
 
 struct Viewport {
-    Point origin;
+    Point origin, units;
     float scale = 1;
 
-    bool init(const Attrs& attrs, Bitmap& bitmap) {
+    bool init(const Attrs& attrs, Bitmap& bitmap, Point target) {
         Point size, min, box;
         const auto viewBox = valueOf(attrs, "viewBox");
         if (!viewBox.empty()) {
@@ -228,8 +408,21 @@ struct Viewport {
             if (!attrs.has("height"))
                 size.y = size.x * box.y / box.x;
         }
+        if (target.x > 0 || target.y > 0) {
+            const Point ratio = size.x > 0 && size.y > 0 ? size : box;
+            if (target.x <= 0 || target.y <= 0) {
+                if (ratio.x <= 0 || ratio.y <= 0)
+                    return false;
+                if (target.x <= 0)
+                    target.x = target.y * ratio.x / ratio.y;
+                else
+                    target.y = target.x * ratio.y / ratio.x;
+            }
+            size = target;
+        }
         if (size.x < 1 || size.y < 1 || size.span() > maxSide)
             return false;
+        units = viewBox.empty() ? size : box;
         bitmap.width = int(size.x + 0.5f);
         bitmap.height = int(size.y + 0.5f);
         if (!viewBox.empty()) {
@@ -250,15 +443,21 @@ struct Path {
     float scale = 1;
     Edge edges[maxEdges];
     int count = 0;
-    Point first, cursor;
+    Point first, cursor, low, high;
+    bool bounds = false;
 
     bool line(Point p, bool implicit = false) {
         const Point a = transform.map(cursor);
         const Point b = transform.map(p);
         if (count == maxEdges || b.span() > 1000000)
             return false;
-        if (a.x != b.x || a.y != b.y)
+        if (a.x != b.x || a.y != b.y) {
+            if (bounds) {
+                low = {std::min({low.x, cursor.x, p.x}), std::min({low.y, cursor.y, p.y})};
+                high = {std::max({high.x, cursor.x, p.x}), std::max({high.y, cursor.y, p.y})};
+            }
             edges[count++] = {a, b, implicit};
+        }
         cursor = p;
         return true;
     }
@@ -402,6 +601,8 @@ struct Path {
     bool shape(const StartTag& tag) {
         count = 0;
         first = cursor = {};
+        low = {1e30f, 1e30f};
+        high = {-1e30f, -1e30f};
         scale = transform.scale();
         const auto& a = tag.attrs;
         const auto& name = tag.name;
@@ -491,6 +692,7 @@ void blend(uint32_t& dst, CssColor paint, unsigned coverage) {
 }
 
 struct Raster {
+    Gradients palette;
     Path path;
     Paint paints[5];
     struct Crossing { float x; int winding; };
@@ -553,11 +755,35 @@ struct Raster {
         return true;
     }
 
+    bool gradientMap(const Gradient& gradient, Transform& inverse) const {
+        auto t = path.transform;
+        if (gradient.relative) {
+            const Point extent = path.high - path.low;
+            const Transform box{{extent.x, 0}, {0, extent.y}, path.low};
+            if (!t.append(box))
+                return false;
+        }
+        if (!t.append(gradient.transform))
+            return false;
+        const float det = t.determinant();
+        if (std::abs(det) < 1e-12f)
+            return false;
+        inverse.x = {t.y.y / det, -t.x.y / det};
+        inverse.y = {-t.y.x / det, t.x.x / det};
+        inverse.origin = inverse.vector(t.origin) * -1;
+        return true;
+    }
+
     bool draw(Bitmap& bitmap, const Paint& paint, bool stroke) {
         const auto color = stroke ? paint.stroke : paint.fill;
         const float radius = paint.width / 2;
-        if (!color.alpha || !path.count || (stroke && !radius))
+        const auto* gradient = stroke ? paint.strokeGradient : paint.fillGradient;
+        const bool invisible = !gradient && !color.alpha;
+        if (invisible || !path.count || (stroke && !radius))
             return true;
+        Transform map;
+        if (gradient && !gradientMap(*gradient, map))
+            return false;
         Point margin;
         Transform inverse;
         if (stroke) {
@@ -586,8 +812,11 @@ struct Raster {
                     coverage[x] += samples[2*x] + samples[2*x+1];
             }
             for (int x = 0; x < w; ++x) {
-                if (coverage[x])
-                    blend(bitmap.data[y*w+x], color, coverage[x]);
+                if (!coverage[x])
+                    continue;
+                const Point p{x + 0.5f, y + 0.5f};
+                const auto sample = gradient ? gradient->sample(map.map(p)) : color;
+                blend(bitmap.data[y*w+x], sample, coverage[x]);
             }
         }
         return true;
@@ -612,7 +841,8 @@ struct Raster {
                 }
                 continue;
             }
-            if (tag.name == "title" || tag.name == "desc") {
+            const bool definition = tag.name == "defs" || gradientTag(tag.name);
+            if (definition || tag.name == "title" || tag.name == "desc") {
                 reader.content(tag);
                 continue;
             }
@@ -633,6 +863,7 @@ struct Raster {
             // A singular transform suppresses this shape, not its siblings.
             if (std::abs(path.transform.determinant()) < 1e-20f)
                 continue;
+            path.bounds = paint.fillGradient || paint.strokeGradient;
             if (!path.shape(tag))
                 return false;
             if (!draw(bitmap, paint, false) || !draw(bitmap, paint, true))
@@ -645,20 +876,23 @@ struct Raster {
 void release(lv_event_t* event) {
     P::Ptr<Bitmap> bitmap(static_cast<Bitmap*>(lv_event_get_user_data(event)));
 }
-} // namespace
 
-lv_obj_t* create(lv_obj_t* parent, Text attributes, Text source) {
+lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, bool external) {
     if (source.empty() || source.size() > 32768)
         return nullptr;
     auto bitmap = P::create<Bitmap>();
     auto raster = P::create<Raster>();
     Attrs attrs(attributes);
     Paint base;
-    base.color.rgb = lv_color_to_u32(lv_obj_get_style_text_color(parent, LV_PART_MAIN)) & 0xffffff;
-    if (!bitmap || !raster || !base.apply(attrs))
-        return nullptr;
+    if (!external)
+        base.color.rgb = lv_color_to_u32(lv_obj_get_style_text_color(parent, LV_PART_MAIN)) & 0xffffff;
     Viewport view;
-    if (!view.init(attrs, *bitmap))
+    if (!bitmap || !raster || !view.init(attrs, *bitmap, target))
+        return nullptr;
+    if (!raster->palette.collect(source, view.units))
+        return nullptr;
+    base.palette = &raster->palette;
+    if (!base.apply(attrs))
         return nullptr;
     const Transform viewport{{view.scale, 0}, {0, view.scale}, view.origin};
     if (!base.transform.append(viewport))
@@ -669,6 +903,31 @@ lv_obj_t* create(lv_obj_t* parent, Text attributes, Text source) {
     lv_canvas_set_buffer(canvas, bitmap->data, bitmap->width, bitmap->height, LV_COLOR_FORMAT_ARGB8888);
     lv_obj_add_event_cb(canvas, release, LV_EVENT_DELETE, bitmap.release());
     return canvas;
+}
+
+} // namespace
+
+lv_obj_t* create(lv_obj_t* parent, Text attributes, Text source) {
+    return render(parent, attributes, source, {}, false);
+}
+
+// Image documents use only the SVG rasteriser. Never enter the HTML or script engine.
+lv_obj_t* document(lv_obj_t* parent, Text xml, int width, int height) {
+    if (xml.size() > 32768 || xml.find('\0') != xml.npos)
+        return nullptr;
+    TagReader reader(xml);
+    StartTag tag;
+    while (!reader.done()) {
+        if (reader.next(tag) != TagReader::Step::Tag)
+            continue;
+        if (tag.name == "?xml")
+            continue;
+        if (tag.name != "svg")
+            return nullptr;
+        const Point target{float(width), float(height)};
+        return render(parent, tag.attrs.text(), reader.content(tag), target, true);
+    }
+    return nullptr;
 }
 
 } // namespace UI::Svg
