@@ -1894,10 +1894,10 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
     // table without h: rows size to content
     // table with h: rows share height via flex-grow
     if (tag.id == TagId::Table) {
-        // in HTML flow a table is a block; content-sized, its 100%-wide rows would get 0
+        // HTML rows will be measured together. Native grids retain their original sizing.
         const bool block = host != parent || HtmlFlow::inFlow(host);
         s_table.html = block && HtmlFlow::isHtmlTable(a.text());
-        lv_obj_set_width(container, block ? lv_pct(100) : LV_SIZE_CONTENT);
+        lv_obj_set_width(container, block && !s_table.html ? lv_pct(100) : LV_SIZE_CONTENT);
         lv_obj_set_height(container, LV_SIZE_CONTENT);
         s_table.fixedHeight = !hAttr.empty();
     } else if (tag.id == TagId::Tr) {
@@ -1910,9 +1910,15 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
     } else if (tag.id == TagId::Td) {
         // a cell takes its share of the row; colspan="2" takes two shares, as two cells would
         const int span = atoi(a.get("colspan").c_str());
-        lv_obj_set_flex_grow(container, span > 1 ? span : 1);
-        if (s_table.html)
+        // Outside a row, grow would feed the cell's height back into an
+        // auto-height table on every layout pass (a stray <td> in broken HTML).
+        const bool orphan = s_table.html && lv_obj_get_style_flex_flow(host, 0) != LV_FLEX_FLOW_ROW;
+        if (!orphan)
+            lv_obj_set_flex_grow(container, span > 1 ? span : 1);
+        if (s_table.html) {
+            lv_obj_set_width(container, orphan ? lv_pct(100) : 0);  // CSS can supply a preferred column width
             lv_obj_set_style_pad_all(container, 1, LV_PART_MAIN);
+        }
         if (s_table.fixedHeight && hAttr.empty()) {
             lv_obj_set_height(container, lv_pct(100));
         } else {
@@ -2020,8 +2026,10 @@ void build_table_part(const UI::StartTag& tag, const P::String& content, lv_obj_
             parse_children(content.c_str(), content.length(), container);
         }
     }
-    if (tag.id == TagId::Table && s_table.html)
+    if (tag.id == TagId::Table && s_table.html) {
         HtmlFlow::spaceTableRows(container);
+        HtmlFlow::sizeTableColumns(container);
+    }
     s_table = outer;  // a nested table must not change its enclosing row
 }
 

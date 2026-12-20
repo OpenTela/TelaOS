@@ -142,7 +142,9 @@ std::string_view TagReader::content(const StartTag& tag) {
 
     const size_t start = pos_;
     // <div> and HTML containers nest: their end tag is found counting the inner ones
-    const bool container = tag.id == TagId::Div || tag.id == TagId::Table || HtmlFlow::isNestable(name);
+    // Cells may contain another table, including its own rows and cells.
+    const bool tablePart = tag.id == TagId::Table || tag.id == TagId::Tr || tag.id == TagId::Td;
+    const bool container = tag.id == TagId::Div || tablePart || HtmlFlow::isNestable(name);
     const size_t close = endTag(tag.name, container);
     // <td>, <tr>, <li>, <p> may omit their end tag: such an element ends at the next sibling
     // that implies it (<td>1<td>2), not at a later </td> of another cell

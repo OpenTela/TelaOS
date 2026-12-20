@@ -178,6 +178,22 @@ int main() {
             FAIL("mixed-case closing tag lost a cell or the end of the row");
     }
 
+    TEST("nested rows and cells close inside their own table") {
+        TagReader r("<tr><td><table><tr><td>A</td></tr></table></td><td>B</td></tr>after");
+        StartTag t;
+        r.next(t);
+        TagReader cells(r.content(t));
+        cells.next(t);
+        const auto first = cells.content(t);
+        cells.next(t);
+        const auto second = cells.content(t);
+        const bool nested = first == "<table><tr><td>A</td></tr></table>";
+        if (nested && second == "B" && r.rest() == "after")
+            PASS();
+        else
+            FAIL("an inner end tag closed the outer cell or row");
+    }
+
     TEST("implied end: <li>a<li>b") {
         TagReader r("<li>one<li>two</li>");
         StartTag t;

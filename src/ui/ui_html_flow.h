@@ -96,6 +96,8 @@ void marginsAside(lv_obj_t* obj);
 void restyled(lv_obj_t* obj, const char* tag, std::string_view attrs);
 // Border spacing around and between the rows of a table in HTML flow.
 void spaceTableRows(lv_obj_t* table);
+// Share intrinsic column widths across rows and recompute them on layout changes.
+void sizeTableColumns(lv_obj_t* table);
 // checked= from a script: a checkbox or a switch takes it, a radio turns the rest of its group
 // off. No change event and no bind=, as a browser fires none. false: obj is none of them
 bool setChecked(lv_obj_t* obj, bool on);

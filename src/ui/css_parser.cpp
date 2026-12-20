@@ -1487,6 +1487,7 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
     int weight = 0;  // font-weight, or the weight of font: bold 16px
     int style = 0;   // font-style, or the style of font: italic 16px
     CssLayout layout = base ? defaultLayout(o, el) : CssLayout::Native;
+    bool blockTable = false;
     for (const CssDecl& d : decls) {
         if (!base) break;
         int px = 0;
@@ -1497,6 +1498,7 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
         else if (d.name == "font-style") s = cssFontStyle(d.value);
         else if (d.name == "display") {
             const bool flex = equalsNoCase(d.value, "flex") || equalsNoCase(d.value, "inline-flex");
+            blockTable = el.tag == "table" && layout == CssLayout::Block && equalsNoCase(d.value, "block");
             if (flex)
                 layout = CssLayout::Flex;
         } else if (d.name == "font") {
@@ -1596,6 +1598,10 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
     applyCssBox(o, decls, em, state);        // margin, border, outline, box-shadow, gradients, overflow
     if (base)
         applySizes(o, el, decls, em, boxSizing);
+    // display:block fills the line but its anonymous inner table still sizes to its cells.
+    const bool fillLine = blockTable && lv_obj_get_style_width(o, 0) == LV_SIZE_CONTENT;
+    if (fillLine)
+        lv_obj_set_style_min_width(o, lv_pct(100), 0);
     if (base)
         applyCssLayout(o, decls, em, layout);
     applyCssText(o, decls, em, state);       // text-decoration, letter-spacing, line-height, one line

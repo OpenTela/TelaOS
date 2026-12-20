@@ -21,5 +21,17 @@
         </table>
       </div>
     </page>
+    <!-- Seed 3, gen_0013 and gen_0241. A stray cell must never grow along the
+         vertical axis of its table. Nested end tags must stay inside the cell. -->
+    <page id="tableRows">
+      <table cellspacing="5">
+        <tr><td>First</td></tr>
+        <select w="80"><option>One</option></select>
+        <td></td><td h="60" id="orphan">Last</td>
+      </table>
+      <table>
+        <tr><td><table w="80"><tr><td>Inner</td></tr></table></td><td id="outer">Outer</td></tr>
+      </table>
+    </page>
   </ui>
 </app>

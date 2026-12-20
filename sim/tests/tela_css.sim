@@ -158,6 +158,7 @@ wait 200
 expect @firstRow :y 2
 expect @secondRow :y 24
 expect @cities :h 46
+expect @cities :w 82
 expect @afterTable :y 46
 expect @tight :h 20
 expect @padded :h 36
@@ -166,6 +167,7 @@ expect @smallTable :h 36
 tap @gapToggle
 wait 200
 expect @cities :h 58
+expect @cities :w 88
 expect @secondRow :y 32
 expect @afterTable :y 58
 tap @gapToggle
@@ -180,3 +182,43 @@ expect @mixed "A B ok"
 expect @mixed :h 24
 expect @grid :w 180
 expect @grid :h 39
+
+> ui nav columns
+wait 200
+# Same column boundaries even in the row with just one cell.
+expect @autoTable :w 95
+expect @short :w 47
+expect @wideCell :x 49
+expect @last :x 49
+expect @both :w 91
+expect @alone :w 47
+# The spanning heading can set the minimum for the two columns together.
+expect @spanning :w 102
+expect @heading :w 98
+# Three 2px gaps leave 200px to share between the two cells.
+expect @explicit :w 206
+expect @quarter :w 50
+expect @rest :w 150
+expect @wrapTable :w 72
+expect @wrapTable :h 42
+expect @minTable :w 100
+expect @minCell :w 96
+expect @maxTable :w 72
+expect @maxTable :h 42
+expect @asBlock :w 464
+expect @autoCell :w 6
+tap @widen
+wait 200
+expect @autoTable :w 140
+expect @short :w 92
+tap @shrink
+wait 200
+expect @autoTable :w 54
+expect @short :w 6
+tap @cssWidth
+wait 200
+expect @autoTable :w 206
+expect @both :w 202
+tap @cssWidth
+wait 200
+expect @autoTable :w 54

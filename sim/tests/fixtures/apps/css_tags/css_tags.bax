@@ -3,7 +3,7 @@
     Test fixture for CSS in TelaOS (docs/CSS.md): selectors and cascade; values (page "values");
     the box (page "box"); layout (page "layout"); text (page "text"); states (page "states");
     structure and screen (page "structure"); :not(), :is(), ::placeholder (page "pseudo");
-    content and border dimensions (page "sizing"); vertical flow ("vertical", "tables", "standalone").
+    content and border dimensions (page "sizing"); flow ("vertical", "tables", "standalone", "columns").
     Flashed by the simulator with --extra-data; driven by tests/tela_css.sim.
     Each line says which rule colors it; a line in white did not get its rule.
   -->
@@ -30,6 +30,7 @@
     .pad { padding: 4px 24px; background: #333333; }
     .outer { box-sizing: border-box; }
     .spacedRows { border-spacing: 4px 6px; }
+    .wideTable { width: 206px; }
     .tint { background: #4FC3F780; }
     .wide { width: 50vw; background: #333333; }
     .gap { gap: 8px 24px; }
@@ -249,6 +250,37 @@
       <table id="grid" w="180" cellspacing="3"><tr><td>A</td></tr><tr><td>B</td></tr></table>
     </page>
 
+    <page id="columns">
+      <table id="autoTable">
+        <tr><td id="short">I</td><td id="wideCell">BBBB</td></tr>
+        <tr><td id="change">WWW</td><td id="last">x</td></tr>
+        <tr><td id="both" colspan="2">Hi</td></tr>
+        <tr><td id="alone">I</td></tr>
+      </table>
+      <table id="explicit" class="wideTable">
+        <tr><td id="quarter" style="width: 25%">A</td><td id="rest">B</td></tr>
+      </table>
+      <section style="width: 72px">
+        <table id="wrapTable"><tr><td>hello hello</td></tr></table>
+      </section>
+      <table id="spanning">
+        <tr><td colspan="2" id="heading">Long heading</td></tr>
+        <tr><td>A</td><td>B</td></tr>
+      </table>
+      <table id="minTable" style="min-width: 100px">
+        <tr><td id="minCell">I</td></tr>
+      </table>
+      <table id="maxTable" style="max-width: 72px">
+        <tr><td>hello hello</td></tr>
+      </table>
+      <table id="asBlock" style="display: block">
+        <tr><td id="autoCell">I</td></tr>
+      </table>
+      <button id="widen" onclick="widen">Widen</button>
+      <button id="shrink" onclick="shrink">Shrink</button>
+      <button id="cssWidth" onclick="cssWidth">Width</button>
+    </page>
+
   </ui>
   <script language="lua">
 function toggleSizing()
@@ -262,6 +294,18 @@ end
 
 function toggleGap()
   document.getElementById("cities").classList:toggle("spacedRows")
+end
+
+function widen()
+  document.getElementById("change").textContent = "WWWWWW"
+end
+
+function shrink()
+  document.getElementById("change").textContent = "I"
+end
+
+function cssWidth()
+  document.getElementById("autoTable").classList:toggle("wideTable")
 end
   </script>
 </app>
