@@ -147,6 +147,38 @@ JSValue domCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         std::printf("[JS] %s\n", first.data);
         return JS_UNDEFINED;
     }
+    if (op == "create") {
+        const auto created = Dom::createElement(a);
+        if (!created)
+            return JS_ThrowRangeError(ctx, "Invalid tag or document too large");
+        return JS_NewUint32(ctx, created);
+    }
+    if (op == "parent")
+        return JS_NewUint32(ctx, Dom::parentOf(node));
+    if (op == "first")
+        return JS_NewUint32(ctx, Dom::firstChild(node));
+    if (op == "next")
+        return JS_NewUint32(ctx, Dom::nextSibling(node));
+    if (op == "insert" || op == "detach") {
+        Dom::Node child = 0, ref = 0;
+        if (JS_ToUint32(ctx, &child, argv[2]) < 0)
+            return JS_EXCEPTION;
+        if (JS_ToUint32(ctx, &ref, argv[3]) < 0)
+            return JS_EXCEPTION;
+        auto result = op == "insert" ? Dom::insertBefore(node, child, ref) : Dom::removeChild(node, child);
+        if (result != Dom::TreeChange::Done)
+            return JS_ThrowTypeError(ctx, "Invalid tree change");
+        return JS_UNDEFINED;
+    }
+    if (op == "css")
+        return text(Dom::cssText(node));
+    if (op == "checked") {
+        auto* obj = Dom::objectOf(node);
+        if (obj)
+            return JS_NewBool(ctx, lv_obj_has_state(obj, LV_STATE_CHECKED));
+        P::String value;
+        return JS_NewBool(ctx, Dom::getAttribute(node, "checked", value));
+    }
     if (op == "id")
         return JS_NewUint32(ctx, Dom::getElementById(a));
     if (op == "query") {
@@ -196,7 +228,9 @@ JSValue domCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     }
     if (op == "listen")
         return JS_NewBool(ctx, Dom::listen(node, a));
-    if (op == "setText")
+    if (op == "cssText")
+        Dom::setCssText(node, a);
+    else if (op == "setText")
         Dom::setTextContent(node, a);
     else if (op == "set")
         Dom::setAttribute(node, a, b);

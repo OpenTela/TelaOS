@@ -20,8 +20,9 @@ R"JS(
             if (typeof fn !== 'function')
                 return;
             if (!types.has(name)) {
-                if (id)
-                    send('listen', id, name);
+                const root = id || send('query', 0, 'html') || send('query', 0, 'body');
+                if (root)
+                    send('listen', root, name);
                 types.set(name, new Map());
             }
             if (!types.get(name).has(fn))
@@ -50,9 +51,12 @@ R"JS(
             type, target, currentTarget, data,
             get defaultPrevented() { return prevented || Boolean(flags & 1); },
             preventDefault() { flags |= 1; },
-            stopPropagation() { flags |= 2; }
+            stopPropagation() { flags |= 2; },
+            stopImmediatePropagation() { flags |= 6; }
         };
         for (const [fn, once] of [...fns]) {
+            if (flags & 4)
+                break;
             if (!fns.has(fn))
                 continue;
             if (once)
@@ -69,6 +73,8 @@ R"JS(
     const propertyName = name => name.replace(/[A-Z]/g, c => '-' + c.toLowerCase());
     function style(id) {
         const api = {
+            get cssText() { return send('css', id); },
+            set cssText(value) { send('cssText', id, value); },
             getPropertyValue: name => send('style', id, name),
             setProperty: (name, value) => send('setStyle', id, name, value),
             removeProperty: name => send('setStyle', id, name, '')
@@ -80,7 +86,10 @@ R"JS(
                 return api.getPropertyValue(propertyName(name));
             },
             set(obj, name, value) {
-                api.setProperty(propertyName(name), value);
+                if (name === 'cssText')
+                    obj.cssText = value;
+                else
+                    api.setProperty(propertyName(name), value);
                 return true;
             }
         });
@@ -115,6 +124,41 @@ R"JS(
         }
         get tagName() { return send('tag', this.#node); }
         get id() { return this.getAttribute('id') || ''; }
+        set id(value) { this.setAttribute('id', value); }
+        get parentNode() { return element(send('parent', this.#node)); }
+        get parentElement() { return this.parentNode; }
+        get firstChild() { return element(send('first', this.#node)); }
+        get firstElementChild() { return this.firstChild; }
+        get nextSibling() { return element(send('next', this.#node)); }
+        get nextElementSibling() { return this.nextSibling; }
+        get children() {
+            const result = [];
+            for (let child = this.firstChild; child; child = child.nextSibling)
+                result.push(child);
+            return result;
+        }
+        get childElementCount() { return this.children.length; }
+        insertBefore(child, ref) {
+            send('insert', this.#node, child.#node, ref == null ? 0 : ref.#node);
+            return child;
+        }
+        appendChild(child) { return this.insertBefore(child, null); }
+        removeChild(child) {
+            send('detach', this.#node, child.#node);
+            return child;
+        }
+        remove() { this.parentNode?.removeChild(this); }
+        get checked() { return send('checked', this.#node); }
+        set checked(value) { this.toggleAttribute('checked', value); }
+        get disabled() { return this.hasAttribute('disabled'); }
+        set disabled(value) { this.toggleAttribute('disabled', value); }
+        toggleAttribute(name, force = !this.hasAttribute(name)) {
+            if (!force)
+                this.removeAttribute(name);
+            else if (!this.hasAttribute(name))
+                this.setAttribute(name, '');
+            return Boolean(force);
+        }
         get value() { return send('value', this.#node); }
         set value(value) { this.setAttribute('value', value); }
         get className() { return this.getAttribute('class') || ''; }
@@ -123,7 +167,10 @@ R"JS(
         set textContent(value) { send('setText', this.#node, value ?? ''); }
         getAttribute(name) { return send('get', this.#node, name); }
         hasAttribute(name) { return this.getAttribute(name) !== null; }
-        setAttribute(name, value) { send('set', this.#node, name, value); }
+        setAttribute(name, value) {
+            if (!/^(on|bind$)/i.test(name))
+                send('set', this.#node, name, value);
+        }
         removeAttribute(name) { send('remove', this.#node, name); }
         querySelector(selector) { return element(send('query', this.#node, selector)); }
         querySelectorAll(selector) { return send('all', this.#node, selector).map(element); }
@@ -131,6 +178,7 @@ R"JS(
 
     globalThis.window = globalThis;
     globalThis.document = {
+        createElement: name => element(send('create', 0, name)),
         getElementById: name => element(send('id', 0, name)),
         querySelector: selector => element(send('query', 0, selector)),
         querySelectorAll: selector => send('all', 0, selector).map(element),
@@ -179,7 +227,17 @@ R"JS(
         }
     }
     Object.defineProperty(window, '__dispatch', {
-        value: (type, target, current, prevented) => fire(type, element(target), element(current), prevented)
+        value(type, target, current, prevented) {
+            const el = element(target);
+            const here = element(current);
+            let flags = fire(type, el, here, prevented);
+            if (!(flags & 2) && here === (document.documentElement || document.body)) {
+                flags |= fire(type, el, document, prevented || !!(flags & 1));
+                if (!(flags & 2))
+                    flags |= fire(type, el, window, prevented || !!(flags & 1));
+            }
+            return flags;
+        }
     });
     Object.defineProperty(window, '__documentReady', {value() {
         document.readyState = 'interactive';

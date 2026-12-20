@@ -179,3 +179,26 @@ file(WRITE "${dir}/memory.html" [=[
 <script>document.getElementById('result').textContent += '-alive';</script>
 ]=])
 check_document(memory "${dir}/memory.html" "expect @result started-alive")
+
+file(WRITE "${dir}/tree.html" [=[
+<html><body><div id="box"></div><p id="result">start</p>
+<script>
+const box = document.getElementById('box'), result = document.getElementById('result');
+const a = document.createElement('button'), b = document.createElement('button');
+a.id = 'created';
+a.textContent = 'test';
+a.style.cssText = 'color:red';
+a.onclick = e => { result.textContent += 'A'; };
+box.appendChild(b);
+box.insertBefore(a, b);
+if (box.children[0] === a && a.nextSibling === b && a.parentNode === box)
+  result.textContent = 'ok';
+b.remove();
+try { box.appendChild(box); } catch (e) { result.textContent += 'C'; }
+box.removeChild(a);
+box.appendChild(a);
+box.onclick = e => { result.textContent += 'B'; };
+document.addEventListener('click', () => result.textContent += 'D');
+</script></body></html>
+]=])
+check_document(tree "${dir}/tree.html" "expect @result okC; tap @created; expect @result okCABD")
