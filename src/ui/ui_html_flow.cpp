@@ -3418,7 +3418,11 @@ void linkStylesheet(std::string_view rel, std::string_view href, std::string_vie
               static_cast<int>(media.size()), media.data());
         return;
     }
-    // A browser would fetch it; the watch reads only its own files
+    if (UI::WebView::remote()) {
+        if (auto* css = UI::WebView::stylesheet(href))
+            UI::Css::instance().parse(*css);
+        return;
+    }
     const bool remote = href.find("://") != std::string_view::npos || href.substr(0, 2) == "//";
     if (remote) {
         LOG_W(Log::UI, "<link>: %.*s is not a file of the watch, left out", static_cast<int>(href.size()),

@@ -88,6 +88,8 @@ P::String resolve_resource_path(const P::String& src) {
         return src;
     auto& app = g_core.app();
     if (app.isHtmlDocument()) {
+        if (UI::WebView::remote())
+            return {};
         const auto file = std::string_view(src).substr(0, src.find_first_of("?#"));
         const auto& root = app.resourceRoot.empty() ? app.appPath() : app.resourceRoot;
         return localPath(root, app.appPath(), file);
@@ -1538,6 +1540,7 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent) {
     int32_t w = getAttrSize(astart, aend, "w");
     int32_t h = getAttrSize(astart, aend, "h");
     
+    const auto* remoteImage = UI::WebView::image(src);
     P::String imgPath = resolve_resource_path(src);
     
     // Using global g_core.app().imagePaths (cleared on ui_clear)
@@ -1546,7 +1549,11 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent) {
     // A picture that is not there shows its alt= text, as in a browser; the rest (place, size,
     // onclick, visible=) is the picture's
     lv_obj_t* img = nullptr;
-    if (const P::String alt = getAttr(astart, aend, "alt"); !alt.empty() && !image_exists(lvglPath)) {
+    const P::String alt = getAttr(astart, aend, "alt");
+    if (remoteImage) {
+        img = lv_image_create(parent);
+        lv_image_set_src(img, remoteImage);
+    } else if (!alt.empty() && !image_exists(lvglPath)) {
         Label text = {.text = alt, .color = 0xAAAAAA};
         text.create(parent);
         img = text.handle;

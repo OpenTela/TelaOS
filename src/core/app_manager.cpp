@@ -15,6 +15,7 @@
 #include "utils/font.h"
 #include "utils/psram_alloc.h"
 #include "engines/lua/lua_engine.h"
+#include "engines/lua/lua_fetch.h"
 #include "engines/lua/lua_system.h"
 #include "engines/bf/bf_engine.h"
 #if TELA_SUPPORT_JS
@@ -1121,6 +1122,7 @@ void Manager::processPendingLaunch() {
         m_pendingLaunch.clear();
         launch(name);
     }
+    LuaFetch::process();
     UI::WebView::process();
 }
 

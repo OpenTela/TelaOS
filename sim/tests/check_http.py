@@ -1,0 +1,110 @@
+"""Exercise the real HTTP transport, scripts and WebView against a local origin."""
+import base64
+import os
+from contextlib import ExitStack
+import subprocess
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+requests = []
+
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, body, code=200, mime="text/html"):
+        self.send_response(code)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        requests.append(self.path)
+        if self.path == "/api":
+            self.send(b'{"value":"GET"}', mime="application/json")
+        elif self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/dir/home")
+            self.end_headers()
+        elif self.path == "/dir/home":
+            self.send(b'<link rel="stylesheet" href="style.css"><body>'
+                      b'<p id="title">Remote</p><p id="link"><a href="second">More</a></p>'
+                      b'<img src="/image.png" width="12" height="12">'
+                      b'<script>document.getElementById("title").textContent="unsafe"</script></body>')
+        elif self.path == "/dir/style.css":
+            self.send(b'#title{width:123px}', mime="text/css")
+        elif self.path == "/image.png":
+            self.send(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), mime="image/png")
+        elif self.path == "/dir/second":
+            self.send(b'<p id="next">Next</p>')
+        elif self.path == "/large":
+            self.send(b'x' * 262145)
+        else:
+            self.send(b'missing', 404)
+
+    def do_POST(self):
+        requests.append(self.path)
+        self.send(self.rfile.read(int(self.headers['Content-Length'])), 201, "text/plain")
+
+
+def check(path, content, steps):
+    path.write_text(content.replace("ORIGIN", origin), encoding="utf-8")
+    script = path.with_suffix(".sim")
+    script.write_text("wait 1400\n" + steps.replace("; ", "\n") + "\nshot page\nquit\n", encoding="utf-8")
+    result = subprocess.run([exe, "--ephemeral", "--open", path, "--screen", "480x480",
+                             "--script", script, "--out", path.parent / path.stem],
+                            env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
+                                     NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"),
+                            capture_output=True, timeout=22)
+    if result.returncode:
+        print(requests)
+        print((result.stdout + result.stderr).decode("utf-8", "replace")[-2300:])
+        raise RuntimeError(f"{path.name} exited with {result.returncode}")
+
+
+if __name__ == "__main__":
+    exe, js = sys.argv[1:]
+    with ExitStack() as cleanup:
+        site = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Site))
+        tmp = cleanup.enter_context(tempfile.TemporaryDirectory())
+        origin = "http://127.0.0.1:%d" % site.server_port
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        cleanup.callback(site.shutdown)
+        folder = Path(tmp)
+        if js == "ON":
+            check(folder / "fetch.html", """
+              <p id="result">start</p><script>
+              (async () => {
+                const a = await fetch("ORIGIN/api");
+                const b = await fetch("ORIGIN/echo", {method:"POST",body:"posted"});
+                const c = await fetch("ORIGIN/missing");
+                if (!a.ok || b.status !== 201 || c.ok || c.status !== 404) return;
+                const text = (await a.json()).value + await b.text();
+                try { await fetch("file:///local"); } catch (e) {
+                  document.getElementById("result").textContent = text;
+                }
+              })().catch(console.error);
+              </script>""", "expect @result GETposted")
+        check(folder / "net.bax", """
+          <app title="HTTP"><ui default="/main"><page id="main">
+            <label id="status" w="100%" h="10%">Lua</label>
+            <webview id="a" y="12%" w="100%" h="70%" network="true" src="ORIGIN/redirect"/>
+            <button id="large" y="84%" w="50%" h="14%" onclick="large">Large</button>
+          </page></ui><script>
+          local status = document.getElementById("status")
+          net.fetch({url="ORIGIN/api",format="json"},function(r) status.textContent = r.body.value end)
+          webview.on("a",function(event,value)
+            if event == "error" then status.textContent = "failed" end
+          end)
+          function large() webview.load("a","ORIGIN/large") end
+          </script></app>""", "expect @status GET; expect @a::title Remote; expect @a::title :w 123; "
+          "tap @a::link; wait 1500; expect @a::next Next; tap @large; wait 2000; "
+          "expect @status failed; expect @a::next Next")
+        if "/image.png" not in requests:
+            raise RuntimeError("Missing PNG fetch")
+        print("HTTP passed", requests)

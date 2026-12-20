@@ -237,6 +237,28 @@ R"JS(
         }
         arm();
     }});
+    window.fetch = async (url, options = {}) => {
+        const method = String(options.method || 'GET').toUpperCase();
+        if (!['GET', 'POST'].includes(method) || (method === 'GET' && options.body != null))
+            throw new TypeError('Expected GET or POST');
+        const id = send('fetch', Number(method === 'POST'), url, options.body ?? '');
+        let response;
+        while (!(response = send('response', id)))
+            await new Promise(resolve => setTimeout(resolve, 10));
+        const {status, body} = response;
+        let used = false;
+        async function text() {
+            if (used)
+                throw new TypeError('Body already consumed');
+            used = true;
+            return body;
+        }
+        return {
+            status, url: response.url, ok: status >= 200 && status < 300,
+            get bodyUsed() { return used; }, text,
+            json: async () => JSON.parse(await text())
+        };
+    };
     events(document, 0);
     events(window, 0);
     if (send('embedded', 0)) {

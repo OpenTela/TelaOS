@@ -1,6 +1,7 @@
 #include "ui/ui_webview.h"
 
 #include "core/core.h"
+#include "core/http.h"
 #include "hal/display_hal.h"
 #include "ui/css_parser.h"
 #include "ui/dom.h"
@@ -37,7 +38,93 @@ struct Page {
     int32_t scroll = 0;
 };
 
+struct Resource {
+    P::String href, bytes;
+    bool css;
+    lv_image_dsc_t image{};
+
+    bool png() const {
+        const auto* p = reinterpret_cast<const uint8_t*>(bytes.data());
+        const bool valid = bytes.size() >= 33 && !bytes.compare(0, 8, "\x89PNG\r\n\x1a\n");
+        if (!valid)
+            return false;
+        const auto dimension = [p](size_t i) {
+            return (uint32_t(p[i]) << 24) | (p[i + 1] << 16) | (p[i + 2] << 8) | p[i + 3];
+        };
+        const auto w = dimension(16), h = dimension(20);
+        return w && h && w <= 1024 && h <= 1024 && w * h <= 256 * 1024;
+    }
+};
+
+struct Download {
+    P::Ptr<Http::Request> request;
+    P::String source, url;
+    P::Array<Resource> resources;
+    size_t cursor = 0, bytes = 0;
+
+    void discover() {
+        TagReader reader(source);
+        StartTag tag;
+        while (!reader.done() && resources.size() < 8) {
+            if (reader.next(tag) != TagReader::Step::Tag)
+                continue;
+            if (tag.name == "script" || tag.name == "style") {
+                reader.content(tag);
+                continue;
+            }
+            const bool css = tag.name == "link" && tag.attrs.get("rel") == "stylesheet";
+            if (!css && tag.name != "img")
+                continue;
+            auto href = tag.attrs.get(css ? "href" : "src");
+            if (!Http::sameOrigin(url, Http::resolve(url, href)))
+                continue;
+            const auto matching = [&](const Resource& r) { return r.href == href && r.css == css; };
+            const bool duplicate = std::any_of(resources.begin(), resources.end(), matching);
+            if (!duplicate)
+                resources.push_back({std::move(href), {}, css});
+        }
+    }
+
+    bool finished() {
+        if (!request->poll())
+            return false;
+        if (url.empty()) {
+            const bool ok = request->status >= 200 && request->status < 300;
+            if (!ok || request->body.find('\0') != P::String::npos)
+                return true;
+            url = std::move(request->url);
+            source = std::move(request->body);
+            discover();
+        } else {
+            auto& item = resources[cursor++];
+            const bool ok = request->status == 200 && bytes + request->body.size() <= maxHtml;
+            if (ok) {
+                bytes += request->body.size();
+                item.bytes = std::move(request->body);
+            }
+        }
+        while (cursor < resources.size() && bytes < maxHtml) {
+            request = P::create<Http::Request>();
+            const auto path = Http::resolve(url, resources[cursor].href);
+            const bool ok = request && request->start(path, "GET", nullptr, false, nullptr, {}, false);
+            if (ok)
+                return false;
+            ++cursor;
+        }
+        return true;
+    }
+};
+
 struct Document {
+    P::Array<Resource> resources;
+    ~Document() {
+#ifndef LVGL_MOCK_ENABLED
+        for (auto& item : resources) {
+            if (item.image.data)
+                lv_image_cache_drop(&item.image);
+        }
+#endif
+    }
     explicit Document(lv_obj_t* frame) {
         app.viewport = frame;
         app.sheet = &sheet;
@@ -65,6 +152,8 @@ struct View {
     P::Ptr<Document> document;
     P::Array<Page> history;
     size_t index = 0;
+    bool network = false;
+    P::Ptr<Download> download;
     bool scripts = true;
     bool running = false;
     Command pending = Command::Stop;
@@ -202,6 +291,7 @@ bool View::queue(Command action, std::string_view value) {
         case Command::Stop:
             break;
     }
+    download.reset();
     next = {};
     if (action == Command::Html) {
         next.inlineHtml = true;
@@ -273,6 +363,40 @@ P::String location() {
     return view->history[view->index].url;
 }
 
+bool remote() {
+    auto* view = byFrame(g_core.app().viewport);
+    return view && !view->history.empty() && external(view->history[view->index].url);
+}
+
+const P::String* stylesheet(std::string_view href) {
+    auto* view = byFrame(g_core.app().viewport);
+    if (view && view->document) {
+        for (auto& item : view->document->resources) {
+            if (item.css && item.href == href)
+                return &item.bytes;
+        }
+    }
+    return nullptr;
+}
+
+const lv_image_dsc_t* image(std::string_view href) {
+#ifndef LVGL_MOCK_ENABLED
+    auto* view = byFrame(g_core.app().viewport);
+    if (view && view->document) {
+        for (auto& item : view->document->resources) {
+            if (item.css || item.href != href || !item.png())
+                continue;
+            item.image.header.magic = LV_IMAGE_HEADER_MAGIC;
+            item.image.header.cf = LV_COLOR_FORMAT_RAW_ALPHA;
+            item.image.data = reinterpret_cast<const uint8_t*>(item.bytes.data());
+            item.image.data_size = item.bytes.size();
+            return &item.image;
+        }
+    }
+#endif
+    return nullptr;
+}
+
 bool follow(std::string_view href) {
     auto* view = byFrame(g_core.app().viewport);
     if (!view || href.empty() || href.size() > maxUrl)
@@ -280,6 +404,10 @@ bool follow(std::string_view href) {
     if (href.front() == '#') {
         anchor(href.substr(1));
         return true;
+    }
+    if (remote() || (view->network && external(href))) {
+        const auto address = Http::resolve(location(), href);
+        return Http::valid(address) && view->queue(Command::Load, address);
     }
     if (external(href)) {
         view->notify("link", P::String(href));
@@ -385,7 +513,9 @@ void View::render(const Page& entry, const P::String& html) {
     Scope scope(this);
     auto& app = document->app;
     app.resourceRoot = root;
-    app.scriptsAllowed = scripts;
+    app.scriptsAllowed = scripts && !external(entry.url);
+    if (download)
+        document->resources = std::move(download->resources);
     auto directory = root;
     const auto file = entry.url.substr(0, entry.url.find_first_of("?#"));
     const auto slash = file.rfind('/');
@@ -439,10 +569,34 @@ void View::navigate() {
     Page& entry = push ? next : history[target];
     P::String source;
     if (external(entry.url)) {
-        notify("link", entry.url);
-        return;
-    }
-    if (!entry.inlineHtml) {
+        if (!network) {
+            notify("link", entry.url);
+            return;
+        }
+        if (!download) {
+            download = P::create<Download>();
+            if (download)
+                download->request = P::create<Http::Request>();
+            const bool ready = download && download->request;
+            if (!ready || !download->request->start(entry.url)) {
+                download.reset();
+                fail("network-unavailable");
+                return;
+            }
+        }
+        if (!download->finished()) {
+            pending = action;
+            return;
+        }
+        if (download->url.empty()) {
+            error = "http-" + P::String(std::to_string(download->request->status).c_str());
+            notify("error", error);
+            download.reset();
+            return;
+        }
+        entry.url = download->url;
+        source = std::move(download->source);
+    } else if (!entry.inlineHtml) {
         const auto suffix = entry.url.find_first_of("?#");
         const auto file = std::string_view(entry.url).substr(0, suffix);
         const auto path = localPath(root, root, file);
@@ -495,6 +649,7 @@ void View::navigate() {
     index = target;
     auto& current = history[index];
     render(current, current.inlineHtml ? current.html : source);
+    download.reset();
 }
 
 void View::process() {
@@ -569,6 +724,7 @@ void create(const Attrs& attrs, lv_obj_t* parent) {
     if (byId(view->id))
         return;
     view->root = g_core.app().appPath() + "/resources";
+    view->network = attrs.get("network") == "true";
     const auto js = attrs.get("javascript");
     view->scripts = js != "false" && js != "0";
     auto* frame = lv_obj_create(parent);

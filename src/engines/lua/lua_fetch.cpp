@@ -1,6 +1,7 @@
 #include "engines/lua/lua_fetch.h"
 #include "utils/log_config.h"
-#include "ble/ble_bridge.h"
+#include "core/http.h"
+#include "utils/psram_json.h"
 
 
 
@@ -10,8 +11,18 @@ namespace LuaFetch {
 static const char* TAG = "LuaFetch";
 static const char* VERSION = "3.0.0";
 
+struct Pending {
+    P::Ptr<Http::Request> request;
+    int callback;
+    bool json;
+};
+static P::Array<Pending> queue;
 static lua_State* g_luaState = nullptr;
 
+#ifdef TELAOS_SIM
+// The simulator's ArduinoJson compatibility header is a no-op.
+bool decodeJson(lua_State* state, const P::String& value);
+#else
 // Helper: push ArduinoJson value to Lua stack
 static void pushJsonToLua(lua_State* L, JsonVariantConst v) {
     if (v.isNull()) {
@@ -45,6 +56,15 @@ static void pushJsonToLua(lua_State* L, JsonVariantConst v) {
         lua_pushstring(L, v.as<std::string>().c_str());
     }
 }
+
+static bool decodeJson(lua_State* state, const P::String& value) {
+    auto doc = PsramJsonDoc();
+    if (deserializeJson(doc, value))
+        return false;
+    pushJsonToLua(state, doc.as<JsonVariantConst>());
+    return true;
+}
+#endif
 
 static int lua_fetch(lua_State* L) {
     const char* method = "GET";
@@ -101,77 +121,79 @@ static int lua_fetch(lua_State* L) {
         }
     }
     
-    if (!url) {
-        LOG_E(Log::LUA, "fetch: missing URL");
-        return 0;
-    }
-    
-    if (!BLEBridge::isConnected()) {
-        LOG_W(Log::LUA, "fetch: BLE not connected");
+    if (!url || !Http::available() || queue.size() >= 4) {
         if (callbackRef != LUA_NOREF) {
             lua_rawgeti(L, LUA_REGISTRYINDEX, callbackRef);
+            luaL_unref(L, LUA_REGISTRYINDEX, callbackRef);
             lua_newtable(L);
             lua_pushinteger(L, 0);
             lua_setfield(L, -2, "status");
-            lua_pushstring(L, "BLE not connected");
+            lua_pushstring(L, "Network unavailable");
             lua_setfield(L, -2, "error");
             lua_pushboolean(L, false);
             lua_setfield(L, -2, "ok");
             lua_call(L, 1, 0);
-            luaL_unref(L, LUA_REGISTRYINDEX, callbackRef);
         }
         return 0;
     }
-    
-    LOG_D(Log::LUA, "fetch %s %s", method, url);
-    
-    int capturedRef = callbackRef;
-    lua_State* capturedL = L;
-    bool parseAsJson = (format && strcmp(format, "json") == 0);
-    
-    BLEBridge::sendFetchRequest(method, url, body, authorize, format, fields,
-        [capturedRef, capturedL, parseAsJson](int status, const P::String& respBody) {
-            if (capturedRef == LUA_NOREF) return;
-            
-            LOG_D(Log::LUA, "fetch callback: status=%d body=%d bytes", status, (int)respBody.length());
-            
-            lua_rawgeti(capturedL, LUA_REGISTRYINDEX, capturedRef);
-            lua_newtable(capturedL);
-            
-            lua_pushinteger(capturedL, status);
-            lua_setfield(capturedL, -2, "status");
-            
-            if (parseAsJson && !respBody.empty()) {
-                auto doc = PsramJsonDoc();
-                DeserializationError err = deserializeJson(doc, respBody);
-                if (err) {
-                    lua_pushstring(capturedL, respBody.c_str());
-                } else {
-                    pushJsonToLua(capturedL, doc.as<JsonVariantConst>());
-                }
-            } else {
-                lua_pushstring(capturedL, respBody.c_str());
-            }
-            lua_setfield(capturedL, -2, "body");
-            
-            lua_pushboolean(capturedL, status >= 200 && status < 300);
-            lua_setfield(capturedL, -2, "ok");
-            
-            if (lua_pcall(capturedL, 1, 0, 0) != LUA_OK) {
-                LOG_E(Log::LUA, "fetch callback error: %s", lua_tostring(capturedL, -1));
-                lua_pop(capturedL, 1);
-            }
-            
-            luaL_unref(capturedL, LUA_REGISTRYINDEX, capturedRef);
-        }
-    );
-    
+    auto request = P::create<Http::Request>();
+    const bool ok = request && request->start(url, method, body, authorize, format, fields);
+    if (!ok)
+        request.reset();
+    const bool json = format && std::string_view(format) == "json";
+    queue.push_back({std::move(request), callbackRef, json});
     return 0;
+}
+
+void shutdown(lua_State* state) {
+    if (g_luaState != state)
+        return;
+    g_luaState = nullptr;
+    P::Array<Pending>().swap(queue);
+}
+
+void process() {
+    for (size_t i = 0; i < queue.size(); ++i) {
+        if (queue[i].request && !queue[i].request->poll())
+            continue;
+        auto item = std::move(queue[i]);
+        queue.erase(queue.begin() + i);
+        const int capturedRef = item.callback;
+        if (!g_luaState || capturedRef == LUA_NOREF)
+            return;
+        auto* capturedL = g_luaState;
+        const int status = item.request ? item.request->status : 0;
+        const P::String empty;
+        const auto& respBody = status ? item.request->body : empty;
+        const bool parseAsJson = item.json;
+        LOG_D(Log::LUA, "fetch callback: status=%d body=%d bytes", status, (int)respBody.length());
+
+        lua_rawgeti(capturedL, LUA_REGISTRYINDEX, capturedRef);
+        lua_newtable(capturedL);
+
+        lua_pushinteger(capturedL, status);
+        lua_setfield(capturedL, -2, "status");
+
+        if (!parseAsJson || !decodeJson(capturedL, respBody))
+            lua_pushlstring(capturedL, respBody.data(), respBody.size());
+        lua_setfield(capturedL, -2, "body");
+
+        lua_pushboolean(capturedL, status >= 200 && status < 300);
+        lua_setfield(capturedL, -2, "ok");
+
+        if (lua_pcall(capturedL, 1, 0, 0) != LUA_OK) {
+            LOG_E(Log::LUA, "fetch callback error: %s", lua_tostring(capturedL, -1));
+            lua_pop(capturedL, 1);
+        }
+
+        luaL_unref(capturedL, LUA_REGISTRYINDEX, capturedRef);
+        return;
+    }
 }
 
 // net.connected()
 static int lua_net_connected(lua_State* L) {
-    lua_pushboolean(L, BLEBridge::isConnected());
+    lua_pushboolean(L, Http::available());
     return 1;
 }
 

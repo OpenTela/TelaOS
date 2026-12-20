@@ -42,6 +42,9 @@ struct Info {
 bool info(std::string_view id, Info& out);
 using Listener = void (*)(const char* id, const char* type, const P::String& value);
 void setListener(Listener callback);
+bool remote();
+const P::String* stylesheet(std::string_view href);
+const lv_image_dsc_t* image(std::string_view href);
 bool follow(std::string_view href);
 bool navigate(Command command);
 P::String location();

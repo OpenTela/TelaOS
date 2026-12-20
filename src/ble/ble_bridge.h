@@ -28,6 +28,7 @@ void processBleQueue();
 bool send(const P::String& data);
 bool sendBinary(const uint8_t* data, size_t len);
 
+void cancelFetch(int id);
 int sendFetchRequest(const char* method, const char* url, const char* body, 
                      bool authorize, const char* format, 
                      const P::Array<P::String>& fields,

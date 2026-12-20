@@ -126,6 +126,35 @@ JSValue domCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (a.size() > 16384 || b.size() > 16384)
         return JS_ThrowRangeError(ctx, "DOM value too long");
     const auto text = [ctx](const P::String& s) { return JS_NewStringLen(ctx, s.data(), s.size()); };
+    if (op == "fetch" || op == "response") {
+        auto& slots = static_cast<JsEngine*>(JS_GetContextOpaque(ctx))->requests;
+        if (op == "fetch") {
+            for (unsigned i = 0; i < 4; ++i) {
+                if (slots[i])
+                    continue;
+                auto request = P::create<Http::Request>();
+                const char* method = node ? "POST" : "GET";
+                const bool ok = request && request->start(P::String(a), method, second.data);
+                if (!ok)
+                    break;
+                slots[i] = std::move(request);
+                return JS_NewUint32(ctx, i);
+            }
+            return JS_ThrowTypeError(ctx, "Cannot start request");
+        }
+        if (node >= 4 || !slots[node])
+            return JS_ThrowTypeError(ctx, "Missing request");
+        if (!slots[node]->poll())
+            return JS_NULL;
+        auto request = std::move(slots[node]);
+        if (!request->status)
+            return JS_ThrowTypeError(ctx, "Network error");
+        auto result = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, result, "status", JS_NewInt32(ctx, request->status));
+        JS_SetPropertyStr(ctx, result, "url", text(request->url));
+        JS_SetPropertyStr(ctx, result, "body", text(request->body));
+        return result;
+    }
     if (op == "clock")
         return JS_NewUint32(ctx, lv_tick_get());
     if (op == "arm") {
@@ -356,6 +385,8 @@ void JsEngine::shutdown() {
             Dom::setDispatch(nullptr);
         owner_->jsEngine = nullptr;
     }
+    for (auto& request : requests)
+        request.reset();
     owner_ = nullptr;
     if (context_)
         JS_FreeContext(context_);

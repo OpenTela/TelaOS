@@ -1,6 +1,7 @@
 #pragma once
 #include "core/base_script_engine.h"
 #include "ui/dom.h"
+#include "core/http.h"
 
 class DynamicApp;
 struct JSContext;
@@ -17,6 +18,7 @@ public:
     void shutdown() override;
     bool post(const P::String& data);
 
+    P::Ptr<Http::Request> requests[4];
     bool due() const;
     void tick();
     void arm(uint32_t delay);

@@ -120,6 +120,13 @@ set(SIM_SRC
 set_source_files_properties(${SIM_SRC} PROPERTIES COMPILE_OPTIONS "-Werror=misleading-indentation")
 
 add_executable(telaos_sim ${TELA_SRC} ${SIM_SRC} third_party/tlsf/tlsf.c)
+if(EXISTS "${TELAOS_DIR}/src/core/http.h")
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  set(CURL_NO_CURL_CMAKE TRUE)
+  find_package(CURL REQUIRED)
+  target_sources(telaos_sim PRIVATE sim_http.cpp)
+  target_link_libraries(telaos_sim PRIVATE CURL::libcurl)
+endif()
 if(TELA_SUPPORT_JS AND EXISTS "${TELAOS_DIR}/src/engines/js/js_engine.h")
   include(javascript.cmake)
 endif()
@@ -284,6 +291,9 @@ if(BUILD_TESTING)
         "-DJAVASCRIPT=${TELA_SUPPORT_JS}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_webview.cmake")
       set_tests_properties(simulator_webview PROPERTIES TIMEOUT 60)
+      add_test(NAME simulator_http COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_http.py" "$<TARGET_FILE:telaos_sim>" "${TELA_SUPPORT_JS}")
+      set_tests_properties(simulator_http PROPERTIES TIMEOUT 55)
       add_test(NAME simulator_keyboard COMMAND "${CMAKE_COMMAND}"
         "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/keyboard-tests"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_keyboard.cmake")

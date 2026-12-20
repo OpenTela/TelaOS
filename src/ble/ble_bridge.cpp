@@ -183,6 +183,8 @@ bool sendBinary(const uint8_t* data, size_t len) {
     return true;
 }
 
+void cancelFetch(int id) { g_pendingRequests.erase(id); }
+
 int sendFetchRequest(const char* method, const char* url, const char* body, 
                      bool authorize, const char* format, 
                      const P::Array<P::String>& fields,
