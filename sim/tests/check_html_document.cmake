@@ -22,6 +22,14 @@ endfunction()
 check_document(sample "${CMAKE_CURRENT_LIST_DIR}/standalone.html"
   "expect @heading \"К гранитным скалам\"; expect @heading :w 432")
 
+file(WRITE "${dir}/center.html" [=[
+<body style="margin:0"><hr id="rule" style="width:118px">
+<p id="half" style="width:50%;margin:0 auto">Centered</p>
+<p id="right" style="width:80px;margin-left:auto">Right</p></body>
+]=])
+check_document(center "${dir}/center.html"
+  "expect @rule :x 179..181; expect @half :w 240; expect @half :x 120; expect @right :x 400")
+
 configure_file("${CMAKE_CURRENT_LIST_DIR}/../../data/apps/calculator/icon.png" "${dir}/images/Icon.png" COPYONLY)
 file(WRITE "${dir}/theme.css" "#external { display: none; }")
 file(WRITE "${root}/outside.css" "#safe { display: none; }")

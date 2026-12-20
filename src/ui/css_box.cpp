@@ -6,6 +6,7 @@
  * on; what does not is left out, as a value a browser cannot read is.
  */
 #include "ui/css_box.h"
+#include "ui/ui_html_flow.h"
 #include "ui/css_values.h"
 
 #include <algorithm>
@@ -269,10 +270,26 @@ void applyOutline(lv_obj_t* o, const Outline& out, lv_style_selector_t sel) {
 
 // ============ margin ============
 
-// A length, negative too; auto is 0 (LVGL has no auto margins: margin: 0 auto does not center)
+// Block layout distributes horizontal auto margins after the width is known.
+constexpr int32_t kAuto = INT32_MIN;
+
+void horizontal(lv_obj_t* o, int32_t value, bool left) {
+    const auto flag = left ? HtmlFlow::kAutoLeft : HtmlFlow::kAutoRight;
+    if (value == kAuto)
+        lv_obj_add_flag(o, flag);
+    else
+        lv_obj_clear_flag(o, flag);
+    const int32_t px = value == kAuto ? 0 : value;
+    if (left)
+        lv_obj_set_style_margin_left(o, px, 0);
+    else
+        lv_obj_set_style_margin_right(o, px, 0);
+}
+
+int32_t vertical(int32_t value) { return value == kAuto ? 0 : value; }
 bool marginValue(std::string_view p, float em, int32_t& v) {
     if (equalsNoCase(trimmed(p), "auto")) {
-        v = 0;
+        v = kAuto;
         return true;
     }
     return cssLength(p, em, v);
@@ -492,19 +509,23 @@ void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t
         } else if (name == "margin") {
             std::array<int32_t, 4> m{};
             if (fourSides(value, m, [em](std::string_view p, int32_t& x) { return marginValue(p, em, x); })) {
-                lv_obj_set_style_margin_top(o, m[0], 0);
-                lv_obj_set_style_margin_right(o, m[1], 0);
-                lv_obj_set_style_margin_bottom(o, m[2], 0);
-                lv_obj_set_style_margin_left(o, m[3], 0);
+                lv_obj_set_style_margin_top(o, vertical(m[0]), 0);
+                horizontal(o, m[1], false);
+                lv_obj_set_style_margin_bottom(o, vertical(m[2]), 0);
+                horizontal(o, m[3], true);
             }
         } else if (name == "margin-top") {
-            if (marginValue(value, em, v)) lv_obj_set_style_margin_top(o, v, 0);
+            if (marginValue(value, em, v))
+                lv_obj_set_style_margin_top(o, vertical(v), 0);
         } else if (name == "margin-right") {
-            if (marginValue(value, em, v)) lv_obj_set_style_margin_right(o, v, 0);
+            if (marginValue(value, em, v))
+                horizontal(o, v, false);
         } else if (name == "margin-bottom") {
-            if (marginValue(value, em, v)) lv_obj_set_style_margin_bottom(o, v, 0);
+            if (marginValue(value, em, v))
+                lv_obj_set_style_margin_bottom(o, vertical(v), 0);
         } else if (name == "margin-left") {
-            if (marginValue(value, em, v)) lv_obj_set_style_margin_left(o, v, 0);
+            if (marginValue(value, em, v))
+                horizontal(o, v, true);
         } else if (name == "box-shadow") {
             if (shadowValue(value, em, shadow)) hasShadow = true;
         } else if (name == "background" || name == "background-image") {

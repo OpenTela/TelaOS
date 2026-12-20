@@ -33,6 +33,8 @@ bool isHtmlInput(const char* astart, const char* aend);
 bool isHtmlTable(std::string_view attrs);
 // Inline blocks inside an anonymous table cell keep their own natural height.
 constexpr auto kInlineCell = LV_OBJ_FLAG_USER_1;
+constexpr auto kAutoLeft = LV_OBJ_FLAG_USER_2;
+constexpr auto kAutoRight = LV_OBJ_FLAG_USER_3;
 // End tag may be omitted: li, dt, dd, p, td, th, tr, thead, tbody, tfoot, option, rt, rp
 bool hasOptionalEnd(const char* tag);
 // Where such an element ends without its end tag: at the next sibling that implies it

@@ -1169,6 +1169,31 @@ void setPx(lv_obj_t* o, lv_style_prop_t prop, int v) {
 
 void updateLineBox(lv_obj_t* text, Margin& m);
 
+void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
+    const bool left = lv_obj_has_flag(child, HtmlFlow::kAutoLeft);
+    const bool right = lv_obj_has_flag(child, HtmlFlow::kAutoRight);
+    if (!left && !right)
+        return;
+    // LVGL derives a percentage width from the space after subtracting
+    // margins. Feeding spare space back as margins would shrink it again.
+    const auto width = lv_obj_get_style_width(child, LV_PART_MAIN);
+    const bool relative = LV_COORD_IS_PCT(width);
+    if (relative && !(left && right))
+        return;
+    const auto before = lv_obj_get_style_margin_left(child, LV_PART_MAIN);
+    const auto after = lv_obj_get_style_margin_right(child, LV_PART_MAIN);
+    const int space = lv_obj_get_content_width(box) - lv_obj_get_width(child);
+    const int room = std::max(0, space - (left ? 0 : before) - (right ? 0 : after));
+    const int x = left ? (right ? room / 2 : room) : 0;
+    if (left && before != x)
+        lv_obj_set_style_margin_left(child, x, LV_PART_MAIN);
+    // Keep the sum zero for a percentage width. Only the leading margin
+    // positions a child in a column, the trailing one restores its basis.
+    const int trailing = relative ? -x : room - x;
+    if (right && after != trailing)
+        lv_obj_set_style_margin_right(child, trailing, LV_PART_MAIN);
+}
+
 // The used margins of box's children, written into them: flex adds a child's margin below to the
 // next one's above, and that sum is the collapsed margin. The body's 8px margin joins its first
 // and last child's: its padding takes them. true: what comes out of the box changed, the box
@@ -1216,6 +1241,8 @@ void updateLineBox(lv_obj_t* text, Margin& m);
             setPx(c, LV_STYLE_MARGIN_BOTTOM, m.own[kBelow]);
             continue;
         }
+        if (laidOut)
+            distributeMargins(box, c);
         const int above = marginOf(bm, c, kAbove);
         if (last) setPx(last, LV_STYLE_MARGIN_BOTTOM, 0);  // the one before: its margin is in c's
         if (first) in[kAbove] = static_cast<int16_t>(above);
@@ -2607,6 +2634,8 @@ struct ListEntry {
     lv_obj_set_size(hr, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_style_border_width(hr, 1, LV_PART_MAIN);
     lv_obj_set_style_border_color(hr, lv_color_hex(kRule), LV_PART_MAIN);
+    lv_obj_add_flag(hr, HtmlFlow::kAutoLeft);
+    lv_obj_add_flag(hr, HtmlFlow::kAutoRight);
     applyGlobal(t, hr);
 }
 

@@ -27,7 +27,7 @@ struct Local {
 // The flags CSS sets: display: none, overflow, position, visibility: hidden (not tappable)
 constexpr uint32_t kFlags[] = {LV_OBJ_FLAG_HIDDEN,        LV_OBJ_FLAG_SCROLLABLE, LV_OBJ_FLAG_OVERFLOW_VISIBLE,
                                LV_OBJ_FLAG_IGNORE_LAYOUT, LV_OBJ_FLAG_FLOATING,   LV_OBJ_FLAG_CLICKABLE,
-                               HtmlFlow::kInlineCell};
+                               HtmlFlow::kInlineCell, HtmlFlow::kAutoLeft, HtmlFlow::kAutoRight};
 
 uint32_t flagsOf(lv_obj_t* o) {
     uint32_t f = 0;
