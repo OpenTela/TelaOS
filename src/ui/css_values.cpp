@@ -3,7 +3,7 @@
  */
 #include "ui/css_values.h"
 #include "ui/css_colors.h"
-#include "hal/display_hal.h"
+#include "ui/ui_webview.h"
 
 #include <algorithm>
 #include <array>
@@ -272,9 +272,9 @@ bool cssLength(std::string_view text, float em, int32_t& px) {
     else if (equalsNoCase(unit, "em")) out = v * em;
     else if (equalsNoCase(unit, "rem")) out = v * kCssRemPx;
     else if (equalsNoCase(unit, "vw"))
-        out = v * display_get_width() / 100.0f;
+        out = v * WebView::width() / 100.0f;
     else if (equalsNoCase(unit, "vh"))
-        out = v * display_get_height() / 100.0f;
+        out = v * WebView::height() / 100.0f;
     else return false;
     px = static_cast<int32_t>(std::lround(out));
     return true;

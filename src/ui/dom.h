@@ -29,6 +29,9 @@ using Node = uint32_t;  // an element; 0: none
 
 // ---- Recording: the build of an app's pages calls these ----
 
+struct Tree;
+Tree* createTree();
+void destroy(Tree* tree);
 void begin();  // a build starts: the elements of the one before are forgotten
 void end();    // ...and is over: what is built later (a list's rows) is not an element
 void clear();  // the app is gone: its elements too

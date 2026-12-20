@@ -11,6 +11,7 @@
 
 #include "lvgl.h"
 #include "core/core.h"
+#include "ui/ui_webview.h"
 #include "ui/ui_html_internal.h"
 #include "ui/xml_utils.h"
 #include "ui/css_parser.h"
@@ -60,35 +61,38 @@ namespace Defaults {
 
 // ============ Helpers ============
 
-P::String resolve_resource_path(const P::String& src) {
-    if (src.empty()) return src;
-    if (g_core.app().isHtmlDocument()) {
-        // Only local files under the document directory. The host preview
-        // loader also checks that a symlink cannot escape that directory.
-        const auto file = std::string_view(src).substr(0, src.find_first_of("?#"));
-        const bool absolute = file.empty() || file.front() == '/' || file.find_first_of(":\\") != file.npos;
-        if (absolute)
-            return {};
-        P::String path = g_core.app().appPath();
-        const auto root = path.size();
-        for (size_t i = 0; i < file.size();) {
-            const auto slash = file.find('/', i);
-            const auto part = file.substr(i, slash - i);
-            if (part == "..") {
-                if (path.size() == root)
-                    return {};
-                path.resize(path.rfind('/'));
-            } else if (!part.empty() && part != ".") {
-                path += '/';
-                path.append(part.data(), part.size());
-            }
-            if (slash == file.npos)
-                break;
-            i = slash + 1;
+P::String localPath(const P::String& root, P::String path, std::string_view file) {
+    const bool absolute = file.empty() || file.front() == '/' || file.find_first_of(":\\") != file.npos;
+    if (absolute || file.find('\0') != file.npos)
+        return {};
+    for (size_t i = 0; i < file.size();) {
+        const auto slash = file.find('/', i);
+        const auto part = file.substr(i, slash - i);
+        if (part == "..") {
+            if (path.size() <= root.size())
+                return {};
+            path.resize(path.rfind('/'));
+        } else if (!part.empty() && part != ".") {
+            path += '/';
+            path.append(part.data(), part.size());
         }
-        return path;
+        if (slash == file.npos)
+            break;
+        i = slash + 1;
     }
-    
+    return path.size() > root.size() ? path : P::String{};
+}
+
+P::String resolve_resource_path(const P::String& src) {
+    if (src.empty())
+        return src;
+    auto& app = g_core.app();
+    if (app.isHtmlDocument()) {
+        const auto file = std::string_view(src).substr(0, src.find_first_of("?#"));
+        const auto& root = app.resourceRoot.empty() ? app.appPath() : app.resourceRoot;
+        return localPath(root, app.appPath(), file);
+    }
+
     // Already absolute path (starts with / or A:)
     if (src[0] == '/' || (src.length() > 1 && src[1] == ':')) {
         return src;
@@ -259,6 +263,7 @@ static bool stripLiteral(P::String& text) {
 }
 
 static void button_click_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     g_core.app().beginCallback();
     
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -297,7 +302,11 @@ static void button_click_handler(lv_event_t *e) {
         
         // Then handle href (navigation), unless a listener called preventDefault() (docs/DOM.md)
         if (!g_core.app().elements[idx]->href.empty() && !UI::Dom::defaultPrevented(e)) {
-            navigate(g_core.app().elements[idx]->href.c_str());
+            const auto& href = g_core.app().elements[idx]->href;
+            if (g_core.app().isHtmlDocument())
+                UI::WebView::follow(href);
+            else
+                navigate(href.c_str());
         }
     }
     
@@ -306,6 +315,7 @@ static void button_click_handler(lv_event_t *e) {
 
 // Switch event handler - UI updates directly
 static void switch_event_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     if (g_core.app().isUpdatingFromBinding()) return;
     
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -334,6 +344,7 @@ static void switch_event_handler(lv_event_t *e) {
 
 // Slider event handler - live UI updates with throttle
 static void slider_event_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     if (g_core.app().isUpdatingFromBinding()) return;
     
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -386,6 +397,7 @@ static void slider_event_handler(lv_event_t *e) {
 
 // Input (textarea) event handler — fires on every character
 static void input_event_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     if (g_core.app().isUpdatingFromBinding()) return;
     
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -413,6 +425,7 @@ static void input_event_handler(lv_event_t *e) {
 
 // Input defocus - sync Lua state and call onchange
 static void input_complete_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
     if (idx < 0 || idx >= (int)g_core.app().elements.size()) return;
     
@@ -449,6 +462,25 @@ static void keyboard_event_handler(lv_event_t *e) {
             break;
         }
     }
+}
+
+// The keyboard belongs to the host page. The field can disappear on
+// WebView navigation or when a script replaces a subtree.
+static void detachInput(lv_event_t* e) {
+    UI::WebView::Scope host(static_cast<UI::WebView::View*>(nullptr));
+    auto* field = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    for (auto* kb : g_core.app().keyboards) {
+        if (lv_keyboard_get_textarea(kb) == field) {
+            lv_keyboard_set_textarea(kb, nullptr);
+            lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+static void forgetKeyboard(lv_event_t* e) {
+    auto& keyboards = g_core.app().keyboards;
+    auto* kb = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    keyboards.erase(std::remove(keyboards.begin(), keyboards.end(), kb), keyboards.end());
 }
 
 static void input_defocus_handler(lv_event_t* e) {
@@ -489,6 +521,7 @@ bool showInputKeyboard(lv_obj_t* field) {
             return false;
         keyboards.push_back(kb);
         lv_obj_add_event_cb(kb, keyboard_event_handler, LV_EVENT_ALL, nullptr);
+        lv_obj_add_event_cb(kb, forgetKeyboard, LV_EVENT_DELETE, nullptr);
         lv_obj_set_size(kb, lv_pct(FULL_SIZE_PCT), lv_pct(KEYBOARD_HEIGHT_PCT));
         lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
         lv_obj_add_flag(kb, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -1037,6 +1070,9 @@ void create_button(const char *astart, const char *aend, const char *content, lv
     };
     widget.create(parent);
     auto *btn = widget.handle;
+    const UI::Attrs markup({astart, static_cast<size_t>(aend - astart)});
+    if (g_core.app().isHtmlDocument() && markup.has("hidden"))
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
     if (rich) {  // HTML inside: rendered where the label would be, after the icon
         UI::CssScope inside("button", std::string_view(astart, static_cast<size_t>(aend - astart)),
                             std::string_view(flat.markup.c_str(), flat.markup.size()));  // .x b {} sees it
@@ -1469,6 +1505,8 @@ void create_input(const char *astart, const char *aend, const char *content, lv_
     
     widget.on(LV_EVENT_VALUE_CHANGED, input_event_handler, idx);
     if (!readOnly) widget.on(LV_EVENT_FOCUSED, input_focus_handler, idx);
+    if (g_core.app().viewport)
+        lv_obj_add_event_cb(ta, detachInput, LV_EVENT_DELETE, nullptr);
     widget.on(LV_EVENT_DEFOCUSED, input_defocus_handler, idx);
     widget.on(LV_EVENT_DEFOCUSED, input_complete_handler, idx);
 }
@@ -1918,6 +1956,7 @@ void create_qr(const char *astart, const char *aend, const char *content, lv_obj
 // ============ SELECT / DROPDOWN ============
 
 static void dropdown_event_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     if (g_core.app().isUpdatingFromBinding()) return;
 
     int idx = (int)(intptr_t)lv_event_get_user_data(e);

@@ -736,6 +736,8 @@ inline void lv_obj_set_scrollbar_mode(lv_obj_t* obj, int m) {
     (void)obj; (void)m;
 }
 inline void lv_obj_scroll_to_view(lv_obj_t*, int) {}
+inline int32_t lv_obj_get_scroll_y(lv_obj_t*) { return 0; }
+inline void lv_obj_scroll_to_y(lv_obj_t*, int32_t, int) {}
 inline void lv_obj_scroll_to_view_recursive(lv_obj_t*, int) {}
 inline void lv_obj_set_tile_id(lv_obj_t*, int, int, int) {}
 

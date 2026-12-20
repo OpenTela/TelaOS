@@ -8,6 +8,7 @@
 #include "hal/display_hal.h"
 #include "ui/ui_shade.h"
 #include "ui/ui_tag_reader.h"
+#include "ui/ui_webview.h"
 #ifndef NO_BLE
 #include "ble/ble_bridge.h"
 #endif
@@ -1120,6 +1121,7 @@ void Manager::processPendingLaunch() {
         m_pendingLaunch.clear();
         launch(name);
     }
+    UI::WebView::process();
 }
 
 } // namespace App

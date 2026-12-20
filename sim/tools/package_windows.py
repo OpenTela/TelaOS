@@ -75,6 +75,11 @@ def package_files(executable, data, runtime_bins, system, objdump):
     js_license = executable.parent / "QuickJS-LICENSE.txt"
     if js_license.is_file():
         files["licenses/QuickJS-LICENSE.txt"] = js_license
+    examples = ROOT / "sim/examples"
+    files["WebView.cmd"] = examples / "WebView.cmd"
+    for path in ("webview.bax", "resources/index.html", "resources/book.css",
+                 "resources/book.js", "resources/trails/iset.html"):
+        files[f"examples/webview/{path}"] = examples / "webview" / path
     for library in runtime_dlls(executable, runtime_bins, system, objdump):
         files[library.name] = library
         for pattern, package in RUNTIME_LICENSES.items():
@@ -145,6 +150,10 @@ def smoke_test(archive, script, system):
         if not list(shots.glob("*.png")):
             raise RuntimeError(f"Packaged simulator produced no screenshots\n{output}")
 
+        guide = bundle / "examples/webview/webview.bax"
+        check_run([*args, "--headless", "--open", str(guide), "--run",
+                   'wait 500; tap @reader::route; wait 250; expect @reader::heading "От станции к скалам"'],
+                  work, environment)
         invalid = check_run(
             [*args, "--headless", "--data", str(work / "absent")], work, environment, expected=1
         )

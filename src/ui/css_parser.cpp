@@ -1049,7 +1049,8 @@ void applyTextValignCSS(lv_obj_t* obj, const P::String& valign) {
 
 Css& Css::instance() {
     static Css s_instance;
-    return s_instance;
+    auto* sheet = g_core.app().sheet;
+    return sheet ? *sheet : s_instance;
 }
 
 void Css::clear() {

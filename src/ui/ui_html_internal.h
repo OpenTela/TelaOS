@@ -59,6 +59,7 @@ void ui_unfreeze();
 P::String render_template(const char* tpl);
 // A file the app names (<img src>, icon=, <link href>): from / (or a drive, C:) as it is, otherwise
 // in the app's resources/
+P::String localPath(const P::String& root, P::String directory, std::string_view file);
 P::String resolve_resource_path(const P::String& src);
 // px more around a control for a finger to hit it; html: a control HTML lays out, whose room
 // is its own only where no other control is right under the finger

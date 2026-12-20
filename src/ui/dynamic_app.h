@@ -17,6 +17,12 @@ typedef struct _lv_obj_t lv_obj_t;
 constexpr size_t MAX_SCREENS = 16;
 constexpr int INVALID_INDEX = -1;
 
+namespace UI {
+class Css;
+namespace Dom { struct Tree; }
+}
+class JsEngine;
+
 class DynamicApp {
 public:
     DynamicApp() = default;
@@ -88,10 +94,18 @@ public:
     const P::String& appOsRequirement() const { return app_os_requirement; }
     const P::String& defaultPage()      const { return ui_default_page; }
     bool             appReadonly()      const { return app_readonly; }
+    // A WebView owns its viewport and style sheet. The outer application owns the screen.
+    lv_obj_t* viewport = nullptr;
+    UI::Css* sheet = nullptr;
+    UI::Dom::Tree* documentTree = nullptr;
+    P::String resourceRoot;
+    P::String documentTitle;
+    bool scriptsAllowed = true;
     bool isHtmlDocument() const { return html_document; }
 #if TELA_SUPPORT_JS
     P::Array<P::String> documentScripts;
     bool documentHandlers = false;
+    JsEngine* jsEngine = nullptr;
 #endif
     void setHtmlDocument(bool enabled) { html_document = enabled; }
     void setAppPath(const P::String& p)           { app_path = p; }

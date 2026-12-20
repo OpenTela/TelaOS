@@ -22,6 +22,8 @@ typedef struct _lv_obj_t lv_obj_t;
 
 // ============ UI ENGINE CLASS ============
 
+namespace UI::WebView { class Scope; }
+
 class Core {
 public:
     Core() = default;
@@ -39,10 +41,10 @@ public:
 #endif
 
     // App state accessor — ref prevents assignment
-    DynamicApp& app() { return m_app; }
+    DynamicApp& app() { return *activeApp; }
 
     // State store accessor
-    Store& store() { return m_store; }
+    Store& store() { return *activeStore; }
 
     // Element access
     lv_obj_t* get(const char* id);
@@ -111,6 +113,11 @@ private:
     void resetWidgets();
     DynamicApp m_app{};
     Store      m_store{"State"};
+
+    // Only the UI loop switches documents, while rendering or dispatching an event.
+    friend class UI::WebView::Scope;
+    DynamicApp* activeApp = &m_app;
+    Store* activeStore = &m_store;
 }; // class Engine
 
 /// Get currently focused textarea (set by focusInput, used by ui type)

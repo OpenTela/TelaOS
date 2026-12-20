@@ -1,6 +1,9 @@
 #include "sim_keyboard.h"
 
 #include "core/core.h"
+#if __has_include("ui/ui_webview.h")
+#include "ui/ui_webview.h"
+#endif
 #include "sim_heap.h"
 #include "sim_stack.h"
 
@@ -255,18 +258,27 @@ void move(lv_obj_t* field, const EditInput& input) {
 
 void tab(lv_obj_t* current, bool reverse) {
     const auto& app = g_core.app();
-    const int count = app.elementsCount();
+    P::Array<lv_obj_t*> fields;
+    for (const auto& element : app.elements) {
+        auto* obj = element->obj();
+        if (obj && lv_obj_check_type(obj, &lv_textarea_class))
+            fields.push_back(obj);
+#if __has_include("ui/ui_webview.h")
+        UI::WebView::appendInputs(obj, fields);
+#endif
+    }
+    const int count = static_cast<int>(fields.size());
     const int step = reverse ? -1 : 1;
     int index = reverse ? count : -1;
     for (int i = 0; current && i < count; ++i) {
-        if (app.elementAt(i)->obj() == current) {
+        if (fields[i] == current) {
             index = i;
             break;
         }
     }
     for (int i = 0; i < count; ++i) {
         index = (index + step + count) % count;
-        auto* field = app.elementAt(index)->obj();
+        auto* field = fields[index];
         if (!editable(field) || !lv_obj_is_visible(field))
             continue;
         if (current == field)

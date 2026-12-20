@@ -1,10 +1,11 @@
-# DOM v0.8
+# DOM v0.9
 
 Общее дерево элементов TelaOS доступно из Lua в BAX и из JavaScript в локальном HTML
 при включённой опции `TELA_SUPPORT_JS`.
 
 ## Changelog
 
+- **v0.9** — [WebView](#webview) с отдельным DOM, сообщениями и историей переходов.
 - **v0.8** — Привязка JS используется в общем ядре, включая сборку для ESP32-S3.
 - **v0.7** — Первая привязка JavaScript к `UI::Dom` для HTML в симуляторе.
 - **v0.6**: Дерево: `document:createElement`, `appendChild`, `insertBefore`, `removeChild`; к ним
@@ -27,6 +28,31 @@
   `setAttribute` делает то, что атрибут делает в разметке: `hidden`, `disabled`, `checked`, `value`…
 
 ---
+
+## WebView
+
+Lua видит [контейнер WebView](UI_HTML_SPEC.md#webview) в своём дереве.
+JavaScript видит только документ внутри этого окна. Сообщения передаются строками
+до 4096 байт. При переполнении очереди из 16 записей отправитель получает `false`.
+События обрабатываются в главном цикле. Содержимое строки не исполняется.
+
+В [примере на JS](../sim/examples/webview/resources/book.js) документ передаёт выбор
+приложению через `TelaOS.postMessage("save")`. Lua получает событие `message` и отвечает
+через `webview.postMessage("reader", "saved")`. Страница принимает ответ так
+
+```js
+window.addEventListener("message", event => {
+    if (event.data === "saved") {
+        document.getElementById("save").textContent = "В избранном";
+    }
+});
+```
+
+Для навигации доступны `location.href`, `location.assign(path)`, `location.reload()`,
+`history.back()` и `history.forward()`. Адрес локального документа относителен к
+`resources/`. Заголовок документа доступен в `document.title`. При открытии HTML
+отдельно от BAX объекта `window.TelaOS` нет. Используйте доверенные страницы.
+WebView разделяет состояние документов внутри одного процесса.
 
 ## JavaScript в HTML
 

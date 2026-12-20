@@ -644,7 +644,9 @@ bool Robot::resolve(const std::string& t, Point& p, std::string& err) {
     if (!t.empty() && t[0] == '@') {
         std::string name = t.substr(1);
         double fx = 0.5, fy = 0.5;
-        const size_t colon = name.find(':');
+        // A WebView target can also have a local point: @reader::save:0.2,0.5.
+        const auto scope = name.find("::");
+        const size_t colon = name.find(':', scope == name.npos ? 0 : scope + 2);
         if (colon != std::string::npos) {
             if (std::sscanf(name.c_str() + colon + 1, "%lf,%lf", &fx, &fy) != 2) {
                 err = "bad point in " + t + " (use @name:0.5,0.5)";

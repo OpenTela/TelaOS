@@ -2,6 +2,7 @@
 #include "core/base_script_engine.h"
 #include "ui/dom.h"
 
+class DynamicApp;
 struct JSContext;
 struct JSRuntime;
 
@@ -14,8 +15,10 @@ public:
     bool call(const char* name) override;
     const char* name() const override { return "JavaScript"; }
     void shutdown() override;
+    bool post(const P::String& data);
 
 private:
+    DynamicApp* owner_ = nullptr;
     JSRuntime* runtime_ = nullptr;
     JSContext* context_ = nullptr;
     static void dispatch(UI::Dom::Event& event);

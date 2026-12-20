@@ -32,6 +32,7 @@ const NamedTag kTags[] = {
     {Tag::Element::Switch, TagId::Switch},     {Tag::Element::Slider, TagId::Slider},
     {Tag::Element::Input, TagId::Input},       {Tag::Element::Canvas, TagId::Canvas},
     {Tag::Element::Image, TagId::Image},       {Tag::Element::Markdown, TagId::Markdown},
+    {Tag::Element::WebView, TagId::WebView},
     {Tag::Element::Qr, TagId::Qr},             {Tag::Element::Tabs, TagId::Tabs},
     {Tag::Element::Select, TagId::Select},     {Tag::Element::List, TagId::List},
     {Tag::Element::Div, TagId::Div},           {Tag::Element::Table, TagId::Table},

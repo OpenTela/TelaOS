@@ -21,6 +21,9 @@
 
 #include "Arduino.h"
 #include "core/core.h"
+#if __has_include("ui/ui_webview.h")
+#include "ui/ui_webview.h"
+#endif
 #include "hal/display_hal.h"
 #include "ui/dom.h"
 #include "ui/ui_launcher.h"
@@ -388,7 +391,14 @@ int main(int argc, char** argv) {
     };
 
     Sim::RobotHooks hooks;
-    hooks.findById = [](const std::string& id) { return g_core.get(id.c_str()); };
+    hooks.findById = [](const std::string& id) {
+#if __has_include("ui/ui_webview.h")
+        const auto pos = id.find("::");
+        if (pos != id.npos)
+            return UI::WebView::find(id.substr(0, pos), id.substr(pos + 2));
+#endif
+        return g_core.get(id.c_str());
+    };
     hooks.stateVar = [](const std::string& var, std::string& value) {
         if (!g_core.store().has(var.c_str())) return false;
         value = g_core.store().getAsString(var.c_str()).c_str();

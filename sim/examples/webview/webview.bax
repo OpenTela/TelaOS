@@ -1,0 +1,32 @@
+<app title="Путеводитель" version="1.0">
+  <ui default="/main">
+    <page id="main" bgcolor="#153c39">
+      <label id="heading" x="5%" y="4%" w="90%" h="8%" color="#ffffff">Путеводитель</label>
+      <webview id="reader" x="0" y="12%" w="100%" h="73%" src="index.html"/>
+      <button id="back" x="3%" y="87%" w="23%" h="10%" bgcolor="#2c5651" color="#ffffff" onclick="back">Назад</button>
+      <button id="forward" x="28%" y="87%" w="23%" h="10%" bgcolor="#2c5651" color="#ffffff" onclick="forward">Вперёд</button>
+      <button id="reload" x="53%" y="87%" w="23%" h="10%" bgcolor="#2c5651" color="#ffffff" onclick="reload">Заново</button>
+      <button id="home" x="78%" y="87%" w="19%" h="10%" bgcolor="#f6ce77" color="#17322f" onclick="home">Домой</button>
+    </page>
+  </ui>
+  <script>
+    local heading = document.getElementById("heading")
+    local saved = false
+    function back() webview.back("reader") end
+    function forward() webview.forward("reader") end
+    function reload() webview.reload("reader") end
+    function home() webview.load("reader", "index.html") end
+    webview.on("reader", function(event, value)
+      if event == "load" then
+        heading.textContent = webview.info("reader").title
+        if saved then webview.postMessage("reader", "saved") end
+      elseif event == "message" and value == "save" then
+        saved = true
+        heading.textContent = "Маршрут добавлен"
+        webview.postMessage("reader", "saved")
+      elseif event == "error" then
+        heading.textContent = "Ошибка загрузки  /  " .. value
+      end
+    end)
+  </script>
+</app>

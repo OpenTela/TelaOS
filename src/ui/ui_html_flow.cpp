@@ -17,6 +17,7 @@
 #include "ui/ui_html_flow.h"
 
 #include "core/core.h"
+#include "ui/ui_webview.h"
 #include "ui/css_box.h"
 #include "ui/css_media.h"
 #include "ui/css_parser.h"
@@ -28,6 +29,7 @@
 #include "ui/ui_tag_reader.h"
 #include "ui/xml_utils.h"
 #include "utils/font.h"
+#include "utils/string_utils.h"
 #include "utils/log_config.h"
 #include "widgets/widget_common.h"
 
@@ -195,7 +197,7 @@ bool oneOf(std::string_view n, const char* const (&names)[N]) {
 
 bool isTelaTag(std::string_view n) {
     static constexpr const char* kTela[] = {"label", "button", "switch", "slider", "input", "canvas",
-                                                 "image", "markdown", "qr", "tabs", "tab", "select", "list",
+                                                 "image", "markdown", "webview", "qr", "tabs", "tab", "select", "list",
                                                  "item", "div", "table", "tr", "td", "page", "group"};
     return oneOf(n, kTela);
 }
@@ -945,6 +947,7 @@ struct Action {
 };
 
 void onActionClick(lv_event_t* e) {
+    UI::WebView::Scope scope(e);
     auto* a = static_cast<Action*>(lv_event_get_user_data(e));
     if (!a) return;
     if (!g_core.app().isHtmlDocument() && !a->onclick.empty()) {
@@ -952,6 +955,10 @@ void onActionClick(lv_event_t* e) {
         return;
     }
     if (a->href.empty() || UI::Dom::defaultPrevented(e)) return;  // a listener kept the link from going
+    if (g_core.app().viewport) {
+        UI::WebView::follow(a->href);
+        return;
+    }
     if (a->href[0] == '#') {  // in-page anchor: scroll to the element with that id
         if (lv_obj_t* target = g_core.get(a->href.c_str() + 1)) lv_obj_scroll_to_view_recursive(target, LV_ANIM_ON);
         return;
@@ -2666,6 +2673,7 @@ struct ListEntry {
 // ---- Forms ----
 
 struct Toggle {  // checkbox / radio
+    lv_obj_t* viewport = nullptr;
     P::String bind;
     P::String onchange;
     P::String name;  // radio group
@@ -2676,6 +2684,7 @@ std::unordered_map<lv_obj_t*, Toggle>& s_toggles = *P::create<std::unordered_map
 void onToggleDelete(lv_event_t* e) { s_toggles.erase(static_cast<lv_obj_t*>(lv_event_get_user_data(e))); }
 
 void onToggleChanged(lv_event_t* e) {
+    UI::WebView::Scope scope(e);
     if (g_core.app().isUpdatingFromBinding()) return;
     lv_obj_t* cb = static_cast<lv_obj_t*>(lv_event_get_user_data(e));
     auto it = s_toggles.find(cb);
@@ -2688,7 +2697,9 @@ void onToggleChanged(lv_event_t* e) {
             checked = true;
         }
         for (auto& [o, other] : s_toggles) {
-            if (o != cb && other.radio && other.name == tg.name) lv_obj_clear_state(o, LV_STATE_CHECKED);
+            const bool group = other.viewport == tg.viewport && other.name == tg.name;
+            if (o != cb && other.radio && group)
+                lv_obj_clear_state(o, LV_STATE_CHECKED);
         }
     }
     const char* val = checked ? "true" : "false";
@@ -2830,6 +2841,7 @@ void checkboxElement(const TagRef& t, lv_obj_t* parent, bool radio) {
     tg.onchange = attr(t, "onchange");
     tg.name = attr(t, "name");
     tg.radio = radio;
+    tg.viewport = g_core.app().viewport;
     bool checked = has(t, "checked");
     if (!tg.bind.empty()) {
         P::String v = g_core.store().getString(tg.bind);
@@ -2893,6 +2905,7 @@ std::unordered_map<lv_obj_t*, P::String>& s_labelFor = *P::create<std::unordered
 std::unordered_map<lv_obj_t*, lv_obj_t*>& s_labelControl = *P::create<std::unordered_map<lv_obj_t*, lv_obj_t*>>().release();
 
 void onLabelClick(lv_event_t* e) {
+    UI::WebView::Scope scope(e);
     if (UI::Dom::defaultPrevented(e)) return;  // a listener keeps the tap from its box
     lv_obj_t* label = static_cast<lv_obj_t*>(lv_event_get_user_data(e));
     const auto it = s_labelFor.find(label);
@@ -3491,6 +3504,8 @@ void documentAttrs(P::String& out, std::string_view attrs) {
             static constexpr const char* events[] = {"onclick", "oninput", "onchange", "onfocus", "onblur", "onload"};
             if (!oneOf(key, events) || value.empty())
                 continue;
+            if (!g_core.app().scriptsAllowed)
+                continue;
             g_core.app().documentHandlers = true;
             out += " data-tela-js-";
             out += key;
@@ -3519,7 +3534,7 @@ struct Document {
 // Do not dispatch non-HTML elements to the application's widget builders.
 bool documentWrapper(std::string_view name) {
     static constexpr const char* wrappers[] = {"head", "html", "body", "meta", "base", "switch", "slider",
-                                               "image", "markdown", "qr", "tabs", "tab", "list", "item",
+                                               "image", "markdown", "webview", "qr", "tabs", "tab", "list", "item",
                                                "page", "group", "app", "ui", "state"};
     for (const char* wrapper : wrappers) {
         if (sameNoCase(name, wrapper))
@@ -3594,8 +3609,12 @@ bool documentWrapper(std::string_view name) {
             p = gt ? gt + 1 : end;
             if (name == "style")
                 parseStyleTag(t);
+            if (name == "title" && g_core.app().documentTitle.empty()) {
+                const size_t size = std::min<size_t>(256, t.cend - t.cstart);
+                g_core.app().documentTitle = UI::StringUtils::decodeEntities(P::String(t.cstart, size));
+            }
 #if TELA_SUPPORT_JS
-            if (name == "script")
+            if (name == "script" && g_core.app().scriptsAllowed)
                 collectScript(rawAttrs(t), {t.cstart, static_cast<size_t>(t.cend - t.cstart)});
 #endif
             if (name == "script" || name == "title" || name == "style")
@@ -3893,7 +3912,8 @@ void restyled(lv_obj_t* obj, const char* tag, std::string_view attrs) {
 }
 
 P::String getText(lv_obj_t* obj) {
-    if (!obj) return "";
+    if (!obj || UI::WebView::isFrame(obj))
+        return {};
     auto c = s_contentOf.find(obj);
     if (c != s_contentOf.end()) obj = c->second;
     if (lv_obj_check_type(obj, &lv_label_class)) return lv_label_get_text(obj);
@@ -3921,7 +3941,10 @@ bool setChecked(lv_obj_t* obj, bool on) {
     else lv_obj_clear_state(obj, LV_STATE_CHECKED);
     if (on && it != s_toggles.end() && it->second.radio) {
         for (auto& [o, other] : s_toggles) {
-            if (o != obj && other.radio && other.name == it->second.name) lv_obj_clear_state(o, LV_STATE_CHECKED);
+            const auto& group = it->second;
+            const bool same = other.viewport == group.viewport && other.name == group.name;
+            if (o != obj && other.radio && same)
+                lv_obj_clear_state(o, LV_STATE_CHECKED);
         }
     }
     return true;

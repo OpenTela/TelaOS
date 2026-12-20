@@ -1,0 +1,526 @@
+#include "ui/ui_webview.h"
+
+#include "core/core.h"
+#include "hal/display_hal.h"
+#include "ui/css_parser.h"
+#include "ui/dom.h"
+#include "ui/ui_html_flow.h"
+#include "ui/ui_html_internal.h"
+#include "ui/ui_tag_reader.h"
+#include "widgets/widget_common.h"
+#include "utils/string_utils.h"
+#include <LittleFS.h>
+#include <algorithm>
+#if TELA_SUPPORT_JS
+#include "engines/js/js_engine.h"
+#endif
+
+namespace UI::WebView {
+namespace {
+constexpr size_t maxHistory = 16;
+constexpr size_t maxHtml = 256 * 1024;
+constexpr size_t maxUrl = 1024;
+constexpr size_t maxMessage = 4096;
+constexpr size_t maxQueue = 16;
+constexpr size_t maxViews = 4;
+Listener listener = nullptr;
+
+struct Page {
+    P::String url, html;
+    bool inlineHtml = false;
+    int32_t scroll = 0;
+};
+
+struct Document {
+    explicit Document(lv_obj_t* frame) {
+        app.viewport = frame;
+        app.sheet = &sheet;
+        app.documentTree = Dom::createTree();
+        app.setHtmlDocument(true);
+    }
+    Css sheet;
+    DynamicApp app;
+    Store state{"WebView"};
+#if TELA_SUPPORT_JS
+    P::Ptr<JsEngine> engine;
+#endif
+};
+
+struct Notice {
+    const char* type;
+    P::String value;
+};
+}  // namespace
+
+struct View {
+    lv_obj_t* frame = nullptr;
+    lv_obj_t* page = nullptr;
+    P::String id, root, error;
+    P::Ptr<Document> document;
+    P::Array<Page> history;
+    size_t index = 0;
+    bool scripts = true;
+    bool running = false;
+    Command pending = Command::Stop;
+    Page next;
+    P::Array<Notice> notices;
+    P::Array<P::String> incoming;
+
+    void notify(const char* type, const P::String& value) {
+        if (notices.size() < maxQueue)
+            notices.push_back({type, value});
+    }
+    void fail(const char* reason) {
+        error = reason;
+        notify("error", error);
+    }
+    bool queue(Command action, std::string_view value);
+    void navigate();
+    void render(const Page& entry, const P::String& html);
+    void process();
+};
+
+namespace {
+using Views = P::Array<P::Ptr<View>>;
+// The simulator can destroy the last screen after other static destructors.
+Views* views = nullptr;
+
+View* byFrame(lv_obj_t* frame) {
+    if (views && frame) {
+        for (auto& view : *views) {
+            if (view->frame == frame)
+                return view.get();
+        }
+    }
+    return nullptr;
+}
+
+View* byObject(lv_obj_t* obj) {
+    if (!views)
+        return nullptr;
+    for (; obj; obj = lv_obj_get_parent(obj)) {
+        if (auto* view = byFrame(obj))
+            return view;
+    }
+    return nullptr;
+}
+
+View* byId(std::string_view id) {
+    if (views && !id.empty()) {
+        for (auto& view : *views) {
+            if (view->frame && view->id == id)
+                return view.get();
+        }
+    }
+    return nullptr;
+}
+
+void deleted(lv_event_t* e) {
+    // LVGL sends DELETE before deleting children. Keep their resources until
+    // the whole subtree is gone, including while resetting the outer app.
+    auto* view = static_cast<View*>(lv_event_get_user_data(e));
+    view->frame = nullptr;
+}
+
+void anchor(std::string_view fragment) {
+    auto* target = Dom::objectOf(Dom::getElementById(fragment));
+    if (target)
+        lv_obj_scroll_to_view(target, LV_ANIM_OFF);
+}
+
+bool external(std::string_view url) {
+    return url.substr(0, 7) == "http://" || url.substr(0, 8) == "https://";
+}
+
+}  // namespace
+
+Scope::Scope(lv_event_t* event)
+    : Scope(byObject(static_cast<lv_obj_t*>(lv_event_get_current_target(event)))) {}
+
+Scope::Scope(View* view) : previous(g_core.activeApp), store(g_core.activeStore) {
+    auto* doc = view ? view->document.get() : nullptr;
+    g_core.activeApp = doc ? &doc->app : &g_core.m_app;
+    g_core.activeStore = doc ? &doc->state : &g_core.m_store;
+}
+
+Scope::~Scope() {
+    g_core.activeApp = previous;
+    g_core.activeStore = store;
+}
+
+int width() {
+    auto* frame = g_core.app().viewport;
+    return frame ? lv_obj_get_content_width(frame) : display_get_width();
+}
+
+int height() {
+    auto* frame = g_core.app().viewport;
+    return frame ? lv_obj_get_content_height(frame) : display_get_height();
+}
+
+bool View::queue(Command action, std::string_view value) {
+    if (value.find('\0') != value.npos)
+        return false;
+    switch (action) {
+        case Command::Back:
+            if (!index)
+                return false;
+            break;
+        case Command::Forward:
+            if (index + 1 >= history.size())
+                return false;
+            break;
+        case Command::Reload:
+            if (history.empty())
+                return false;
+            break;
+        case Command::Load:
+            if (value.empty() || value.size() > maxUrl)
+                return false;
+            break;
+        case Command::Html:
+            if (value.size() > maxHtml)
+                return false;
+            break;
+        case Command::Post:
+            if (!running || incoming.size() >= maxQueue)
+                return false;
+            if (value.size() > maxMessage)
+                return false;
+            incoming.emplace_back(value);
+            return true;
+        case Command::Stop:
+            break;
+    }
+    next = {};
+    if (action == Command::Html) {
+        next.inlineHtml = true;
+        next.html = P::String(value);
+        next.url = "about:blank";
+    } else if (action == Command::Load) {
+        next.url = P::String(value);
+    }
+    pending = action;
+    return true;
+}
+
+bool isFrame(lv_obj_t* object) { return byFrame(object) != nullptr; }
+
+void attribute(lv_obj_t* object, std::string_view name, std::string_view value) {
+    if (auto* view = byFrame(object)) {
+        if (name == "id")
+            view->id = P::String(value);
+        else if (name == "srcdoc")
+            view->queue(Command::Html, value);
+        else if (name == "src" && !value.empty())
+            view->queue(Command::Load, value);
+        else if (name == "src")
+            view->queue(Command::Html, {});
+    }
+}
+
+bool request(std::string_view id, Command command, std::string_view value) {
+    auto* view = byId(id);
+    return view && view->queue(command, value);
+}
+
+bool info(std::string_view id, Info& out) {
+    auto* view = byId(id);
+    if (!view)
+        return false;
+    out.url = view->history.empty() ? "" : view->history[view->index].url;
+    out.title = view->document ? view->document->app.documentTitle : "";
+    out.error = view->error;
+    out.back = view->index > 0;
+    out.forward = view->index + 1 < view->history.size();
+    out.loading = view->pending != Command::Stop;
+    out.javascript = view->running;
+    return true;
+}
+
+void setListener(Listener callback) { listener = callback; }
+
+bool message(std::string_view data) {
+    auto* view = byFrame(g_core.app().viewport);
+    if (!view || data.size() > maxMessage)
+        return false;
+    if (view->notices.size() >= maxQueue)
+        return false;
+    view->notify("message", P::String(data));
+    return true;
+}
+
+bool navigate(Command command) {
+    auto* view = byFrame(g_core.app().viewport);
+    return view && view->queue(command, {});
+}
+
+P::String location() {
+    auto* view = byFrame(g_core.app().viewport);
+    if (!view || view->history.empty())
+        return {};
+    return view->history[view->index].url;
+}
+
+bool follow(std::string_view href) {
+    auto* view = byFrame(g_core.app().viewport);
+    if (!view || href.empty() || href.size() > maxUrl)
+        return false;
+    if (href.front() == '#') {
+        anchor(href.substr(1));
+        return true;
+    }
+    if (external(href)) {
+        view->notify("link", P::String(href));
+        return true;
+    }
+    const auto path = resolve_resource_path(P::String(href));
+    if (path.empty()) {
+        view->fail("invalid-path");
+        return false;
+    }
+    P::String url = path.substr(view->root.size() + 1);
+    const auto tail = href.find_first_of("?#");
+    if (tail != href.npos)
+        url += P::String(href.substr(tail));
+    return view->queue(Command::Load, url);
+}
+
+void View::render(const Page& entry, const P::String& html) {
+    // Delete objects before their strings, callbacks, CSS and VM.
+    lv_obj_clean(frame);
+    page = nullptr;
+    incoming.clear();
+    document.reset();
+    running = false;
+    document = P::create<Document>(frame);
+    if (!document || !document->app.documentTree) {
+        document.reset();
+        fail("out-of-memory");
+        return;
+    }
+    Scope scope(this);
+    auto& app = document->app;
+    app.resourceRoot = root;
+    app.scriptsAllowed = scripts;
+    auto directory = root;
+    const auto file = entry.url.substr(0, entry.url.find_first_of("?#"));
+    const auto slash = file.rfind('/');
+    if (slash != file.npos)
+        directory += "/" + file.substr(0, slash);
+    app.setAppPath(directory);
+    page = lv_obj_create(frame);
+    lv_obj_remove_style_all(page);
+    lv_obj_set_size(page, lv_pct(100), lv_pct(100));
+    lv_obj_update_layout(frame);
+    Dom::begin();
+    HtmlFlow::renderDocument(html.c_str(), page);
+    Dom::end();
+    app.applyZIndex();
+#if TELA_SUPPORT_JS
+    if (app.documentHandlers || !app.documentScripts.empty()) {
+        document->engine = P::create<JsEngine>();
+        if (!document->engine || !document->engine->init()) {
+            document->engine.reset();
+            fail("javascript-init");
+            return;
+        }
+        running = true;
+        app.documentScripts = {};
+    }
+#endif
+    lv_obj_update_layout(page);
+    const auto hash = entry.url.find('#');
+    if (entry.scroll)
+        lv_obj_scroll_to_y(page, entry.scroll, LV_ANIM_OFF);
+    else if (hash != entry.url.npos)
+        anchor(std::string_view(entry.url).substr(hash + 1));
+    notify("load", entry.url);
+}
+
+void View::navigate() {
+    const auto action = pending;
+    pending = Command::Stop;
+    error.clear();
+    auto target = index;
+    if (action == Command::Back)
+        --target;
+    else if (action == Command::Forward)
+        ++target;
+    const bool push = action == Command::Load || action == Command::Html;
+    Page& entry = push ? next : history[target];
+    P::String source;
+    if (external(entry.url)) {
+        notify("link", entry.url);
+        return;
+    }
+    if (!entry.inlineHtml) {
+        const auto suffix = entry.url.find_first_of("?#");
+        const auto file = std::string_view(entry.url).substr(0, suffix);
+        const auto path = localPath(root, root, file);
+        if (path.empty()) {
+            fail("invalid-path");
+            return;
+        }
+        const auto dot = path.rfind('.');
+        const auto ext = StringUtils::toLowerCopy(path.substr(dot == path.npos ? path.size() : dot));
+        if (ext != ".html" && ext != ".htm") {
+            fail("not-html");
+            return;
+        }
+        File input = LittleFS.open(path.c_str(), "r");
+        if (!input || input.isDirectory()) {
+            fail("not-found");
+            return;
+        }
+        if (input.size() > maxHtml) {
+            fail("too-large");
+            return;
+        }
+        source.resize(input.size());
+        const auto read = input.readBytes(source.data(), source.size());
+        if (read != source.size() || source.find('\0') != source.npos) {
+            fail("invalid-html");
+            return;
+        }
+        P::String url = path.substr(root.size() + 1);
+        if (suffix != P::String::npos)
+            url += entry.url.substr(suffix);
+        entry.url = std::move(url);
+    }
+    if (page && !history.empty())
+        history[index].scroll = lv_obj_get_scroll_y(page);
+    if (push) {
+        history.resize(index + (history.empty() ? 0 : 1));
+        history.push_back(std::move(next));
+        // Bound both the number of entries and the bytes retained for Lua HTML.
+        size_t bytes = 0;
+        size_t keep = history.size();
+        while (keep && history.size() - keep < maxHistory) {
+            bytes += history[keep - 1].html.size();
+            if (bytes > maxHtml)
+                break;
+            --keep;
+        }
+        history.erase(history.begin(), history.begin() + keep);
+        target = history.size() - 1;
+    }
+    index = target;
+    auto& current = history[index];
+    render(current, current.inlineHtml ? current.html : source);
+}
+
+void View::process() {
+    if (pending != Command::Stop && notices.empty())
+        navigate();
+#if TELA_SUPPORT_JS
+    if (running && !incoming.empty()) {
+        Scope scope(this);
+        document->engine->post(incoming.front());
+        incoming.erase(incoming.begin());
+    }
+#endif
+    // A listener can issue another navigation. Process it on the next loop.
+    if (!notices.empty()) {
+        auto event = std::move(notices.front());
+        notices.erase(notices.begin());
+        if (listener)
+            listener(id.c_str(), event.type, event.value);
+    }
+}
+
+void process() {
+    if (!views)
+        return;
+    for (size_t i = 0; i < views->size();) {
+        auto& view = *(*views)[i];
+        if (!view.frame) {
+            views->erase(views->begin() + i);
+            continue;
+        }
+        const bool busy = view.pending != Command::Stop || !view.incoming.empty() || !view.notices.empty();
+        if (busy) {
+            display_lock();
+            view.process();
+            display_unlock();
+        }
+        ++i;
+    }
+}
+
+void clear() {
+    P::Ptr<Views> release(views);
+    views = nullptr;
+}
+
+void create(const Attrs& attrs, lv_obj_t* parent) {
+    if (g_core.app().isHtmlDocument())
+        return;
+    if (!views)
+        views = P::create<Views>().release();
+    if (!views || views->size() >= maxViews)
+        return;
+    auto view = P::create<View>();
+    if (!view)
+        return;
+    view->id = attrs.get("id");
+    if (byId(view->id))
+        return;
+    view->root = g_core.app().appPath() + "/resources";
+    const auto js = attrs.get("javascript");
+    view->scripts = js != "false" && js != "0";
+    auto* frame = lv_obj_create(parent);
+    view->frame = frame;
+    lv_obj_remove_style_all(frame);
+    lv_obj_clear_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(frame, lv_pct(100), lv_pct(100));
+    Widget{frame}.applyCss("webview", view->id.c_str(), attrs.get("class").c_str(), attrs.text());
+    if (attrs.has("w"))
+        lv_obj_set_width(frame, parse_size(attrs.get("w").c_str()));
+    if (attrs.has("h"))
+        lv_obj_set_height(frame, parse_size(attrs.get("h").c_str()));
+    if (attrs.has("x") || attrs.has("y")) {
+        const int x = parse_coord_w(attrs.get("x").c_str(), parent);
+        const int y = parse_coord_h(attrs.get("y").c_str(), parent);
+        lv_obj_set_pos(frame, x, y);
+    }
+    ElementDesc element;
+    element.id = view->id.c_str();
+    element.obj = frame;
+    g_core.app().addElement(element);
+    lv_obj_add_event_cb(frame, deleted, LV_EVENT_DELETE, view.get());
+    if (attrs.has("hidden"))
+        lv_obj_add_flag(frame, LV_OBJ_FLAG_HIDDEN);
+    if (attrs.has("srcdoc")) {
+        const auto html = StringUtils::decodeEntities(attrs.get("srcdoc"));
+        if (!view->queue(Command::Html, html))
+            view->fail("too-large");
+    } else if (attrs.has("src")) {
+        if (!view->queue(Command::Load, attrs.get("src")))
+            view->fail("invalid-path");
+    }
+    views->push_back(std::move(view));
+}
+
+#ifdef TELAOS_SIM
+void appendInputs(lv_obj_t* frame, P::Array<lv_obj_t*>& fields) {
+    auto* view = byFrame(frame);
+    if (!view || !view->document)
+        return;
+    for (auto& element : view->document->app.elements) {
+        auto* field = element->obj();
+        if (field && lv_obj_check_type(field, &lv_textarea_class))
+            fields.push_back(field);
+    }
+}
+
+lv_obj_t* find(std::string_view id, std::string_view element) {
+    auto* view = byId(id);
+    if (!view || !view->document)
+        return nullptr;
+    Scope scope(view);
+    return Dom::objectOf(Dom::getElementById(element));
+}
+#endif
+
+}  // namespace UI::WebView

@@ -2,6 +2,7 @@
 #if TELA_SUPPORT_JS
 #include "engines/js/js_engine.h"
 #include "core/core.h"
+#include "ui/ui_webview.h"
 #include <esp_heap_caps.h>
 #include <lvgl.h>
 #include <quickjs.h>
@@ -13,7 +14,6 @@
 namespace {
 namespace Dom = UI::Dom;
 using Clock = std::chrono::steady_clock;
-JsEngine* active = nullptr;  // Dom dispatches events for one active tree.
 Clock::time_point deadline;
 constexpr auto kTimeSlice = std::chrono::milliseconds(200);
 
@@ -117,14 +117,32 @@ JSValue domCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         ~String() { JS_FreeCString(ctx, data); }
     };
     const String command{ctx, JS_ToCString(ctx, argv[0])};
-    const String first{ctx, JS_ToCString(ctx, argv[2])};
+    size_t length = 0;
+    const String first{ctx, JS_ToCStringLen(ctx, &length, argv[2])};
     const String second{ctx, JS_ToCString(ctx, argv[3])};
     if (!command.data || !first.data || !second.data)
         return JS_EXCEPTION;
-    const std::string_view op(command.data), a(first.data), b(second.data);
+    const std::string_view op(command.data), a(first.data, length), b(second.data);
     if (a.size() > 16384 || b.size() > 16384)
         return JS_ThrowRangeError(ctx, "DOM value too long");
     const auto text = [ctx](const P::String& s) { return JS_NewStringLen(ctx, s.data(), s.size()); };
+    if (op == "embedded")
+        return JS_NewBool(ctx, g_core.app().viewport != nullptr);
+    if (op == "title")
+        return text(g_core.app().documentTitle);
+    using UI::WebView::Command;
+    if (op == "location")
+        return text(UI::WebView::location());
+    if (op == "assign")
+        return JS_NewBool(ctx, UI::WebView::follow(a));
+    if (op == "back")
+        return JS_NewBool(ctx, UI::WebView::navigate(Command::Back));
+    if (op == "forward")
+        return JS_NewBool(ctx, UI::WebView::navigate(Command::Forward));
+    if (op == "reload")
+        return JS_NewBool(ctx, UI::WebView::navigate(Command::Reload));
+    if (op == "post")
+        return JS_NewBool(ctx, UI::WebView::message(a));
     if (op == "log") {
         std::printf("[JS] %s\n", first.data);
         return JS_UNDEFINED;
@@ -236,7 +254,8 @@ bool JsEngine::init() {
     ;
     if (!evaluate(context_, bindings, "dom.js"))
         return false;
-    active = this;
+    owner_ = &g_core.app();
+    owner_->jsEngine = this;
     Dom::setDispatch(dispatch);
     for (const auto& source : g_core.app().documentScripts)
         execute(source.c_str());
@@ -253,6 +272,7 @@ bool JsEngine::call(const char* name) {
 }
 
 void JsEngine::dispatch(Dom::Event& e) {
+    auto* active = g_core.app().jsEngine;
     if (!active || executing)
         return;
     auto* ctx = active->context_;
@@ -267,11 +287,20 @@ void JsEngine::dispatch(Dom::Event& e) {
     }
 }
 
+bool JsEngine::post(const P::String& data) {
+    auto value = JS_NewStringLen(context_, data.data(), data.size());
+    const auto flags = invoke(context_, "__message", 1, &value);
+    JS_FreeValue(context_, value);
+    return flags >= 0;
+}
+
 void JsEngine::shutdown() {
-    if (active == this) {
-        Dom::setDispatch(nullptr);
-        active = nullptr;
+    if (owner_ && owner_->jsEngine == this) {
+        if (owner_ == &g_core.app())
+            Dom::setDispatch(nullptr);
+        owner_->jsEngine = nullptr;
     }
+    owner_ = nullptr;
     if (context_)
         JS_FreeContext(context_);
     if (runtime_)

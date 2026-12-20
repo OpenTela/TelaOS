@@ -28,7 +28,7 @@ R"JS(
                 types.get(name).set(fn, Boolean(options && options.once));
         };
         target.removeEventListener = (name, fn) => types.get(name)?.delete(fn);
-        for (const name of ['click', 'input', 'change', 'focus', 'blur', 'load']) {
+        for (const name of ['click', 'input', 'change', 'focus', 'blur', 'load', 'message']) {
             let handler = null;
             Object.defineProperty(target, 'on' + name, {
                 get() { return handler; },
@@ -41,13 +41,13 @@ R"JS(
         }
     }
 
-    function fire(type, target, currentTarget, prevented = false) {
+    function fire(type, target, currentTarget, prevented = false, data) {
         const fns = listeners.get(currentTarget)?.get(type);
         if (!fns)
             return 0;
         let flags = 0;
         const event = {
-            type, target, currentTarget,
+            type, target, currentTarget, data,
             get defaultPrevented() { return prevented || Boolean(flags & 1); },
             preventDefault() { flags |= 1; },
             stopPropagation() { flags |= 2; }
@@ -136,12 +136,33 @@ R"JS(
         querySelectorAll: selector => send('all', 0, selector).map(element),
         get body() { return this.querySelector('body'); },
         get documentElement() { return this.querySelector('html'); },
+        title: send('title', 0),
         readyState: 'loading'
     };
     const log = (...args) => send('log', 0, args.join(' '));
     globalThis.console = {log, warn: log, error: log};
     events(document, 0);
     events(window, 0);
+    if (send('embedded', 0)) {
+        const location = {
+            get href() { return send('location', 0); },
+            set href(url) { send('assign', 0, url); },
+            assign(url) { send('assign', 0, url); },
+            reload() { send('reload', 0); },
+            toString() { return this.href; }
+        };
+        Object.defineProperty(window, 'location', {
+            get: () => location, set: url => location.assign(url)
+        });
+        window.history = Object.freeze({
+            back() { send('back', 0); },
+            forward() { send('forward', 0); }
+        });
+        window.TelaOS = Object.freeze({postMessage: data => send('post', 0, data)});
+        Object.defineProperty(window, '__message', {
+            value: data => fire('message', window, window, false, data)
+        });
+    }
     for (const name of ['onclick', 'oninput', 'onchange', 'onfocus', 'onblur', 'onload']) {
         const key = 'data-tela-js-' + name;
         for (const el of document.querySelectorAll('[' + key + ']')) {

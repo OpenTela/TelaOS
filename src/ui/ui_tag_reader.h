@@ -29,6 +29,7 @@ enum class TagId : uint8_t {
     Canvas,
     Image,
     Markdown,
+    WebView,
     Qr,
     Tabs,
     Select,

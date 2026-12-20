@@ -8,6 +8,7 @@
 #include "core/core.h"
 #include "core/sys_paths.h"
 #include "ui/ui_html_internal.h"
+#include "ui/ui_webview.h"
 #include "ui/ui_types.h"
 #include "ui/html_parser.h"
 #include "ui/css_box.h"
@@ -2058,6 +2059,7 @@ void build_element(const UI::StartTag& tag, const P::String& content, lv_obj_t* 
             break;
         case TagId::Canvas:   create_canvas(a, e, host); break;
         case TagId::Image:    create_image(a, e, host); break;
+        case TagId::WebView: UI::WebView::create(tag.attrs, host); break;
         case TagId::Markdown: create_markdown(a, e, c, host); break;
         case TagId::Qr:       create_qr(a, e, c, host); break;
         case TagId::Tabs:     create_tabs(a, e, c, host); break;
