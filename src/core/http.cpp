@@ -61,24 +61,27 @@ Request::~Request() {
 }
 
 bool Request::start(const P::String& address, const char* method, const char* data,
-                    bool authorize, const char* format, const P::Array<P::String>& fields, bool) {
+                    bool authorize, const char* format, const P::Array<P::String>& fields, bool redirects) {
     if (token >= 0 || !valid(address) || !available())
         return false;
     url = address;
     started = lv_tick_get();
     token = BLEBridge::sendFetchRequest(method, url.c_str(), data, authorize, format, fields,
-        [this](int code, const P::String& response) {
-            if (response.size() <= limit) {
+        [this](int code, const P::String& response, const P::String& finalUrl) {
+            const bool validUrl = finalUrl.empty() || valid(finalUrl);
+            if (response.size() <= limit && validUrl) {
+                if (!finalUrl.empty())
+                    url = finalUrl;
                 status = code;
                 body = response;
             }
             complete = true;
-        });
+        }, redirects);
     return token >= 0;
 }
 
 bool Request::poll() {
-    return complete || !available() || lv_tick_get() - started >= 15000;
+    return complete || !available() || lv_tick_get() - started >= 45000;
 }
 #endif
 }  // namespace Http

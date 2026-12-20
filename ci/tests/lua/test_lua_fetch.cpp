@@ -11,6 +11,7 @@
 #include "core/core.h"
 #include "core/state_store.h"
 #include "engines/lua/lua_engine.h"
+#include "ble/http_frame.h"
 
 extern "C" {
 #include "lua.h"
@@ -33,6 +34,22 @@ int main() {
     engine.init();
 
     lua_State* L = engine.getLuaState();
+
+    TEST("HTTP frames preserve binary data and reject gaps") {
+        using Reply = BLEBridge::Reply;
+        Reply reply;
+        const P::String a("R+\1\0\0\0\0\0\0\0\310\0\1\0/\320", 16);
+        const P::String b("R!\1\0\0\0\6\0\0\0\220\0\377", 13);
+        const bool ok = reply.append(a) == Reply::Result::More &&
+                        reply.append(b) == Reply::Result::Done &&
+                        reply.status == 200 && reply.url == "/" &&
+                        reply.data == P::String("\320\220\0\377", 4) &&
+                        Reply{}.append(b) == Reply::Result::Invalid;
+        if (ok)
+            PASS();
+        else
+            FAIL("bad HTTP reassembly");
+    }
 
     // === Registration ===
     printf("Registration:\n");

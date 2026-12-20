@@ -1,0 +1,51 @@
+"""Exercise the companion protocol without a BLE radio."""
+import asyncio
+import importlib.util
+import json
+import struct
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+spec = importlib.util.spec_from_file_location("assistant", Path(__file__).resolve().parents[2] / "tools/ble_assistant.py")
+assistant = importlib.util.module_from_spec(spec)
+with patch.dict("sys.modules", {"bleak": MagicMock(), "requests": MagicMock()}):
+    spec.loader.exec_module(assistant)
+
+
+class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_byte_stream(self):
+        bridge = assistant.BLEAssistant()
+        bridge._handle_fetch = AsyncMock()
+        message = {"method": "GET", "url": "https://example.org/путь", "frames": 1, "id": 3}
+        data = json.dumps(message, ensure_ascii=False).encode()
+        for i, byte in enumerate(data):
+            tag = b'F!' if i == len(data) - 1 else b'F+'
+            bridge._on_tx_notify(None, tag + struct.pack("<HB", i, byte))
+        await asyncio.sleep(0)
+        bridge._handle_fetch.assert_awaited_once_with(message)
+
+    def test_fragmentation(self):
+        url = "https://example.org/путь"
+        png = b"\x89PNG\x00\xff" * 150
+        for mtu in (23, 185, 517):
+            chunks = list(assistant.BLEAssistant._response_frames(4, 200, url, png, mtu))
+            buf = bytearray()
+            for i, chunk in enumerate(chunks):
+                self.assertLessEqual(len(chunk), min(512, mtu - 3))
+                self.assertEqual(chunk[:2], b'R!' if i + 1 == len(chunks) else b'R+')
+                self.assertEqual(struct.unpack_from("<II", chunk, 2), (4, len(buf)))
+                buf.extend(chunk[10:])
+            self.assertEqual(buf, struct.pack("<HH", 200, len(url.encode())) + url.encode() + png)
+
+    def test_reject_downgrade(self):
+        response = MagicMock(is_redirect=True, headers={"Location": "http://example.org/"})
+        with patch.object(assistant.requests, "request") as req:
+            req.return_value.__enter__.return_value = response
+            with self.assertRaisesRegex(ValueError, "Insecure redirect"):
+                assistant.BLEAssistant._request("GET", "https://example.org", None, None, [], True)
+            req.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

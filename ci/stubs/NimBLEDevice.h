@@ -40,6 +40,7 @@ public:
 class NimBLEServerCallbacks {
 public:
     virtual void onConnect(NimBLEServer*, NimBLEConnInfo&) {}
+    virtual void onMTUChange(uint16_t, NimBLEConnInfo&) {}
     virtual void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) {}
     virtual ~NimBLEServerCallbacks() = default;
 };

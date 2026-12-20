@@ -1,4 +1,6 @@
 #include "ble/ble_bridge.h"
+#include "ble/http_frame.h"
+#include <atomic>
 #include "ble/bin_receive.h"
 #include "ble/bin_transfer.h"
 #include "ota/ota_receive.h"
@@ -21,7 +23,12 @@ static const char* RX_CHAR_UUID = "12345678-1234-5678-1234-56789abcdef2";
 static const char* BIN_CHAR_UUID = "12345678-1234-5678-1234-56789abcdef3";
 
 // Global state
-static std::map<int, ResponseCallback> g_pendingRequests;
+struct Fetch {
+    ResponseCallback callback;
+    Reply reply;
+};
+static std::map<int, Fetch> g_pendingRequests;
+static std::atomic<uint16_t> g_payload{20};
 static int g_requestId = 0;
 
 static NimBLEServer* g_server = nullptr;
@@ -40,10 +47,16 @@ static void handleIncoming(const P::String& data);
 // Server callbacks
 class ServerCallbacks : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer* server, NimBLEConnInfo& connInfo) override {
+        g_payload = 20;
         g_connected = true;
         LOG_I(Log::BLE, "Client connected");
     }
     
+    void onMTUChange(uint16_t mtu, NimBLEConnInfo&) override {
+        if (mtu >= 23)
+            g_payload = mtu > 515 ? 512 : mtu - 3;
+    }
+
     void onDisconnect(NimBLEServer* server, NimBLEConnInfo& connInfo, int reason) override {
         g_connected = false;
         LOG_I(Log::BLE, "Client disconnected (reason: %d)", reason);
@@ -55,7 +68,8 @@ class ServerCallbacks : public NimBLEServerCallbacks {
 // RX characteristic callbacks
 class RxCallbacks : public NimBLECharacteristicCallbacks {
     void onWrite(NimBLECharacteristic* pChar, NimBLEConnInfo& connInfo) override {
-        P::String value(pChar->getValue().c_str());
+        const auto bytes = pChar->getValue();
+        P::String value(bytes.c_str(), bytes.length());
         if (!value.empty()) {
             LOG_D(Log::BLE, "RX: %d bytes", (int)value.length());
             
@@ -84,6 +98,21 @@ class BinRxCallbacks : public NimBLECharacteristicCallbacks {
 };
 
 static void handleIncoming(const P::String& data) {
+    const bool frame = data.size() > 10 && data[0] == 'R' && (data[1] == '+' || data[1] == '!');
+    if (frame) {
+        const auto it = g_pendingRequests.find(Reply::number(data.data() + 2, 4));
+        if (it == g_pendingRequests.end())
+            return;
+        const auto state = it->second.reply.append(data);
+        if (state == Reply::Result::More)
+            return;
+        auto fetch = std::move(it->second);
+        g_pendingRequests.erase(it);
+        const auto& reply = fetch.reply;
+        if (fetch.callback)
+            fetch.callback(reply.status, reply.data, reply.url);
+        return;
+    }
     auto doc = PsramJsonDoc();
     DeserializationError error = deserializeJson(doc, data);
     
@@ -103,9 +132,10 @@ static void handleIncoming(const P::String& data) {
         LOG_D(Log::BLE, "fetch response[%d] status=%d body=%d bytes", id, status, (int)body.length());
         
         if (g_pendingRequests.count(id)) {
-            auto callback = g_pendingRequests[id];
+            auto callback = std::move(g_pendingRequests[id].callback);
             g_pendingRequests.erase(id);
-            if (callback) callback(status, body);
+            if (callback)
+                callback(status, body, {});
         } else {
             LOG_W(Log::BLE, "fetch response[%d] no callback!", id);
         }
@@ -159,7 +189,7 @@ bool send(const P::String& data) {
         LOG_W(Log::BLE, "Low heap warning! May fail to send");
     }
     
-    g_txChar->setValue(data);
+    g_txChar->setValue(reinterpret_cast<const uint8_t*>(data.data()), data.size());
     g_txChar->notify();
     
     LOG_D(Log::BLE, "TX: %d bytes (heap after: %d)", (int)data.length(), (int)heap_caps_get_free_size(MALLOC_CAP_8BIT));
@@ -188,7 +218,7 @@ void cancelFetch(int id) { g_pendingRequests.erase(id); }
 int sendFetchRequest(const char* method, const char* url, const char* body, 
                      bool authorize, const char* format, 
                      const P::Array<P::String>& fields,
-                     ResponseCallback callback) {
+                     ResponseCallback callback, bool redirects) {
     int id = ++g_requestId;
     
     LOG_D(Log::BLE, "fetch[%d] %s %s (fields=%d)", id, method, url, (int)fields.size());
@@ -196,6 +226,8 @@ int sendFetchRequest(const char* method, const char* url, const char* body,
     auto doc = PsramJsonDoc();
     doc["id"] = id;
     doc["method"] = method;
+    doc["frames"] = 1;
+    doc["redirects"] = redirects;
     doc["url"] = url;
     if (body && body[0]) {
         doc["body"] = body;
@@ -216,12 +248,24 @@ int sendFetchRequest(const char* method, const char* url, const char* body,
     P::String json;
     serializeJson(doc, json);
     
-    g_pendingRequests[id] = callback;
-    
-    if (!send(json)) {
-        g_pendingRequests.erase(id);
-        LOG_E(Log::BLE, "fetch[%d] send failed!", id);
+    if (json.size() > 32768)
         return -1;
+    g_pendingRequests[id].callback = std::move(callback);
+    const size_t capacity = g_payload.load();
+    if (json.size() <= capacity && send(json))
+        return id;
+    // Requests are issued serially on the main loop. Each new offset zero
+    // starts a new message. A gap must never become a different URL.
+    for (size_t pos = 0; pos < json.size(); pos += capacity - 4) {
+        const size_t n = std::min(capacity - 4, json.size() - pos);
+        P::String chunk = pos + n == json.size() ? "F!" : "F+";
+        chunk.push_back(static_cast<char>(pos));
+        chunk.push_back(static_cast<char>(pos >> 8));
+        chunk.append(json.data() + pos, n);
+        if (!send(chunk)) {
+            g_pendingRequests.erase(id);
+            return -1;
+        }
     }
     
     LOG_D(Log::BLE, "fetch[%d] sent %d bytes", id, (int)json.length());

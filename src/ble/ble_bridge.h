@@ -16,7 +16,7 @@
 namespace BLEBridge {
 
 // Callback for HTTP fetch responses
-using ResponseCallback = std::function<void(int status, const P::String& body)>;
+using ResponseCallback = std::function<void(int status, const P::String& body, const P::String& url)>;
 
 // API
 void init(const char* deviceName = "FutureClock");
@@ -32,6 +32,6 @@ void cancelFetch(int id);
 int sendFetchRequest(const char* method, const char* url, const char* body, 
                      bool authorize, const char* format, 
                      const P::Array<P::String>& fields,
-                     ResponseCallback callback);
+                     ResponseCallback callback, bool redirects = true);
 
 } // namespace BLEBridge

@@ -108,6 +108,7 @@ class BLEAssistant:
         self.address = address
         self.daemon = daemon
         self.client = None
+        self._fetch_bytes = bytearray()
         self.connected = False
         self.synced = False
 
@@ -183,6 +184,17 @@ class BLEAssistant:
     # -- TX notify (JSON responses from watch) --------------
     def _on_tx_notify(self, sender, data: bytearray):
         """Handle JSON messages from watch"""
+        if data[:2] in (b"F+", b"F!") and len(data) > 4:
+            offset, = struct.unpack_from("<H", data, 2)
+            if not offset:
+                self._fetch_bytes.clear()
+            if offset != len(self._fetch_bytes) or offset + len(data) - 4 > 32768:
+                self._fetch_bytes.clear()
+                return
+            self._fetch_bytes.extend(data[4:])
+            if data[:2] == b"F+":
+                return
+            data, self._fetch_bytes = self._fetch_bytes, bytearray()
         text = data.decode("utf-8", errors="replace")
         
         try:
@@ -290,52 +302,73 @@ class BLEAssistant:
 
         log("<>", f"fetch[{rid}] {method} {url[:80]}")
 
-        if not requests:
-            await self._send_fetch_response(rid, 0, '{"error":"requests not installed"}')
-            return
-
+        framed = msg.get("frames") == 1
+        status, result, final = 0, b"", ""
         try:
-            headers = {"User-Agent": "TelaOS-BLEProxy/1.0"}
-            
-            resp = requests.request(
-                method=method,
-                url=url,
-                data=body.encode("utf-8") if body else None,
-                headers=headers,
-                timeout=15
-            )
+            if not requests:
+                raise RuntimeError("requests not installed")
+            status, result, final = await asyncio.to_thread(
+                self._request, method, url, body, fmt, fields, msg.get("redirects", True))
+        except Exception as error:
+            log("X", f"fetch[{rid}] error: {error}")
+            result = json.dumps({"error": str(error)}).encode()
 
-            resp_body = resp.text
+        log("<>", f"fetch[{rid}] -> {status} ({len(result)} bytes)")
+        if not framed:
+            await self._send_fetch_response(rid, status, result.decode("utf-8", "replace"))
+            return
+        mtu = self.client.mtu_size
+        for part in self._response_frames(rid, status, final, result, mtu):
+            await self.client.write_gatt_char(RX_CHAR_UUID, part, response=True)
 
-            # Filter fields if requested
-            if fields and fmt == "json":
-                try:
-                    data = resp.json()
-                    filtered = {k: data[k] for k in fields if k in data}
-                    resp_body = json.dumps(filtered, ensure_ascii=False)
-                except (json.JSONDecodeError, KeyError):
-                    pass  # Return raw body
+    @staticmethod
+    def _request(method, url, body, fmt, fields, redirects):
+        from urllib.parse import urljoin, urlsplit
 
-            log("<>", f"fetch[{rid}] -> {resp.status_code} ({len(resp_body)} bytes)")
-            await self._send_fetch_response(rid, resp.status_code, resp_body)
+        for _ in range(5):
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or parsed.username is not None:
+                raise ValueError("Invalid address")
+            if len(url.encode()) > 1024:
+                raise ValueError("Address too long")
+            with requests.request(method=method, url=url, data=body.encode() if body else None,
+                                  headers={"User-Agent": "TelaOS-BLEProxy/1.0"}, timeout=15,
+                                  allow_redirects=False, stream=True) as resp:
+                if resp.is_redirect and redirects:
+                    url = urljoin(url, resp.headers["Location"])
+                    if parsed.scheme == "https" and urlsplit(url).scheme != "https":
+                        raise ValueError("Insecure redirect")
+                    if resp.status_code in (301, 302, 303) and method == "POST":
+                        method, body = "GET", None
+                    continue
+                result = bytearray()
+                for part in resp.iter_content(8192):
+                    if len(result) + len(part) > 256 * 1024:
+                        raise ValueError("Response too large")
+                    result.extend(part)
+                if fields and fmt == "json":
+                    try:
+                        data = json.loads(result)
+                        filtered = {k: data[k] for k in fields if k in data}
+                        result = json.dumps(filtered, ensure_ascii=False).encode()
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                return resp.status_code, result, url
+        raise ValueError("Too many redirects")
 
-        except requests.Timeout:
-            log("X", f"fetch[{rid}] timeout")
-            await self._send_fetch_response(rid, 408, '{"error":"timeout"}')
-        except Exception as e:
-            log("X", f"fetch[{rid}] error: {e}")
-            await self._send_fetch_response(rid, 0, json.dumps({"error": str(e)}))
+    @staticmethod
+    def _response_frames(rid, status, url, body, mtu):
+        address = url.encode()
+        data = struct.pack("<HH", status, len(address)) + address + body
+        width = min(512, max(20, mtu - 3)) - 10
+        for offset in range(0, len(data), width):
+            tag = b"R!" if offset + width >= len(data) else b"R+"
+            yield tag + struct.pack("<II", rid, offset) + data[offset:offset + width]
 
     async def _send_fetch_response(self, rid, status, body):
-        """Send fetch response back to watch"""
+        """Legacy firmware accepts one JSON message."""
         msg = json.dumps({"id": rid, "status": status, "body": body}, ensure_ascii=False)
-        
-        # BLE MTU is typically 512, but chunk if needed
-        encoded = msg.encode("utf-8")
-        if len(encoded) > 500:
-            log("<>", f"fetch[{rid}] response large: {len(encoded)} bytes")
-        
-        await self.client.write_gatt_char(RX_CHAR_UUID, encoded)
+        await self.client.write_gatt_char(RX_CHAR_UUID, msg.encode("utf-8"))
 
     # -- Binary send (file push) ----------------------------
     async def send_binary(self, data: bytes, chunk_size=250):
