@@ -483,6 +483,10 @@ int main(int argc, char** argv) {
         return true;
     };
 
+    // Boot and preview loading can take longer than the first scripted wait.
+    // Start pacing at the first command so HTTP can run between frames.
+    if (has_window && automated)
+        wall_start = SDL_GetTicks() - SimTela::now();
     Sim::Robot robot(panel, advance, opt.out_dir, hooks);
     bool ok = true;
     for (const auto& s : opt.scripts) {
@@ -493,7 +497,7 @@ int main(int argc, char** argv) {
     }
     SimStack::setScenario("", "");
 
-    if (has_window && !closed && !robot.quitRequested()) {
+    if (ok && has_window && !closed && !robot.quitRequested()) {
         while (advance(100)) {
         }
     } else if (!has_window && opt.scripts.empty() && opt.runs.empty()) {

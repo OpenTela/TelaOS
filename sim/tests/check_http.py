@@ -105,7 +105,7 @@ def check(path, content, steps):
                              "--script", script, "--out", path.parent / path.stem],
                             env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
                                      NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"),
-                            capture_output=True, timeout=40)
+                            capture_output=True, timeout=22)
     if result.returncode:
         print(requests)
         print((result.stdout + result.stderr).decode("utf-8", "replace")[-2300:])
@@ -186,7 +186,7 @@ if __name__ == "__main__":
             # with Lua. The local servers use real time while the robot runs on virtual time.
             start = len(requests)
             check(folder / "granted.bax", fixture.replace("GRANTS", grants),
-                  "wait 3500; expect @frame::result peerYY---; expect @frame::relay ack")
+                  "expect @frame::result peerYY---; expect @frame::relay ack")
             expected = ["/policy", "/other.js", "/allow", "/all", "/wrong", "/duplicate", "/missing"]
             if requests[start:] != expected:
                 raise RuntimeError(f"Incomplete policy check: {requests[start:]}")
