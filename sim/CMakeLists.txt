@@ -298,6 +298,9 @@ if(BUILD_TESTING)
         "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/browser-tests"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_browser.cmake")
       set_tests_properties(simulator_browser PROPERTIES TIMEOUT 90)
+      add_test(NAME simulator_svg COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_svg.py" "$<TARGET_FILE:telaos_sim>" "${TELA_SIM_32BPP}")
+      set_tests_properties(simulator_svg PROPERTIES TIMEOUT 40)
       add_test(NAME simulator_http COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_http.py" "$<TARGET_FILE:telaos_sim>" "${TELA_SUPPORT_JS}")
       set_tests_properties(simulator_http PROPERTIES TIMEOUT 55)

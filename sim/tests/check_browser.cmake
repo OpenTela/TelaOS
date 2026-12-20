@@ -31,7 +31,11 @@ foreach(size 240x240 480x480)
     expect @list::empty "Список пуст"; tap @back; wait 250; tap @reload; wait 300;
     expect @one::heading "Как пользоваться"; tap @home; wait 300;
     expect @one::heading "TelaOS Web"; tap @recent; wait 250;
-    expect @list::row1 "Начальная страница"
+    expect @list::row1 "Начальная страница"; tap @back; wait 250;
+    text @url tela://svg; tap @go; wait 300; expect @one::heading "Орбита";
+    expect @tab1 "Орбита"; expect @one::orbit :w 224; expect @one::orbit :h 132;
+    tap @back; wait 250;
+    expect @one::heading "TelaOS Web"
   ]=])
 endforeach()
 

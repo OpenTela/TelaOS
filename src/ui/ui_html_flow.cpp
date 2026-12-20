@@ -18,6 +18,7 @@
 
 #include "core/core.h"
 #include "ui/ui_webview.h"
+#include "ui/ui_svg.h"
 #include "ui/css_box.h"
 #include "ui/css_media.h"
 #include "ui/css_parser.h"
@@ -3272,7 +3273,13 @@ void placeholder(const TagRef& t, lv_obj_t* box) {
 }
 
 [[gnu::noinline]] void fallbackElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
-    if (!is(t.name, "svg") && !is(t.name, "math")) {
+    if (is(t.name, "svg") && t.cstart && t.cend > t.cstart) {
+        const std::string_view content(t.cstart, size_t(t.cend - t.cstart));
+        if (auto* image = UI::Svg::create(box, rawAttrs(t), content)) {
+            applyGlobal(t, image);
+            return;
+        }
+    } else if (!is(t.name, "math") && !is(t.name, "svg")) {
         // fallback content = what a browser without the feature shows (sources/tracks excluded)
         Seg probe(nullptr, ctx);
         {

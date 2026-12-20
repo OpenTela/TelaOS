@@ -217,7 +217,8 @@ expect @vid "Video is not supported on the watch."
 expect @aud "[audio]"
 expect @frame "[iframe] Example site"
 expect @obj "Object fallback text"
-expect @pic "[svg]"
+expect @pic :w 40
+expect @pic :h 40
 expect @cnv :visible
 expect @picimg :visible
 expect @cnv2 :visible

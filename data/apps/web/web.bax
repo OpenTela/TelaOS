@@ -94,10 +94,13 @@
         if item == url then return i end
       end
     end
+    local pages = {
+      ["home.html"] = {address="tela://home", caption="Начальная страница"},
+      ["help.html"] = {address="tela://help", caption="Как пользоваться", tab="Справка"},
+      ["orbit.html"] = {address="tela://svg", caption="Орбита"}
+    }
     local function caption(url)
-      if url == "home.html" then return "Начальная страница" end
-      if url == "help.html" then return "Как пользоваться" end
-      return url
+      return pages[url] and pages[url].caption or url
     end
     local function notice(text)
       setAttr("notice", "text", text)
@@ -105,13 +108,13 @@
     end
     local function address(url)
       if url == "home.html" then return "" end
-      if url == "help.html" then return "tela://help" end
-      return url
+      return pages[url] and pages[url].address or url
     end
     local function tabName(page)
       if page.loading then return tw < 135 and "Ждём" or "Загрузка" end
       if page.url == "home.html" or page.url == "" then return tw < 135 and "Старт" or "Новая вкладка" end
-      if page.url == "help.html" then return "Справка" end
+      local localPage = pages[page.url]
+      if localPage then return localPage.tab or localPage.caption end
       local text = page.title
       if not text or text == "" then text = page.url:match("://([^/]+)") or page.url end
       text = text:gsub("%s+", " ")
@@ -167,9 +170,11 @@
         return
       end
       local url = state.address:match("^%s*(.-)%s*$")
-      if url == "" or url == "tela://home" then home() return end
-      if url == "tela://help" then url = "help.html" end
-      if url ~= "help.html" and url ~= "home.html" and not url:match("^https?://") then
+      if url == "" then home() return end
+      for path, page in pairs(pages) do
+        if url == page.address or url == path then load(path) return end
+      end
+      if not url:match("^https?://") then
         url = "https://" .. url
       end
       load(url)
