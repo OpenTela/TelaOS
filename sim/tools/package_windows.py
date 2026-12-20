@@ -164,6 +164,10 @@ def smoke_test(archive, script, system):
         if not list(shots.glob("*.png")):
             raise RuntimeError(f"Packaged simulator produced no screenshots\n{output}")
 
+        browser = bundle / "data/apps/web/web.bax"
+        check_run([*args, "--headless", "--open", str(browser), "--run",
+                   'wait 500; tap @one::help; wait 250; expect @one::heading "Как пользоваться"'],
+                  work, environment)
         guide = bundle / "examples/webview/webview.bax"
         check_run([*args, "--headless", "--open", str(guide), "--run",
                    'wait 500; tap @reader::route; wait 250; expect @reader::heading "От станции к скалам"'],

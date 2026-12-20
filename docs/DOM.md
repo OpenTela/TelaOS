@@ -1,9 +1,11 @@
-# DOM v0.9
+# DOM v0.10
 
 Общее дерево элементов TelaOS доступно из Lua в BAX и из JavaScript в локальном HTML
 при включённой опции `TELA_SUPPORT_JS`.
 
 ## Changelog
+
+- **v0.10** — Изменение дерева через JS, обработка событий, таймеры и fetch.
 
 - **v0.9** — [WebView](#webview) с отдельным DOM, сообщениями и историей переходов.
 - **v0.8** — Привязка JS используется в общем ядре, включая сборку для ESP32-S3.
@@ -62,13 +64,26 @@ WebView разделяет состояние документов внутри 
 
 - Поиск через `document.getElementById`, `querySelector` и `querySelectorAll` (возвращает массив).
   У элемента есть оба метода поиска по селектору. Повторный поиск даёт тот же объект.
-- Доступны `textContent`, `value`, `id` и `tagName` (последние два для чтения), атрибуты,
-  `className`, `classList` и отдельные свойства `style`.
+- Доступны `textContent`, `value`, `id`, `checked`, `disabled`, атрибуты, `className`,
+  `classList`, `style.cssText` и отдельные свойства `style`. `tagName` доступно для чтения.
+- `document.createElement` создаёт элемент. `appendChild`, `insertBefore`, `removeChild`
+  и `remove` меняют то же дерево, с которым работает Lua. Для обхода служат `parentNode`,
+  `firstChild`, `nextSibling` и `children`. Это дерево элементов. Список детей возвращается
+  снимком. Текстовых узлов и живых коллекций браузера нет.
 - Обработчики `click`, `input`, `change`, `focus`, `blur` задаются атрибутами HTML,
   свойствами вроде `onclick` или через `addEventListener` и `removeEventListener`.
-  Есть `target`, `currentTarget`, `preventDefault()` и `stopPropagation()`.
-- В этой привязке пока нет изменения структуры дерева, таймеров и загрузки по сети.
-  Полный список методов ниже относится к Lua.
+  Есть `target`, `currentTarget`, `preventDefault()`, `stopPropagation()`, `stopImmediatePropagation()`
+  и одноразовые слушатели. Всплывающие события можно принимать на документе и окне.
+  Фаза перехвата не реализована.
+- `setTimeout`, `setInterval` и их отмена, `queueMicrotask`, Promise и `async/await`.
+  До 32 таймеров на документ. `requestAnimationFrame` ставит таймер на 16 мс без
+  синхронизации с развёрткой. Время `performance.now()` берётся из часов LVGL.
+- `await fetch(url, {method: "POST", body: "text"})` принимает абсолютный URL HTTP
+  или HTTPS и текстовое тело. По умолчанию используется GET. Ответ даёт `status`,
+  `ok`, `url`, `bodyUsed`, `text()` и `json()`. Ответ 404 разрешает Promise,
+  ошибка транспорта отклоняет его. До четырёх запросов одновременно на документ.
+  Заголовки запроса, cookies и браузерная модель CORS не реализованы. Открывайте
+  только доверенные локальные скрипты. Выгрузка документа отменяет таймеры и запросы.
 
 ## Как это выглядит
 
