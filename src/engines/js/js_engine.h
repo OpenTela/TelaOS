@@ -17,7 +17,12 @@ public:
     void shutdown() override;
     bool post(const P::String& data);
 
+    bool due() const;
+    void tick();
+    void arm(uint32_t delay);
 private:
+    uint32_t wake_ = 0;
+    bool scheduled_ = false;
     DynamicApp* owner_ = nullptr;
     JSRuntime* runtime_ = nullptr;
     JSContext* context_ = nullptr;

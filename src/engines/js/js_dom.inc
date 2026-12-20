@@ -189,6 +189,54 @@ R"JS(
     };
     const log = (...args) => send('log', 0, args.join(' '));
     globalThis.console = {log, warn: log, error: log};
+    const now = () => send('clock', 0);
+    const timers = new Map();
+    let serial = 0;
+    function arm() {
+        let delay = 0xffffffff;
+        const time = now();
+        for (const timer of timers.values())
+            delay = Math.min(delay, Math.max(0, (timer.at - time) | 0));
+        send('arm', delay);
+    }
+    function schedule(fn, delay, args, repeat) {
+        if (typeof fn !== 'function')
+            throw new TypeError('Expected function');
+        if (timers.size >= 32)
+            throw new RangeError('Too many timers');
+        delay = Math.max(1, delay | 0);
+        const id = ++serial;
+        timers.set(id, {fn, args, at: now() + delay, repeat: repeat ? delay : 0});
+        arm();
+        return id;
+    }
+    window.setTimeout = (fn, delay, ...args) => schedule(fn, delay, args, false);
+    window.setInterval = (fn, delay, ...args) => schedule(fn, delay, args, true);
+    window.clearTimeout = window.clearInterval = id => { timers.delete(+id); arm(); };
+    window.queueMicrotask = fn => Promise.resolve().then(fn).catch(log);
+    window.performance = {now};
+    window.requestAnimationFrame = fn => setTimeout(() => fn(now()), 16);
+    window.cancelAnimationFrame = clearTimeout;
+    Object.defineProperty(window, '__timers', {value() {
+        const time = now();
+        for (const [id, timer] of [...timers]) {
+            if (!timers.has(id) || ((time - timer.at) | 0) < 0)
+                continue;
+            if (timer.repeat)
+                timer.at = time + timer.repeat;
+            else
+                timers.delete(id);
+            arm();
+            try {
+                timer.fn.apply(window, timer.args);
+            } catch (error) {
+                log(error);
+            }
+            // Let the engine drain Promise jobs before the next task.
+            break;
+        }
+        arm();
+    }});
     events(document, 0);
     events(window, 0);
     if (send('embedded', 0)) {

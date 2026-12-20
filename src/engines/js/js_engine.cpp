@@ -126,6 +126,12 @@ JSValue domCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (a.size() > 16384 || b.size() > 16384)
         return JS_ThrowRangeError(ctx, "DOM value too long");
     const auto text = [ctx](const P::String& s) { return JS_NewStringLen(ctx, s.data(), s.size()); };
+    if (op == "clock")
+        return JS_NewUint32(ctx, lv_tick_get());
+    if (op == "arm") {
+        static_cast<JsEngine*>(JS_GetContextOpaque(ctx))->arm(node);
+        return JS_UNDEFINED;
+    }
     if (op == "embedded")
         return JS_NewBool(ctx, g_core.app().viewport != nullptr);
     if (op == "title")
@@ -279,6 +285,7 @@ bool JsEngine::init() {
     context_ = JS_NewContext(runtime_);
     if (!context_)
         return false;
+    JS_SetContextOpaque(context_, this);
     JS_SetInterruptHandler(runtime_, interrupt, nullptr);
     auto global = JS_GetGlobalObject(context_);
     JS_SetPropertyStr(context_, global, "__dom", JS_NewCFunction(context_, domCall, "__dom", 4));
@@ -328,7 +335,22 @@ bool JsEngine::post(const P::String& data) {
     return flags >= 0;
 }
 
+void JsEngine::arm(uint32_t delay) {
+    wake_ = lv_tick_get() + delay;
+    scheduled_ = delay != UINT32_MAX;
+}
+
+bool JsEngine::due() const {
+    return scheduled_ && int32_t(lv_tick_get() - wake_) >= 0;
+}
+
+void JsEngine::tick() {
+    scheduled_ = false;
+    call("__timers");
+}
+
 void JsEngine::shutdown() {
+    scheduled_ = false;
     if (owner_ && owner_->jsEngine == this) {
         if (owner_ == &g_core.app())
             Dom::setDispatch(nullptr);

@@ -202,3 +202,23 @@ document.addEventListener('click', () => result.textContent += 'D');
 </script></body></html>
 ]=])
 check_document(tree "${dir}/tree.html" "expect @result okC; tap @created; expect @result okCABD")
+
+file(WRITE "${dir}/async.html" [=[
+<p id="result">start</p><script>
+const out = document.getElementById('result');
+const skip = () => out.textContent = 'wrong';
+clearTimeout(setTimeout(skip, 1));
+cancelAnimationFrame(requestAnimationFrame(skip));
+queueMicrotask(() => out.textContent = 'micro');
+let count = 0;
+const interval = setInterval(async () => {
+    if (++count < 2) return;
+    clearInterval(interval);
+    out.textContent += await Promise.resolve('task');
+    setTimeout(s => requestAnimationFrame(t => {
+        if (t <= performance.now()) out.textContent += s;
+    }), 10, 'frame');
+}, 20);
+</script>
+]=])
+check_document(async "${dir}/async.html" "wait 500; expect @result microtaskframe")

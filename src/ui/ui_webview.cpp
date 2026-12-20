@@ -501,6 +501,10 @@ void View::process() {
     if (pending != Command::Stop && notices.empty())
         navigate();
 #if TELA_SUPPORT_JS
+    if (running && document->engine->due()) {
+        Scope scope(this);
+        document->engine->tick();
+    }
     if (running && !incoming.empty()) {
         Scope scope(this);
         document->engine->post(incoming.front());
@@ -517,6 +521,14 @@ void View::process() {
 }
 
 void process() {
+#if TELA_SUPPORT_JS
+    auto* engine = g_core.app().jsEngine;
+    if (engine && engine->due()) {
+        display_lock();
+        engine->tick();
+        display_unlock();
+    }
+#endif
     if (!views)
         return;
     for (size_t i = 0; i < views->size();) {
@@ -525,7 +537,10 @@ void process() {
             views->erase(views->begin() + i);
             continue;
         }
-        const bool busy = view.pending != Command::Stop || !view.incoming.empty() || !view.notices.empty();
+        bool busy = view.pending != Command::Stop || !view.incoming.empty() || !view.notices.empty();
+#if TELA_SUPPORT_JS
+        busy |= view.running && view.document->engine->due();
+#endif
         if (busy) {
             display_lock();
             view.process();
