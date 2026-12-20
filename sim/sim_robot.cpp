@@ -742,6 +742,14 @@ bool Robot::saveTree(const std::filesystem::path& path) {
     return static_cast<bool>(f);
 }
 
+static std::string displayedValue(lv_obj_t* object) {
+    std::string value = stateOf(object);
+    const bool container = lv_obj_get_child_count(object) && !lv_obj_check_type(object, &lv_textarea_class);
+    if (value.empty() && container)
+        value = textContent(object);
+    return value;
+}
+
 bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
     const std::string& cmd = a[0];
     const unsigned t = lv_tick_get();
@@ -757,6 +765,36 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
     std::string err;
     Point p, q;
 
+    if (cmd == "waitfor") {
+        const bool syntax = a.size() == 4 && a[1].size() > 1 && a[1][0] == '@';
+        if (!syntax)
+            return fail("waitfor @id <value> <ms>");
+        const auto id = a[1].substr(1);
+        const auto expected = unquote(a[2]);
+        const uint32_t limit = argMs(3, 0);
+        if (!limit || limit > 60000)
+            return fail("waitfor: timeout must be 1..60000 ms");
+        std::string actual;
+        for (;;) {
+            // Navigation can replace the whole DOM between two passes.
+            auto* object = findById(id);
+            if (object) {
+                actual = expected == ":visible" ? (lv_obj_is_visible(object) ? ":visible" : ":hidden")
+                                                : displayedValue(object);
+                if (valueMatches(actual, expected, false)) {
+                    ++passed_;
+                    return true;
+                }
+            } else {
+                actual = "no widget";
+            }
+            const uint32_t elapsed = lv_tick_get() - t;
+            if (elapsed >= limit)
+                return fail(a[1] + " after " + a[3] + " ms: " + actual + ", expected " + expected);
+            if (!advance_(std::min<uint32_t>(20, limit - elapsed)))
+                return false;
+        }
+    }
     if (cmd == "wait") {
         if (!need(2)) return fail("wait <ms>");
         return advance_(argMs(1, 0));
@@ -973,11 +1011,7 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
             std::printf("[robot %6u] text %s = \"%s\"\n", t, a[1].c_str(), value.c_str());
             return advance_(1);
         }
-        std::string actual = stateOf(o);
-        // a container (an HTML block, a TelaOS div) is checked by the text it shows
-        if (actual.empty() && lv_obj_get_child_count(o) > 0 && !lv_obj_check_type(o, &lv_textarea_class)) {
-            actual = textContent(o);
-        }
+        const std::string actual = displayedValue(o);
         const std::string expected = contains ? unquote(a[3]) : value;
         if (valueMatches(actual, expected, contains)) {
             ++passed_;

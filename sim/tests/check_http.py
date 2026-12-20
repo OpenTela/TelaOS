@@ -100,7 +100,7 @@ def check(path, content, steps):
     else:
         source = Path(__file__).resolve().parents[2] / "data/apps/web/web.bax"
     script = path.with_suffix(".sim")
-    script.write_text("wait 1400\n" + steps.replace("; ", "\n") + "\nshot page\nquit\n", encoding="utf-8")
+    script.write_text(steps.replace("; ", "\n") + "\nshot page\nquit\n", encoding="utf-8")
     result = subprocess.run([exe, "--ephemeral", "--open", source, "--screen", "480x480",
                              "--script", script, "--out", path.parent / path.stem],
                             env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
@@ -138,7 +138,7 @@ if __name__ == "__main__":
                   document.getElementById("result").textContent = text;
                 }
               })().catch(console.error);
-              </script>""", "expect @result GETposted")
+              </script>""", "waitfor @result GETposted 5000")
         check(folder / "net.bax", """
           <app title="HTTP"><ui default="/main"><page id="main">
             <label id="status" w="100%" h="10%">Lua</label>
@@ -152,18 +152,19 @@ if __name__ == "__main__":
             if event == "error" then status.textContent = "failed" end
           end)
           function large() webview.load("a","ORIGIN/large") end
-          </script></app>""", "expect @status GET; expect @a::title Remote; expect @a::title :w 123; "
-          "tap @a::link; wait 1500; expect @a::next Next; tap @large; wait 2000; "
-          "expect @status failed; expect @a::next Next")
+          </script></app>""", "waitfor @status GET 5000; waitfor @a::title Remote 5000; expect @a::title :w 123; "
+          "tap @a::link; waitfor @a::next Next 5000; tap @large; "
+          "waitfor @status failed 5000; expect @a::next Next")
         if "/dir/client.js" in requests:
             raise RuntimeError("Static WebView fetched scripts")
         expected = "inlineGETundefined" if js == "ON" else "Remote"
         click = "expect @one::added Added; tap @one::title; wait 250; expect @one::title Clicked; " if js == "ON" else ""
         check(folder / "browser.bax", None,
-              f"text @url {origin}/redirect; tap @go; wait 1500; expect @one::title {expected}; {click}"
+              'waitfor @one::heading "TelaOS Web" 5000; '
+              f"text @url {origin}/redirect; tap @go; waitfor @one::title {expected} 5000; {click}"
               "tap @tab2; wait 200; expect @two::heading \"TelaOS Web\"; "
               "tap @tab1; wait 200; expect @one :visible; tap @recent; wait 250; "
-              f"tap @list::row1; wait 1500; expect @one::title {expected}")
+              f"tap @list::row1; waitfor @go :visible 5000; waitfor @one::title {expected} 5000")
         if requests.count("/dir/client.js") != (2 if js == "ON" else 0):
             raise RuntimeError(f"Incorrect script load count: {requests}")
         if js == "ON":
@@ -178,7 +179,7 @@ if __name__ == "__main__":
               </script></app>"""
             start = len(requests)
             check(folder / "restricted.bax", fixture.replace("GRANTS", 'bridge-origin="https://example.org"'),
-                  "expect @frame::result isolated-----; expect @frame::relay closed")
+                  "waitfor @frame::result isolated----- 5000; expect @frame::relay closed")
             if requests[start:] != ["/policy"]:
                 raise RuntimeError(f"Unapproved LAN traffic: {requests[start:]}")
             grants = 'local-network="true" bridge-origin="ORIGIN"'
@@ -186,7 +187,7 @@ if __name__ == "__main__":
             # with Lua. The local servers use real time while the robot runs on virtual time.
             start = len(requests)
             check(folder / "granted.bax", fixture.replace("GRANTS", grants),
-                  "expect @frame::result peerYY---; expect @frame::relay ack")
+                  "waitfor @frame::result peerYY--- 5000; waitfor @frame::relay ack 5000")
             expected = ["/policy", "/other.js", "/allow", "/all", "/wrong", "/duplicate", "/missing"]
             if requests[start:] != expected:
                 raise RuntimeError(f"Incomplete policy check: {requests[start:]}")
