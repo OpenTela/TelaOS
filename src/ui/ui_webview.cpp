@@ -25,8 +25,14 @@ constexpr size_t maxQueue = 16;
 constexpr size_t maxViews = 4;
 Listener listener = nullptr;
 
+struct Control {
+    P::String key, type, text;
+    int32_t value = 0;
+};
+
 struct Page {
     P::String url, html;
+    P::Array<Control> form;
     bool inlineHtml = false;
     int32_t scroll = 0;
 };
@@ -75,6 +81,7 @@ struct View {
         notify("error", error);
     }
     bool queue(Command action, std::string_view value);
+    void remember();
     void navigate();
     void render(const Page& entry, const P::String& html);
     void process();
@@ -84,6 +91,9 @@ namespace {
 using Views = P::Array<P::Ptr<View>>;
 // The simulator can destroy the last screen after other static destructors.
 Views* views = nullptr;
+#ifdef TELAOS_SIM
+Views* suspended = nullptr;
+#endif
 
 View* byFrame(lv_obj_t* frame) {
     if (views && frame) {
@@ -287,6 +297,78 @@ bool follow(std::string_view href) {
     return view->queue(Command::Load, url);
 }
 
+// Match fields by id or name plus occurrence. Never carry passwords across
+// a navigation, even if a page reuses the element id for a plain text field.
+static void formState(P::Array<Control>& form, bool restore) {
+    P::Array<Dom::Node> fields;
+    Dom::querySelectorAll(0, "input,textarea,select", fields);
+    size_t bytes = 0;
+    P::Array<bool> used(form.size());
+    for (auto node : fields) {
+        auto* obj = Dom::objectOf(node);
+        if (!obj)
+            continue;
+        Control field;
+        Dom::getAttribute(node, "type", field.type);
+        StringUtils::toLower(field.type);
+        P::String autoComplete;
+        Dom::getAttribute(node, "autocomplete", autoComplete);
+        StringUtils::toLower(autoComplete);
+        if (field.type == "password" || autoComplete == "off")
+            continue;
+        if (!Dom::getAttribute(node, "id", field.key))
+            Dom::getAttribute(node, "name", field.key);
+        field.type += Dom::tagName(node);
+        if (restore) {
+            size_t i = 0;
+            for (; i < form.size(); ++i) {
+                const bool match = field.key == form[i].key && field.type == form[i].type;
+                if (!used[i] && match)
+                    break;
+            }
+            if (i == form.size())
+                continue;
+            used[i] = true;
+            const auto& saved = form[i];
+            if (lv_obj_check_type(obj, &lv_textarea_class))
+                lv_textarea_set_text(obj, saved.text.c_str());
+            else if (lv_obj_check_type(obj, &lv_dropdown_class))
+                lv_dropdown_set_selected(obj, saved.value);
+            else if (lv_obj_check_type(obj, &lv_slider_class))
+                lv_slider_set_value(obj, saved.value, LV_ANIM_OFF);
+            else
+                HtmlFlow::setChecked(obj, saved.value != 0);
+            continue;
+        }
+        if (lv_obj_check_type(obj, &lv_textarea_class)) {
+            const std::string_view text(lv_textarea_get_text(obj));
+            if (text.size() > 4096)
+                continue;
+            field.text = P::String(text);
+        } else if (lv_obj_check_type(obj, &lv_dropdown_class)) {
+            field.value = lv_dropdown_get_selected(obj);
+        } else if (lv_obj_check_type(obj, &lv_slider_class)) {
+            field.value = lv_slider_get_value(obj);
+        } else {
+            field.value = lv_obj_has_state(obj, LV_STATE_CHECKED);
+        }
+        bytes += field.key.size() + field.type.size() + field.text.size();
+        if (form.size() >= 32 || bytes > 8192)
+            break;
+        form.push_back(std::move(field));
+    }
+}
+
+void View::remember() {
+    if (!page || !document || history.empty())
+        return;
+    Scope scope(this);
+    auto& entry = history[index];
+    entry.scroll = lv_obj_get_scroll_y(page);
+    entry.form.clear();
+    formState(entry.form, false);
+}
+
 void View::render(const Page& entry, const P::String& html) {
     // Delete objects before their strings, callbacks, CSS and VM.
     lv_obj_clean(frame);
@@ -318,6 +400,11 @@ void View::render(const Page& entry, const P::String& html) {
     HtmlFlow::renderDocument(html.c_str(), page);
     Dom::end();
     app.applyZIndex();
+    if (!entry.form.empty()) {
+        app.beginBinding();
+        formState(history[index].form, true);
+        app.endBinding();
+    }
 #if TELA_SUPPORT_JS
     if (app.documentHandlers || !app.documentScripts.empty()) {
         document->engine = P::create<JsEngine>();
@@ -389,8 +476,7 @@ void View::navigate() {
             url += entry.url.substr(suffix);
         entry.url = std::move(url);
     }
-    if (page && !history.empty())
-        history[index].scroll = lv_obj_get_scroll_y(page);
+    remember();
     if (push) {
         history.resize(index + (history.empty() ? 0 : 1));
         history.push_back(std::move(next));
@@ -504,6 +590,39 @@ void create(const Attrs& attrs, lv_obj_t* parent) {
 }
 
 #ifdef TELAOS_SIM
+void beginRelayout() {
+    if (!views)
+        return;
+    for (auto& view : *views) {
+        if (view->frame)
+            view->remember();
+    }
+    suspended = views;
+    views = nullptr;
+}
+
+void endRelayout() {
+    P::Ptr<Views> previous(suspended);
+    suspended = nullptr;
+    if (!views || !previous)
+        return;
+    for (auto& view : *views) {
+        for (auto& old : *previous) {
+            if (view->id.empty() || view->id != old->id)
+                continue;
+            view->history = std::move(old->history);
+            view->index = old->index;
+            if (old->pending != Command::Stop) {
+                view->next = std::move(old->next);
+                view->pending = old->pending;
+            } else if (!view->history.empty()) {
+                view->queue(Command::Reload, {});
+            }
+            break;
+        }
+    }
+}
+
 void appendInputs(lv_obj_t* frame, P::Array<lv_obj_t*>& fields) {
     auto* view = byFrame(frame);
     if (!view || !view->document)

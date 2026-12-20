@@ -161,6 +161,8 @@ expect @b::count ${count}
 tap @back
 wait 250
 expect @a::count 0
+expect @a::field ПриветX
+expect @b::field Second
 expect @b::count ${count}
 > app launch calculator
 wait 500
@@ -169,6 +171,40 @@ wait 500
 expect @a::count 0
 expect @b::count 0
 " --extra-data "${root}/flash")
+
+file(WRITE "${app}/browser.bax" [=[
+<app title="Form"><ui default="/main"><page id="main">
+  <webview id="a" w="100%" h="75%" src="form.html"/>
+  <button id="back" y="77%" w="50%" h="20%" onclick="back">Back</button>
+</page></ui>
+<script>function back() webview.back("a") end</script></app>
+]=])
+file(WRITE "${app}/resources/form.html" [=[
+<input id="normal" type="text"><input id="secret" type="password">
+<input id="once" autocomplete="off" type="text">
+<p id="open"><a href="other.html">Open</a></p>
+]=])
+file(WRITE "${app}/resources/other.html" "<p id='text'>Other</p>")
+scenario(resize 480x480 "wait 500
+> app launch browser
+wait 500
+text @a::normal Keeps
+text @a::secret Private
+text @a::once Forget
+tap @a::open
+wait 200
+mode device
+wait 200
+expect @a::text Other
+tap @back
+wait 200
+expect @a::normal Keeps
+expect @a::secret \"\"
+expect @a::once \"\"
+mode desktop
+wait 200
+expect @a::normal Keeps
+" --extra-data "${root}/flash" --desktop-scale 125)
 
 # A local script can navigate only its own view. A neighbour can opt out
 # even when the binary has JavaScript support. Escaped srcdoc stays out of BAX.

@@ -9,6 +9,7 @@
 #include "ui/ui_html_internal.h"
 #ifdef TELAOS_SIM
 #include "ui/dom.h"
+#include "ui/ui_webview.h"
 #endif
 #include "widgets/widget_methods.h"
 #include "core/state_store.h"
@@ -123,10 +124,12 @@ void Core::relayout(const char* html) {
     }
 
     // Keep the store live while rebuilding templates, lists and their bindings.
+    UI::WebView::beginRelayout();
     resetWidgets();
     m_app.setAppPath(path);
     m_app.setHtmlDocument(document);
     ui_html_render_internal(html, false);
+    UI::WebView::endRelayout();
     if (!page.empty())
         showPage(page.c_str());
     syncWidgetValues();
