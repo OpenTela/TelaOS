@@ -127,6 +127,7 @@ enum class TreeChange : uint8_t {
 // child into parent, before ref (0: the last). An element in the document moves with its objects
 // as they are; one taken out comes back so; one made by createElement is built here
 TreeChange insertBefore(Node parent, Node child, Node ref);
+bool insertHtml(Node parent, Node ref, std::string_view html);
 // child out of the document: its objects wait, hidden, as they are
 TreeChange removeChild(Node parent, Node child);
 Node parentOf(Node n);  // 0: a page, or the top of what is out of the document

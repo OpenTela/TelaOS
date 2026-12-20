@@ -6,6 +6,7 @@
 #include <esp_heap_caps.h>
 #include <lvgl.h>
 #include <quickjs.h>
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -134,7 +135,15 @@ JSValue domCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
                     continue;
                 auto request = P::create<Http::Request>();
                 const char* method = node ? "POST" : "GET";
-                const bool ok = request && request->start(P::String(a), method, second.data);
+                const auto base = UI::WebView::location();
+                const bool web = Http::valid(base);
+                const auto url = web ? Http::resolve(base, a) : P::String(a);
+                if (!request || !Http::valid(url))
+                    break;
+                const bool local = web && UI::WebView::localAllowed(url);
+                if (web && !request->fromDocument(base, url, local))
+                    break;
+                const bool ok = request->start(url, method, second.data, false, nullptr, {}, !web);
                 if (!ok)
                     break;
                 slots[i] = std::move(request);
@@ -147,7 +156,8 @@ JSValue domCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         if (!slots[node]->poll())
             return JS_NULL;
         auto request = std::move(slots[node]);
-        if (!request->status)
+        const bool redirect = request->status >= 300 && request->status < 400;
+        if (!request->status || redirect)
             return JS_ThrowTypeError(ctx, "Network error");
         auto result = JS_NewObject(ctx);
         JS_SetPropertyStr(ctx, result, "status", JS_NewInt32(ctx, request->status));
@@ -161,11 +171,15 @@ JSValue domCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         static_cast<JsEngine*>(JS_GetContextOpaque(ctx))->arm(node);
         return JS_UNDEFINED;
     }
+    if (op == "bridge")
+        return JS_NewBool(ctx, UI::WebView::bridgeAllowed());
     if (op == "embedded")
         return JS_NewBool(ctx, g_core.app().viewport != nullptr);
     if (op == "title")
         return text(g_core.app().documentTitle);
     using UI::WebView::Command;
+    if (op == "origin")
+        return text(P::String(Http::origin(UI::WebView::location())));
     if (op == "location")
         return text(UI::WebView::location());
     if (op == "assign")
@@ -182,7 +196,25 @@ JSValue domCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         std::printf("[JS] %s\n", first.data);
         return JS_UNDEFINED;
     }
+    if (op == "language")
+        return text(UI::WebView::language());
+    if (op == "fragment") {
+        Dom::Node ref = 0;
+        if (JS_ToUint32(ctx, &ref, argv[2]) < 0)
+            return JS_EXCEPTION;
+        auto* engine = static_cast<JsEngine*>(JS_GetContextOpaque(ctx));
+        const auto count = 1 + std::count(b.begin(), b.end(), '<');
+        const bool full = UI::WebView::remote() && !engine->reserveElement(count);
+        if (full)
+            return JS_ThrowRangeError(ctx, "Page element limit");
+        if (!Dom::insertHtml(node, ref, b))
+            return JS_ThrowTypeError(ctx, "Invalid HTML insertion point");
+        return JS_UNDEFINED;
+    }
     if (op == "create") {
+        auto* engine = static_cast<JsEngine*>(JS_GetContextOpaque(ctx));
+        if (UI::WebView::remote() && !engine->reserveElement())
+            return JS_ThrowRangeError(ctx, "Page element limit");
         const auto created = Dom::createElement(a);
         if (!created)
             return JS_ThrowRangeError(ctx, "Invalid tag or document too large");
@@ -375,7 +407,8 @@ bool JsEngine::due() const {
 
 void JsEngine::tick() {
     scheduled_ = false;
-    call("__timers");
+    if (!call("__timers"))
+        scheduled_ = false;
 }
 
 void JsEngine::shutdown() {

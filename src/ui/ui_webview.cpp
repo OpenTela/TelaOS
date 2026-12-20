@@ -2,6 +2,7 @@
 
 #include "core/core.h"
 #include "core/http.h"
+#include "core/script_features.h"
 #include "hal/display_hal.h"
 #include "ui/css_parser.h"
 #include "ui/dom.h"
@@ -35,12 +36,15 @@ struct Page {
     P::String url, html;
     P::Array<Control> form;
     bool inlineHtml = false;
+    bool local = false;
     int32_t scroll = 0;
 };
 
+enum class Kind { Image, Style, Script };
+
 struct Resource {
     P::String href, bytes;
-    bool css;
+    Kind kind;
     lv_image_dsc_t image{};
 
     bool png() const {
@@ -62,26 +66,31 @@ struct Download {
     P::Array<Resource> resources;
     size_t cursor = 0, bytes = 0;
 
+    bool scripts = false, local = false, localNetwork = false;
+
     void discover() {
         TagReader reader(source);
         StartTag tag;
         while (!reader.done() && resources.size() < 8) {
             if (reader.next(tag) != TagReader::Step::Tag)
                 continue;
-            if (tag.name == "script" || tag.name == "style") {
-                reader.content(tag);
-                continue;
-            }
+            const bool js = tag.name == "script";
             const bool css = tag.name == "link" && tag.attrs.get("rel") == "stylesheet";
-            if (!css && tag.name != "img")
+            if (js || tag.name == "style")
+                reader.content(tag);
+            if (!css && tag.name != "img" && !(js && scripts))
                 continue;
+            const auto kind = js ? Kind::Script : css ? Kind::Style : Kind::Image;
             auto href = tag.attrs.get(css ? "href" : "src");
-            if (!Http::sameOrigin(url, Http::resolve(url, href)))
+            if (href.empty())
                 continue;
-            const auto matching = [&](const Resource& r) { return r.href == href && r.css == css; };
+            const auto target = Http::resolve(url, href);
+            if (!js && !Http::sameOrigin(url, target))
+                continue;
+            const auto matching = [&](const Resource& r) { return r.href == href && r.kind == kind; };
             const bool duplicate = std::any_of(resources.begin(), resources.end(), matching);
             if (!duplicate)
-                resources.push_back({std::move(href), {}, css});
+                resources.push_back({std::move(href), {}, kind});
         }
     }
 
@@ -93,6 +102,7 @@ struct Download {
             if (!ok || request->body.find('\0') != P::String::npos)
                 return true;
             url = std::move(request->url);
+            local = localNetwork || (local && Http::localAddress(url));
             source = std::move(request->body);
             discover();
         } else {
@@ -106,7 +116,9 @@ struct Download {
         while (cursor < resources.size() && bytes < maxHtml) {
             request = P::create<Http::Request>();
             const auto path = Http::resolve(url, resources[cursor].href);
-            const bool ok = request && request->start(path, "GET", nullptr, false, nullptr, {}, false);
+            const bool lan = localNetwork || (local && Http::sameOrigin(url, path));
+            const bool allowed = request && request->fromDocument(url, path, lan);
+            const bool ok = allowed && request->start(path, "GET", nullptr, false, nullptr, {}, false);
             if (ok)
                 return false;
             ++cursor;
@@ -153,6 +165,8 @@ struct View {
     P::Array<Page> history;
     size_t index = 0;
     bool network = false;
+    bool remoteScripts = false, localNetwork = false;
+    P::String bridgeOrigin, lang;
     P::Ptr<Download> download;
     bool scripts = true;
     bool running = false;
@@ -160,6 +174,12 @@ struct View {
     Page next;
     P::Array<Notice> notices;
     P::Array<P::String> incoming;
+
+    bool canMessage() const {
+        if (history.empty() || !Http::valid(history[index].url))
+            return true;
+        return Http::sameOrigin(bridgeOrigin, history[index].url);
+    }
 
     void notify(const char* type, const P::String& value) {
         if (notices.size() < maxQueue)
@@ -282,7 +302,7 @@ bool View::queue(Command action, std::string_view value) {
                 return false;
             break;
         case Command::Post:
-            if (!running || incoming.size() >= maxQueue)
+            if (!running || !canMessage() || incoming.size() >= maxQueue)
                 return false;
             if (value.size() > maxMessage)
                 return false;
@@ -299,6 +319,7 @@ bool View::queue(Command action, std::string_view value) {
         next.url = "about:blank";
     } else if (action == Command::Load) {
         next.url = P::String(value);
+        next.local = localNetwork || Http::localAddress(value);
     }
     pending = action;
     return true;
@@ -341,9 +362,27 @@ bool info(std::string_view id, Info& out) {
 
 void setListener(Listener callback) { listener = callback; }
 
+bool localAllowed(std::string_view url) {
+    auto* view = byFrame(g_core.app().viewport);
+    if (!view || view->history.empty())
+        return false;
+    const auto& page = view->history[view->index];
+    return view->localNetwork || (page.local && Http::sameOrigin(page.url, url));
+}
+
+P::String language() {
+    auto* view = byFrame(g_core.app().viewport);
+    return view && !view->lang.empty() ? view->lang : P::String("en");
+}
+
+bool bridgeAllowed() {
+    auto* view = byFrame(g_core.app().viewport);
+    return view && view->canMessage();
+}
+
 bool message(std::string_view data) {
     auto* view = byFrame(g_core.app().viewport);
-    if (!view || data.size() > maxMessage)
+    if (!view || !view->canMessage() || data.size() > maxMessage)
         return false;
     if (view->notices.size() >= maxQueue)
         return false;
@@ -368,23 +407,26 @@ bool remote() {
     return view && !view->history.empty() && external(view->history[view->index].url);
 }
 
-const P::String* stylesheet(std::string_view href) {
+static const P::String* resource(std::string_view href, Kind kind) {
     auto* view = byFrame(g_core.app().viewport);
     if (view && view->document) {
         for (auto& item : view->document->resources) {
-            if (item.css && item.href == href)
+            if (item.kind == kind && item.href == href)
                 return &item.bytes;
         }
     }
     return nullptr;
 }
 
+const P::String* stylesheet(std::string_view href) { return resource(href, Kind::Style); }
+const P::String* script(std::string_view href) { return resource(href, Kind::Script); }
+
 const lv_image_dsc_t* image(std::string_view href) {
 #ifndef LVGL_MOCK_ENABLED
     auto* view = byFrame(g_core.app().viewport);
     if (view && view->document) {
         for (auto& item : view->document->resources) {
-            if (item.css || item.href != href || !item.png())
+            if (item.kind != Kind::Image || item.href != href || !item.png())
                 continue;
             item.image.header.magic = LV_IMAGE_HEADER_MAGIC;
             item.image.header.cf = LV_COLOR_FORMAT_RAW_ALPHA;
@@ -407,7 +449,11 @@ bool follow(std::string_view href) {
     }
     if (remote() || (view->network && external(href))) {
         const auto address = Http::resolve(location(), href);
-        return Http::valid(address) && view->queue(Command::Load, address);
+        const bool local = localAllowed(address);
+        const bool ok = Http::valid(address) && view->queue(Command::Load, address);
+        if (ok)
+            view->next.local = local;
+        return ok;
     }
     if (external(href)) {
         view->notify("link", P::String(href));
@@ -513,7 +559,7 @@ void View::render(const Page& entry, const P::String& html) {
     Scope scope(this);
     auto& app = document->app;
     app.resourceRoot = root;
-    app.scriptsAllowed = scripts && !external(entry.url);
+    app.scriptsAllowed = scripts && (!external(entry.url) || remoteScripts);
     if (download)
         document->resources = std::move(download->resources);
     auto directory = root;
@@ -575,8 +621,14 @@ void View::navigate() {
         }
         if (!download) {
             download = P::create<Download>();
-            if (download)
+            if (download) {
+                download->scripts = remoteScripts;
+                download->local = entry.local;
+                download->localNetwork = localNetwork;
                 download->request = P::create<Http::Request>();
+                if (download->request)
+                    download->request->publicOnly = !entry.local;
+            }
             const bool ready = download && download->request;
             if (!ready || !download->request->start(entry.url)) {
                 download.reset();
@@ -594,6 +646,11 @@ void View::navigate() {
             download.reset();
             return;
         }
+        if (!Http::sameOrigin(entry.url, download->url)) {
+            entry.form.clear();
+            entry.scroll = 0;
+        }
+        entry.local = download->local;
         entry.url = download->url;
         source = std::move(download->source);
     } else if (!entry.inlineHtml) {
@@ -724,9 +781,16 @@ void create(const Attrs& attrs, lv_obj_t* parent) {
     if (byId(view->id))
         return;
     view->root = g_core.app().appPath() + "/resources";
+    view->lang = attrs.get("lang");
     view->network = attrs.get("network") == "true";
+    view->localNetwork = attrs.get("local-network") == "true";
     const auto js = attrs.get("javascript");
     view->scripts = js != "false" && js != "0";
+    view->remoteScripts = ScriptFeatures::javascript && (js == "true" || js == "1");
+    view->bridgeOrigin = attrs.get("bridge-origin");
+    const auto allowed = Http::origin(view->bridgeOrigin);
+    if (allowed != view->bridgeOrigin)
+        view->bridgeOrigin.clear();
     auto* frame = lv_obj_create(parent);
     view->frame = frame;
     lv_obj_remove_style_all(frame);

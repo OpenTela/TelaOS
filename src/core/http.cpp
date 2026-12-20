@@ -7,7 +7,7 @@
 namespace Http {
 using Text = std::string_view;
 
-static Text origin(Text url) {
+Text origin(Text url) {
     const auto start = url.find("://");
     if (start == url.npos)
         return {};
@@ -26,8 +26,53 @@ bool valid(Text url) {
     return !host.empty() && host.find('@') == host.npos;
 }
 
+// Only a directly opened local address grants implicit access to its
+// own origin. A name resolving to a private IP does not get this grant.
+bool localAddress(Text url) {
+    if (!valid(url))
+        return false;
+    const auto host = origin(url).substr(url.find("://") + 3);
+    if (host == "[::1]" || host.substr(0, 6) == "[::1]:")
+        return true;
+    auto value = host.substr(0, host.find(':'));
+    if (value == "localhost")
+        return true;
+    unsigned parts[4] = {};
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto dot = value.find('.');
+        if ((dot == value.npos) != (i == 3))
+            return false;
+        const auto part = value.substr(0, dot);
+        if (part.empty() || part.size() > 3)
+            return false;
+        for (char c : part) {
+            if (c < '0' || c > '9')
+                return false;
+            parts[i] = parts[i] * 10 + c - '0';
+        }
+        if (parts[i] > 255)
+            return false;
+        if (i < 3)
+            value.remove_prefix(dot + 1);
+    }
+    const auto a = parts[0], b = parts[1];
+    return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168);
+}
+
 bool sameOrigin(Text a, Text b) {
     return valid(a) && valid(b) && origin(a) == origin(b);
+}
+
+bool Request::fromDocument(Text page, Text target, bool allowLocal) {
+    if (!valid(page) || !valid(target))
+        return false;
+    const bool mixed = page.substr(0, 6) == "https:" && target.substr(0, 5) == "http:";
+    if (mixed)
+        return false;
+    publicOnly = !allowLocal;
+    if (!sameOrigin(page, target))
+        corsOrigin = P::String(origin(page));
+    return true;
 }
 
 P::String resolve(Text base, Text href) {
@@ -76,7 +121,7 @@ bool Request::start(const P::String& address, const char* method, const char* da
                 body = response;
             }
             complete = true;
-        }, redirects);
+        }, redirects, publicOnly, corsOrigin);
     return token >= 0;
 }
 

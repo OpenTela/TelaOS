@@ -125,6 +125,8 @@ R"JS(
         get tagName() { return send('tag', this.#node); }
         get id() { return this.getAttribute('id') || ''; }
         set id(value) { this.setAttribute('id', value); }
+        get lang() { return this.getAttribute('lang') || ''; }
+        set lang(value) { this.setAttribute('lang', value); }
         get parentNode() { return element(send('parent', this.#node)); }
         get parentElement() { return this.parentNode; }
         get firstChild() { return element(send('first', this.#node)); }
@@ -143,6 +145,25 @@ R"JS(
             return child;
         }
         appendChild(child) { return this.insertBefore(child, null); }
+        prepend(...children) {
+            for (const child of children.reverse())
+                this.insertBefore(child, this.firstChild);
+        }
+        append(...children) {
+            for (const child of children)
+                this.appendChild(child);
+        }
+        insertAdjacentHTML(position, html) {
+            let parent = this, ref = null;
+            switch (String(position).toLowerCase()) {
+                case 'beforebegin': parent = this.parentNode; ref = this; break;
+                case 'afterbegin': ref = this.firstChild; break;
+                case 'beforeend': break;
+                case 'afterend': parent = this.parentNode; ref = this.nextSibling; break;
+                default: throw new SyntaxError('Invalid insertion position');
+            }
+            send('fragment', parent.#node, ref ? ref.#node : 0, html);
+        }
         removeChild(child) {
             send('detach', this.#node, child.#node);
             return child;
@@ -177,6 +198,8 @@ R"JS(
     }
 
     globalThis.window = globalThis;
+    const language = send('language', 0);
+    window.navigator = Object.freeze({language, languages: Object.freeze([language]), userAgent: 'TelaOS/1'});
     globalThis.document = {
         createElement: name => element(send('create', 0, name)),
         getElementById: name => element(send('id', 0, name)),
@@ -263,6 +286,7 @@ R"JS(
     events(window, 0);
     if (send('embedded', 0)) {
         const location = {
+            get origin() { return send('origin', 0); },
             get href() { return send('location', 0); },
             set href(url) { send('assign', 0, url); },
             assign(url) { send('assign', 0, url); },
@@ -272,11 +296,14 @@ R"JS(
         Object.defineProperty(window, 'location', {
             get: () => location, set: url => location.assign(url)
         });
+        document.location = location;
+        Object.defineProperty(document, 'URL', {get: () => location.href});
         window.history = Object.freeze({
             back() { send('back', 0); },
             forward() { send('forward', 0); }
         });
-        window.TelaOS = Object.freeze({postMessage: data => send('post', 0, data)});
+        if (send('bridge', 0))
+            window.TelaOS = Object.freeze({postMessage: data => send('post', 0, data)});
         Object.defineProperty(window, '__message', {
             value: data => fire('message', window, window, false, data)
         });

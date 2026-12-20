@@ -204,7 +204,7 @@ class BLEAssistant:
             return
 
         # Fetch request from watch: {"id": N, "method": "GET", "url": "..."}
-        if isinstance(msg, dict) and "method" in msg and "url" in msg:
+        if isinstance(msg, dict) and "method" in msg and ("url" in msg or "webUrl" in msg):
             asyncio.get_event_loop().create_task(self._handle_fetch(msg))
             return
 
@@ -295,7 +295,7 @@ class BLEAssistant:
         """Handle HTTP fetch request from watch"""
         rid = msg.get("id", 0)
         method = msg.get("method", "GET")
-        url = msg.get("url", "")
+        url = msg.get("webUrl", msg.get("url", ""))
         body = msg.get("body")
         fmt = msg.get("format")
         fields = msg.get("fields", [])
@@ -305,10 +305,15 @@ class BLEAssistant:
         framed = msg.get("frames") == 1
         status, result, final = 0, b"", ""
         try:
-            if not requests:
-                raise RuntimeError("requests not installed")
-            status, result, final = await asyncio.to_thread(
-                self._request, method, url, body, fmt, fields, msg.get("redirects", True))
+            if "webUrl" in msg:
+                status, result, final = await asyncio.to_thread(
+                    self._web_request, method, url, body, msg.get("redirects", False),
+                    msg.get("publicOnly", True), msg.get("origin", ""))
+            else:
+                if not requests:
+                    raise RuntimeError("requests not installed")
+                status, result, final = await asyncio.to_thread(
+                    self._request, method, url, body, fmt, fields, msg.get("redirects", True))
         except Exception as error:
             log("X", f"fetch[{rid}] error: {error}")
             result = json.dumps({"error": str(error)}).encode()
@@ -320,6 +325,73 @@ class BLEAssistant:
         mtu = self.client.mtu_size
         for part in self._response_frames(rid, status, final, result, mtu):
             await self.client.write_gatt_char(RX_CHAR_UUID, part, response=True)
+
+    @staticmethod
+    def _web_request(method, url, body, redirects, public_only, origin):
+        """Unprivileged requests never inherit proxy settings, cookies or credentials."""
+        import http.client
+        import ipaddress
+        import socket
+        import ssl
+        from urllib.parse import urljoin, urlsplit
+
+        if method not in ("GET", "POST"):
+            raise ValueError("Invalid method")
+        for _ in range(5):
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or parsed.username is not None:
+                raise ValueError("Invalid address")
+            if not parsed.hostname or len(url.encode()) > 1024:
+                raise ValueError("Invalid host")
+            secure = parsed.scheme == "https"
+            port = parsed.port or (443 if secure else 80)
+            host = parsed.hostname
+            # Connect to the checked address itself. TLS still verifies the DNS name.
+            sock = None
+            for family, kind, proto, _, addr in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+                ip = ipaddress.ip_address(addr[0])
+                if public_only and (not ip.is_global or ip.is_multicast or ip.is_reserved):
+                    continue
+                if public_only and ip.version == 6 and (ip.ipv4_mapped or ip.sixtofour or ip.teredo):
+                    continue
+                candidate = socket.socket(family, kind, proto)
+                try:
+                    candidate.settimeout(12)
+                    candidate.connect(addr)
+                except OSError:
+                    candidate.close()
+                    continue
+                sock = candidate
+                break
+            if sock is None:
+                raise OSError("Address unavailable or outside network permission")
+            conn = http.client.HTTPConnection(host, port, timeout=12)
+            conn.auto_open = False
+            try:
+                conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host) if secure else sock
+                headers = {"Host": parsed.netloc, "User-Agent": "TelaOS-BLEProxy/1.0"}
+                if origin:
+                    headers["Origin"] = origin
+                path = (parsed.path or "/") + ("?" + parsed.query if parsed.query else "")
+                conn.request(method, path, body.encode() if body else None, headers)
+                with conn.getresponse() as response:
+                    if response.status in (301, 302, 303, 307, 308) and redirects and not origin:
+                        url = urljoin(url, response.getheader("Location", ""))
+                        if secure and urlsplit(url).scheme != "https":
+                            raise ValueError("Insecure redirect")
+                        if response.status in (301, 302, 303) and method == "POST":
+                            method, body = "GET", None
+                        continue
+                    if origin and response.getheader("Access-Control-Allow-Origin") not in ("*", origin):
+                        raise ValueError("Cross-origin response denied")
+                    result = response.read(256 * 1024 + 1)
+                    if len(result) > 256 * 1024:
+                        raise ValueError("Response too large")
+                    return response.status, result, url
+            finally:
+                conn.close()
+                sock.close()
+        raise ValueError("Too many redirects")
 
     @staticmethod
     def _request(method, url, body, fmt, fields, redirects):

@@ -32,6 +32,7 @@ void cancelFetch(int id);
 int sendFetchRequest(const char* method, const char* url, const char* body, 
                      bool authorize, const char* format, 
                      const P::Array<P::String>& fields,
-                     ResponseCallback callback, bool redirects = true);
+                     ResponseCallback callback, bool redirects = true,
+                     bool publicOnly = false, const P::String& corsOrigin = {});
 
 } // namespace BLEBridge

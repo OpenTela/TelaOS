@@ -35,7 +35,48 @@ class Site(BaseHTTPRequestHandler):
             self.send(b'<link rel="stylesheet" href="style.css"><body>'
                       b'<p id="title">Remote</p><p id="link"><a href="second">More</a></p>'
                       b'<img src="/image.png" width="12" height="12">'
-                      b'<script>document.getElementById("title").textContent="unsafe"</script></body>')
+                      b'<script>window.first="inline"</script><script src="client.js"></script>'
+                      b'<script>runPage(first)</script></body>')
+        elif self.path == "/dir/client.js":
+            self.send(b"""async function runPage(prefix) {
+                const title = document.getElementById("title");
+                if (navigator.languages[0] !== "ru") throw Error("language");
+                title.insertAdjacentHTML("afterend", '<p id="added" lang="ru">Added</p>');
+                document.body.prepend(document.getElementById("added"));
+                const reply = await fetch('/api');
+                const result = await reply.json();
+                title.textContent = prefix + result.value + typeof window.TelaOS;
+                title.addEventListener("click", () => { title.textContent = 'Clicked'; });
+            }""", mime="text/javascript")
+        elif self.path == "/policy":
+            page = """
+              <p id="result">start</p><p id="relay">closed</p>
+              <script src="PEER/other.js"></script>
+              <script>
+                window.onmessage = event => document.getElementById("relay").textContent = event.data;
+                (async () => {
+                  const output = document.getElementById('result');
+                  let value = window.peer || 'isolated';
+                  for (const path of ['allow', 'all', 'wrong', 'duplicate', 'missing']) {
+                    try {
+                      const response = await fetch('PEER/' + path);
+                      value += await response.text();
+                    } catch (_) { value += '-'; }
+                  }
+                  if (location.origin === 'ORIGIN') output.textContent = value;
+                  if (window.TelaOS) TelaOS.postMessage("ready");
+                })();
+              </script>"""
+            self.send(page.replace("PEER", peer).replace("ORIGIN", origin).encode())
+        elif self.path in ("/other.js", "/allow", "/all", "/wrong", "/duplicate"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript" if self.path == "/other.js" else "text/plain")
+            allowed = {"/wrong": "https://example.org", "/all": "*"}
+            self.send_header("Access-Control-Allow-Origin", allowed.get(self.path, self.headers.get("Origin", "none")))
+            if self.path == "/duplicate":
+                self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(b'window.peer="peer"' if self.path == "/other.js" else b'Y')
         elif self.path == "/dir/style.css":
             self.send(b'#title{width:123px}', mime="text/css")
         elif self.path == "/image.png":
@@ -79,6 +120,10 @@ if __name__ == "__main__":
         origin = "http://127.0.0.1:%d" % site.server_port
         threading.Thread(target=site.serve_forever, daemon=True).start()
         cleanup.callback(site.shutdown)
+        second = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Site))
+        peer = "http://127.0.0.1:%d" % second.server_port
+        threading.Thread(target=second.serve_forever, daemon=True).start()
+        cleanup.callback(second.shutdown)
         folder = Path(tmp)
         if js == "ON":
             check(folder / "fetch.html", """
@@ -110,11 +155,35 @@ if __name__ == "__main__":
           </script></app>""", "expect @status GET; expect @a::title Remote; expect @a::title :w 123; "
           "tap @a::link; wait 1500; expect @a::next Next; tap @large; wait 2000; "
           "expect @status failed; expect @a::next Next")
+        if "/dir/client.js" in requests:
+            raise RuntimeError("Static WebView fetched scripts")
+        expected = "inlineGETundefined" if js == "ON" else "Remote"
+        click = "expect @one::added Added; tap @one::title; wait 250; expect @one::title Clicked; " if js == "ON" else ""
         check(folder / "browser.bax", None,
-              f"text @url {origin}/redirect; tap @go; wait 1500; expect @one::title Remote; "
+              f"text @url {origin}/redirect; tap @go; wait 1500; expect @one::title {expected}; {click}"
               "tap @tab2; wait 200; expect @two::heading \"TelaOS Web\"; "
-              "tap @tab1; wait 200; expect @one::title Remote; tap @recent; wait 250; "
-              "tap @list::row1; wait 1500; expect @one::title Remote")
+              "tap @tab1; wait 200; expect @one :visible; tap @recent; wait 250; "
+              f"tap @list::row1; wait 1500; expect @one::title {expected}")
+        if requests.count("/dir/client.js") != (2 if js == "ON" else 0):
+            raise RuntimeError(f"Incorrect script load count: {requests}")
+        if js == "ON":
+            fixture = """
+              <app title="Policy"><ui default="/main"><page id="main">
+                <webview id="frame" w="100%" h="100%" src="ORIGIN/policy" network="true"
+                         javascript="true" GRANTS/>
+              </page></ui><script>
+                webview.on("frame",function(event, value)
+                  if event == "message" and value == "ready" then webview.postMessage("frame","ack") end
+                end)
+              </script></app>"""
+            start = len(requests)
+            check(folder / "restricted.bax", fixture.replace("GRANTS", 'bridge-origin="https://example.org"'),
+                  "expect @frame::result isolated-----; expect @frame::relay closed")
+            if requests[start:] != ["/policy"]:
+                raise RuntimeError(f"Unapproved LAN traffic: {requests[start:]}")
+            grants = 'local-network="true" bridge-origin="ORIGIN"'
+            check(folder / "granted.bax", fixture.replace("GRANTS", grants),
+                  "expect @frame::result peerYY---; expect @frame::relay ack")
         if "/image.png" not in requests:
             raise RuntimeError("Missing PNG fetch")
         print("HTTP passed", requests)

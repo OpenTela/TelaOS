@@ -19,10 +19,18 @@ public:
     bool post(const P::String& data);
 
     P::Ptr<Http::Request> requests[4];
+    // Detached nodes are retained in the native tree until document teardown.
+    bool reserveElement(unsigned count = 1) {
+        if (count > 256 - created_)
+            return false;
+        created_ += count;
+        return true;
+    }
     bool due() const;
     void tick();
     void arm(uint32_t delay);
 private:
+    unsigned created_ = 0;
     uint32_t wake_ = 0;
     bool scheduled_ = false;
     DynamicApp* owner_ = nullptr;

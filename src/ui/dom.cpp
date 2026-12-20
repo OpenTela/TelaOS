@@ -1332,6 +1332,40 @@ Node createElement(std::string_view tag) {
     return handle(static_cast<uint32_t>(nodes().size()));
 }
 
+bool insertHtml(Node parent, Node ref, std::string_view html) {
+    const auto p = indexOf(parent);
+    const auto r = indexOf(ref);
+    if (!p || !inDocument(p) || !node(p).obj)
+        return false;
+    if (ref && (!r || node(r).parent != p))
+        return false;
+    auto* box = HtmlFlow::contentOf(node(p).obj);
+    if (!lv_obj_check_type(box, &lv_obj_class))
+        return false;
+    const auto last = node(p).last;
+    {
+        Fragment fragment(p);
+        HtmlFlow::renderFragment(html, box);
+    }
+    // The layout walker appends. Restore the requested insertion position
+    // for both the DOM and its LVGL children, preserving their order.
+    auto current = last ? node(last).next : node(p).first;
+    while (current) {
+        const auto next = node(current).next;
+        if (r) {
+            unlink(current);
+            link(p, current, r);
+            if (node(current).obj)
+                place(current);
+        }
+        listenAgain(current);
+        current = next;
+    }
+    restyleChildren(p);
+    lv_obj_mark_layout_as_dirty(box);
+    return true;
+}
+
 TreeChange insertBefore(Node parent, Node child, Node ref) {
     const uint32_t p = indexOf(parent), c = indexOf(child), r = ref ? indexOf(ref) : 0;
     if (!p || !c || (ref && !r)) return TreeChange::Done;  // an element of an app gone: nothing to change

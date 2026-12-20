@@ -230,3 +230,20 @@ const interval = setInterval(async () => {
 </script>
 ]=])
 check_document(async "${dir}/async.html" "wait 500; expect @result microtaskframe")
+
+file(WRITE "${dir}/fragments.html" [=[
+<body><p id="a">A</p><p id="d">D</p><script>
+const body = document.body, first = body.firstChild;
+first.insertAdjacentHTML('afterend', '<p id="b" lang="fr">B</p><p id="c" lang="en">C</p>');
+first.insertAdjacentHTML('beforebegin', '<p id="start">Start</p>');
+body.insertAdjacentHTML('beforeend', '<p id="end">End</p>');
+body.insertAdjacentHTML('afterbegin', '<p id="before">Before</p>');
+const order = body.children.map(node => node.id).join('-');
+const chosen = body.querySelectorAll('p').find(node => node.lang === navigator.language);
+body.prepend(chosen);
+if (first === document.getElementById('a') && chosen === body.firstChild)
+    first.textContent = order;
+</script></body>
+]=])
+check_document(fragments "${dir}/fragments.html"
+  "expect @a before-start-a-b-c-d-end; expect @b B; expect @c C; expect @start Start; expect @before Before")

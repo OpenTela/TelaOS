@@ -218,7 +218,8 @@ void cancelFetch(int id) { g_pendingRequests.erase(id); }
 int sendFetchRequest(const char* method, const char* url, const char* body, 
                      bool authorize, const char* format, 
                      const P::Array<P::String>& fields,
-                     ResponseCallback callback, bool redirects) {
+                     ResponseCallback callback, bool redirects,
+                     bool publicOnly, const P::String& corsOrigin) {
     int id = ++g_requestId;
     
     LOG_D(Log::BLE, "fetch[%d] %s %s (fields=%d)", id, method, url, (int)fields.size());
@@ -228,7 +229,15 @@ int sendFetchRequest(const char* method, const char* url, const char* body,
     doc["method"] = method;
     doc["frames"] = 1;
     doc["redirects"] = redirects;
-    doc["url"] = url;
+    // Older companions must not perform a request whose policy they
+    // cannot enforce. They only recognise the original "url" key.
+    if (publicOnly || !corsOrigin.empty()) {
+        doc["webUrl"] = url;
+        doc["publicOnly"] = publicOnly;
+        doc["origin"] = corsOrigin;
+    } else {
+        doc["url"] = url;
+    }
     if (body && body[0]) {
         doc["body"] = body;
     }

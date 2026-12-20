@@ -3506,6 +3506,13 @@ void collectScript(std::string_view attrs, std::string_view source) {
         return;
     std::string_view url;
     if (UI::Css::findAttr(attrs, "src", url)) {
+        if (UI::WebView::remote()) {
+            const auto* code = UI::WebView::script(url);
+            const bool fits = code && !code->empty() && code->size() <= available;
+            if (fits && code->find('\0') == code->npos)
+                scripts.push_back(*code);
+            return;
+        }
         const auto path = resolve_resource_path(P::String(url));
         if (path.empty() || !LittleFS.exists(path.c_str()))
             return;
@@ -3663,6 +3670,25 @@ bool documentWrapper(std::string_view name) {
 }
 
 }  // namespace
+
+void renderFragment(std::string_view source, lv_obj_t* box) {
+    // The same HTML filter as a full document. No scripts or native callbacks
+    // are installed from strings passed to insertAdjacentHTML.
+    auto& app = g_core.app();
+    const bool scripts = app.scriptsAllowed;
+    app.scriptsAllowed = false;
+    Document doc;
+    readDocument(source, doc);
+    app.scriptsAllowed = scripts;
+    if (doc.content.empty())
+        return;
+    const auto* start = doc.content.c_str();
+    Ctx ctx{};
+    Seg seg(box, ctx);
+    walk(start, start + doc.content.size(), seg, plainStyle(), false);
+    seg.flush();
+    collapse(box);
+}
 
 void renderDocument(const char* source, lv_obj_t* page) {
     Document doc;

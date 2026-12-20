@@ -7,8 +7,8 @@
   </style>
   <ui default="/main">
     <page id="main" bgcolor="#13253b">
-      <webview id="one" src="home.html" x="0" y="23%" w="100%" h="64%" network="true" javascript="false"/>
-      <webview id="two" src="home.html" x="0" y="23%" w="100%" h="64%" network="true" javascript="false" hidden/>
+      <webview id="one" src="home.html" x="0" y="23%" w="100%" h="64%" network="true" javascript="true" lang="ru"/>
+      <webview id="two" src="home.html" x="0" y="23%" w="100%" h="64%" network="true" javascript="true" lang="ru" hidden/>
       <webview id="list" x="0" y="23%" w="100%" h="64%" javascript="false" hidden/>
       <button id="tab1" x="2%" y="1%" w="12%" h="9%" bgcolor="#28706a" color="#ffffff" font="14" onclick="selectTab(1)">1</button>
       <button id="tab2" x="15%" y="1%" w="12%" h="9%" bgcolor="#293e56" color="#ffffff" font="14" onclick="selectTab(2)">2</button>

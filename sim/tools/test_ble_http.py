@@ -3,6 +3,8 @@ import asyncio
 import importlib.util
 import json
 import struct
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -37,6 +39,46 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(struct.unpack_from("<II", chunk, 2), (4, len(buf)))
                 buf.extend(chunk[10:])
             self.assertEqual(buf, struct.pack("<HH", 200, len(url.encode())) + url.encode() + png)
+
+    def test_web_access(self):
+        hits = []
+
+        class Site(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(200)
+                if self.path == "/allowed":
+                    self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+                self.end_headers()
+                self.wfile.write(b"payload")
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+            base = f"http://127.0.0.1:{site.server_port}"
+            threading.Thread(target=site.serve_forever, daemon=True).start()
+            try:
+                def fetch(path, public):
+                    return assistant.BLEAssistant._web_request(
+                        "GET", base + path, None, False, public, "https://example.org")
+
+                with self.assertRaises(OSError):
+                    fetch("/blocked", True)
+                self.assertEqual(fetch("/allowed", False), (200, b"payload", base + "/allowed"))
+                with self.assertRaisesRegex(ValueError, "Cross-origin"):
+                    fetch("/denied", False)
+                self.assertEqual(hits, ["/allowed", "/denied"])
+            finally:
+                site.shutdown()
+
+    async def test_policy_envelope(self):
+        bridge = assistant.BLEAssistant()
+        bridge._handle_fetch = AsyncMock()
+        message = {"webUrl": "https://example.org/", "publicOnly": True, "method": "GET", "id": 5}
+        bridge._on_tx_notify(None, json.dumps(message).encode())
+        await asyncio.sleep(0)
+        bridge._handle_fetch.assert_awaited_once_with(message)
 
     def test_reject_downgrade(self):
         response = MagicMock(is_redirect=True, headers={"Location": "http://example.org/"})

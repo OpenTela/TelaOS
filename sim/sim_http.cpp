@@ -1,3 +1,10 @@
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
 #include "core/http.h"
 #include "sim_heap.h"
 #include "sim_stack.h"
@@ -7,10 +14,41 @@
 #include "src/libs/thorvg/rapidjson/reader.h"
 
 namespace Http {
+namespace {
+// Inspect the very socket address selected by curl, including on every
+// redirect. A separate name lookup would allow DNS to change in between.
+bool routable(const sockaddr& address) {
+    if (address.sa_family == AF_INET6) {
+        const auto& ip = reinterpret_cast<const sockaddr_in6&>(address).sin6_addr;
+        const auto* p = reinterpret_cast<const uint8_t*>(&ip);
+        const bool global = (p[0] & 0xe0) == 0x20;
+        const bool tunnel = p[0] == 0x20 && (p[1] == 2 || (p[1] == 1 && p[2] == 0 && p[3] == 0));
+        return global && !tunnel;
+    }
+    if (address.sa_family != AF_INET)
+        return false;
+    const auto& ip = reinterpret_cast<const sockaddr_in&>(address).sin_addr;
+    const auto* p = reinterpret_cast<const uint8_t*>(&ip);
+    const auto a = p[0], b = p[1];
+    const bool local = !a || a == 10 || a == 127 || a >= 224 || (a == 169 && b == 254);
+    const bool lan = (a == 172 && b >= 16 && b <= 31) || (a == 192 && (b == 168 || !b));
+    const bool reserved = (a == 100 && b >= 64 && b < 128) || (a == 198 && (b == 18 || b == 19));
+    return !local && !lan && !reserved;
+}
+
+curl_socket_t openPublic(void*, curlsocktype, curl_sockaddr* address) {
+    if (!routable(address->addr))
+        return CURL_SOCKET_BAD;
+    return socket(address->family, address->socktype, address->protocol);
+}
+}  // namespace
+
 struct Request::Transfer {
     CURLM* multi = curl_multi_init();
     CURL* easy = curl_easy_init();
-    std::string bytes, address;
+    std::string bytes, address, origin;
+    curl_slist* headers = nullptr;
+    bool permission = false, seen = false;
     int status = 0;
     bool attached = false;
 
@@ -21,6 +59,7 @@ struct Request::Transfer {
             curl_easy_cleanup(easy);
         if (multi)
             curl_multi_cleanup(multi);
+        curl_slist_free_all(headers);
     }
 
     static size_t write(char* data, size_t size, size_t count, void* context) {
@@ -32,9 +71,51 @@ struct Request::Transfer {
         return length;
     }
 
-    bool begin(const char* url, const char* data, bool redirects) {
+    static size_t header(char* data, size_t size, size_t count, void* context) {
+        auto& self = *static_cast<Transfer*>(context);
+        const size_t length = size * count;
+        const std::string_view line(data, length);
+        if (line.substr(0, 5) == "HTTP/") {
+            self.permission = self.seen = false;
+            self.bytes.clear();
+        }
+        constexpr std::string_view key = "access-control-allow-origin:";
+        if (length <= key.size() || self.origin.empty())
+            return length;
+        for (size_t i = 0; i < key.size(); ++i) {
+            const char c = line[i];
+            const char lower = (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
+            if (lower != key[i])
+                return length;
+        }
+        auto value = line.substr(key.size());
+        value.remove_suffix(value.size() - (value.find_last_not_of(" \t\r\n") + 1));
+        while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
+            value.remove_prefix(1);
+        self.permission = !self.seen && (value == "*" || value == self.origin);
+        self.seen = true;
+        return length;
+    }
+
+    bool begin(const char* url, const char* data, bool redirects, const Request& owner) {
         if (!easy || !multi)
             return false;
+        if (owner.publicOnly) {
+            // A proxy would hide the actual destination from the socket callback.
+            curl_easy_setopt(easy, CURLOPT_PROXY, "");
+            const auto code = curl_easy_setopt(easy, CURLOPT_OPENSOCKETFUNCTION, openPublic);
+            if (code != CURLE_OK)
+                return false;
+        }
+        if (!owner.corsOrigin.empty()) {
+            origin = owner.corsOrigin.c_str();
+            headers = curl_slist_append(nullptr, ("Origin: " + origin).c_str());
+            if (!headers)
+                return false;
+            curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers);
+        }
+        curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, header);
+        curl_easy_setopt(easy, CURLOPT_HEADERDATA, this);
         curl_easy_setopt(easy, CURLOPT_URL, url);
 #if defined(_WIN32) && defined(CURLSSLOPT_NATIVE_CA)
         curl_easy_setopt(easy, CURLOPT_SSL_OPTIONS, long(CURLSSLOPT_NATIVE_CA));
@@ -74,7 +155,7 @@ struct Request::Transfer {
         int left = 0;
         auto* msg = curl_multi_info_read(multi, &left);
         const bool ok = msg && msg->msg == CURLMSG_DONE && msg->data.result == CURLE_OK;
-        if (ok) {
+        if (ok && (origin.empty() || permission)) {
             long code = 0;
             char* finalUrl = nullptr;
             curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &code);
@@ -113,7 +194,7 @@ bool Request::start(const P::String& address, const char* method, const char* da
             return;
         transfer = new Transfer;
         const char* post = verb == "POST" ? (data ? data : "") : nullptr;
-        ok = transfer->begin(address.c_str(), post, redirects);
+        ok = transfer->begin(address.c_str(), post, redirects, *this);
     });
     return ok;
 }
