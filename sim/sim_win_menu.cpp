@@ -104,7 +104,7 @@ void nativeMenuRefresh(SDL_Window* window, bool desktop, int scale, int colorBit
         return;
     const HMENU next = CreateMenu();
     const HMENU file = CreatePopupMenu();
-    append(file, WindowCommand::Open, L"Открыть &BAX\tCtrl+O");
+    append(file, WindowCommand::Open, L"&Открыть\tCtrl+O");
     const HMENU history = CreatePopupMenu();
     if (recent.empty())
         AppendMenuW(history, MF_STRING | MF_GRAYED, 0, L"Список пуст");
@@ -183,8 +183,10 @@ std::filesystem::path nativeChooseFile(SDL_Window* window, bool save) {
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = hwndFor(window);
-    dialog.lpstrTitle = save ? L"Сохранить PNG" : L"Открыть BAX";
-    dialog.lpstrFilter = save ? L"PNG (*.png)\0*.png\0" : L"TelaOS BAX (*.bax)\0*.bax\0";
+    dialog.lpstrTitle = save ? L"Сохранить PNG" : L"Открыть BAX или HTML";
+    dialog.lpstrFilter = save ? L"PNG (*.png)\0*.png\0"
+                              : L"BAX, HTML (*.bax;*.html;*.htm)\0*.bax;*.html;*.htm\0"
+                                L"HTML (*.html;*.htm)\0*.html;*.htm\0TelaOS BAX (*.bax)\0*.bax\0";
     dialog.lpstrFile = path.data();
     dialog.nMaxFile = static_cast<DWORD>(path.size());
     dialog.lpstrDefExt = save ? L"png" : L"bax";

@@ -86,6 +86,7 @@ int Core::render(const char* html) {
 #ifdef TELAOS_SIM
 void Core::relayout(const char* html) {
     const auto path = m_app.appPath();
+    const bool document = m_app.isHtmlDocument();
     P::String page = currentPageId();
     const int group = m_app.currentGroup();
     if (group >= 0 && group < m_app.groupsCount())
@@ -124,6 +125,7 @@ void Core::relayout(const char* html) {
     // Keep the store live while rebuilding templates, lists and their bindings.
     resetWidgets();
     m_app.setAppPath(path);
+    m_app.setHtmlDocument(document);
     ui_html_render_internal(html, false);
     if (!page.empty())
         showPage(page.c_str());

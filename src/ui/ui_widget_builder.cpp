@@ -62,6 +62,32 @@ namespace Defaults {
 
 P::String resolve_resource_path(const P::String& src) {
     if (src.empty()) return src;
+    if (g_core.app().isHtmlDocument()) {
+        // Only local files under the document directory. The host preview
+        // loader also checks that a symlink cannot escape that directory.
+        const auto file = std::string_view(src).substr(0, src.find_first_of("?#"));
+        const bool absolute = file.empty() || file.front() == '/' || file.find_first_of(":\\") != file.npos;
+        if (absolute)
+            return {};
+        P::String path = g_core.app().appPath();
+        const auto root = path.size();
+        for (size_t i = 0; i < file.size();) {
+            const auto slash = file.find('/', i);
+            const auto part = file.substr(i, slash - i);
+            if (part == "..") {
+                if (path.size() == root)
+                    return {};
+                path.resize(path.rfind('/'));
+            } else if (!part.empty() && part != ".") {
+                path += '/';
+                path.append(part.data(), part.size());
+            }
+            if (slash == file.npos)
+                break;
+            i = slash + 1;
+        }
+        return path;
+    }
     
     // Already absolute path (starts with / or A:)
     if (src[0] == '/' || (src.length() > 1 && src[1] == ':')) {
@@ -1382,14 +1408,17 @@ void create_input(const char *astart, const char *aend, const char *content, lv_
 #endif
     if (maxLength > 0) lv_textarea_set_max_length(ta, static_cast<uint32_t>(maxLength));
     
-    // Apply bgcolor: explicit or transparent
+    // Standalone HTML fields have a light surface independent of the watch theme.
+    const bool document = g_core.app().isHtmlDocument();
+    if (document) {
+        lv_obj_set_style_bg_color(ta, lv_color_hex(0xffffff), 0);
+        lv_obj_set_style_text_color(ta, lv_color_hex(0), 0);
+    }
     if (!bgcolorAttr.empty()) {
         uint32_t bgc = parse_color(bgcolorAttr.c_str());
         lv_obj_set_style_bg_color(ta, lv_color_hex(bgc), 0);
-        lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, 0);
-    } else {
-        lv_obj_set_style_bg_opa(ta, LV_OPA_TRANSP, 0);
     }
+    lv_obj_set_style_bg_opa(ta, document || !bgcolorAttr.empty() ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     
     // Apply text color
     if (!colorAttr.empty()) {

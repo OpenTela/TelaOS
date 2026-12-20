@@ -35,11 +35,12 @@ static int passed = 0, total = 0;
 
 // ============ Helpers ============
 
-static void render(const char* html) {
+static void render(const char* html, bool document = false) {
     LvglMock::reset();
     LvglMock::create_screen(480, 480);
     g_core.store().clear();
     g_core.initDynamicApp(nullptr);
+    g_core.app().setHtmlDocument(document);
     g_core.render(html);
 }
 
@@ -368,6 +369,18 @@ static bool loadWithLua(LuaEngine& engine, const char* html) {
 
 int main() {
     printf("=== HTML TAGS TESTS ===\n\n");
+
+    printf("Standalone HTML, followed by a BAX application:\n");
+    render(R"(<html><head><title>metadata</title><script>error('head')</script></head>
+              <body><app><state><var name="n" value="4"/></state>
+              <script>const s = '</scripture><p id="leak">leak</p>';</script>
+              <H1 ID=heading>Document</H1><p id="literal">Value {n}</p>
+              <script lang="lua">error('body')</script></app></body></html>)", true);
+    expectText("case-insensitive HTML", "heading", "Document");
+    expectText("literal braces", "literal", "Value {n}");
+    expectTrue("scripts and title are not rendered", !byId("leak") && !byText("metadata"), "metadata shown");
+    expectTrue("no application script", !g_core.scriptCode()[0], "script loaded");
+    expectTrue("no application state", g_core.stateCount() == 0, "state loaded");
 
     printf("Parsing: void elements and omitted end tags:\n");
     LuaEngine engine;

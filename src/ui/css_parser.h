@@ -208,7 +208,7 @@ public:
         uint32_t color = 0;
         uint8_t colorOpa = 255;
     };
-    Canvas canvas() const;
+    Canvas canvas(std::string_view htmlAttrs = {}, std::string_view bodyAttrs = {}) const;
 
     // A selector of the sheets looks at attribute `name` (class and id too): changing it may
     // change what applies

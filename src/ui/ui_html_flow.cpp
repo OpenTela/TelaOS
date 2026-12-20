@@ -312,8 +312,12 @@ struct TagRef {
 // "</name", any case
 const char* findRawClose(const char* p, const char* end, std::string_view name) {
     const size_t n = name.size() + 2;
-    for (; p + n <= end; ++p) {
-        if (p[0] == '<' && p[1] == '/' && sameNoCase(std::string_view(p + 2, name.size()), name)) return p;
+    for (; static_cast<size_t>(end - p) > n; ++p) {
+        if (p[0] != '<' || p[1] != '/')
+            continue;
+        const bool boundary = p[n] == '>' || p[n] == '/' || isspace(static_cast<unsigned char>(p[n]));
+        if (boundary && sameNoCase({p + 2, name.size()}, name))
+            return p;
     }
     return nullptr;
 }
@@ -405,7 +409,7 @@ const char* impliedClose(const char* p, const char* end, const char* name) {
     return end;
 }
 
-[[gnu::noinline]] bool readTag(const char* p, const char* end, TagRef& t) {
+bool readStart(const char* p, const char* end, TagRef& t) {
     t = TagRef{};
     t.src = p;
     const char* q = p + 1;
@@ -427,8 +431,15 @@ const char* impliedClose(const char* p, const char* end, const char* name) {
     }
     if (q >= end) return false;
     t.aend = q;
-    const bool selfClose = q > t.astart && *(q - 1) == '/';
     t.cstart = t.cend = t.next = q + 1;
+    return true;
+}
+
+[[gnu::noinline]] bool readTag(const char* p, const char* end, TagRef& t) {
+    if (!readStart(p, end, t))
+        return false;
+    const char* q = t.aend;
+    const bool selfClose = q > t.astart && *(q - 1) == '/';
     if (selfClose || isVoidName(t.name)) return true;
     const char* close = nullptr;
     if (isRawText(t.name)) {
@@ -602,7 +613,8 @@ TextLook lookFor(std::string_view n, int around) {
     // drawn at 18; h5, 13.28, at 14; h6, 10.72, at 12, the smallest there is
     if (n.size() == 2 && n[0] == 'h' && n[1] >= '1' && n[1] <= '6') {
         l.font = static_cast<int>(static_cast<float>(around) * kHeadingEm[n[1] - '1']);
-        l.color = n[1] == '1' ? kText : kH2;
+        if (!g_core.app().isHtmlDocument())
+            l.color = n[1] == '1' ? kText : kH2;
         l.bold = true;
     } else if (is(n, "dt")) l.color = kAccent;
     else if (is(n, "caption")) l.color = kDim, l.align = LV_TEXT_ALIGN_CENTER;
@@ -935,7 +947,7 @@ struct Action {
 void onActionClick(lv_event_t* e) {
     auto* a = static_cast<Action*>(lv_event_get_user_data(e));
     if (!a) return;
-    if (!a->onclick.empty()) {
+    if (!g_core.app().isHtmlDocument() && !a->onclick.empty()) {
         if (g_onclick_handler) g_onclick_handler(a->onclick.c_str());
         return;
     }
@@ -944,6 +956,8 @@ void onActionClick(lv_event_t* e) {
         if (lv_obj_t* target = g_core.get(a->href.c_str() + 1)) lv_obj_scroll_to_view_recursive(target, LV_ANIM_ON);
         return;
     }
+    if (g_core.app().isHtmlDocument())
+        return;  // A relative URL is never a TelaOS navigation command.
     if (a->href.find("://") != P::String::npos) {
         LOG_I(Log::UI, "html: external link not opened on the watch: %s", a->href.c_str());
         return;
@@ -983,8 +997,9 @@ bool rtlIn(const TagRef& t, lv_obj_t* parent) {
     if (has(t, "hidden")) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
     if (!is(t.name, "a")) makeClickable(o, "", attr(t, "onclick"));
 
-    const bool dynVis = vis.find('{') != P::String::npos;
-    const bool dynText = tplText && std::string_view(tplText).find('{') != std::string_view::npos;
+    const bool bindings = !g_core.app().isHtmlDocument();
+    const bool dynVis = bindings && vis.find('{') != P::String::npos;
+    const bool dynText = bindings && tplText && std::string_view(tplText).find('{') != std::string_view::npos;
     if (!id.empty() || dynVis || dynText) {
         if (id.empty()) id = autoId();
         ElementDesc ed;
@@ -1426,7 +1441,7 @@ void Seg::flush() {
 // Plain text: one wrapped label; {var} stays live through the TelaOS binding mechanism
 void Seg::asLabel() {
     P::String text = plainText();
-    const bool dyn = text.find('{') != P::String::npos;
+    const bool dyn = !g_core.app().isHtmlDocument() && text.find('{') != P::String::npos;
     P::String shown = dyn ? render_template(text.c_str()) : text;
     lv_obj_t* l = newTextLabel(box_, shown.c_str());
     applyLook(l, look_);
@@ -1507,7 +1522,9 @@ void Seg::asSpans() {
     // the font the spangroup ends up with
     decorate(sg);
     // Live {var} inside formatted text: spans are rebuilt from the element source on change
-    if (owner_ && memchr(owner_->cstart, '{', owner_->cend - owner_->cstart)) {
+    const bool dynamic = owner_ && !g_core.app().isHtmlDocument();
+    const bool live = dynamic && memchr(owner_->cstart, '{', owner_->cend - owner_->cstart);
+    if (live) {
         const P::String tpl(owner_->cstart, owner_->cend - owner_->cstart);
         const Ctx ctx = ctx_;
         auto fill = [sg, ctx](const P::String& rendered) {
@@ -1974,7 +1991,7 @@ void Seg::asWords() {
             const size_t endw = wordEnd(text, i);
             const P::String word = text.substr(i, endw - i);
             i = endw;
-            const bool live = word.find('{') != P::String::npos;
+            const bool live = !g_core.app().isHtmlDocument() && word.find('{') != P::String::npos;
             lv_obj_t* w = lv_label_create(row);  // a lone " " too: the gap between two links
             lv_label_set_text(w, live ? render_template(word.c_str()).c_str() : word.c_str());
             if (it.st.color != kInherit) lv_obj_set_style_text_color(w, lv_color_hex(it.st.color), LV_PART_MAIN);
@@ -3362,7 +3379,9 @@ bool isVoid(const char* tag) { return tag && isVoidName(tag); }
 
 bool isNestable(const char* tag) { return handles(tag) && !isVoidName(tag) && !isRawText(tag); }
 
-bool isHtmlInput(const char* astart, const char* aend) { return !getAttr(astart, aend, "type").empty(); }
+bool isHtmlInput(const char* astart, const char* aend) {
+    return g_core.app().isHtmlDocument() || !getAttr(astart, aend, "type").empty();
+}
 
 bool isHtmlTable(std::string_view attrs) {
     const UI::Attrs a(attrs);
@@ -3394,6 +3413,8 @@ void linkStylesheet(std::string_view rel, std::string_view href, std::string_vie
         return;
     }
     const P::String path = resolve_resource_path(P::String(href));
+    if (path.empty())
+        return;
     if (!LittleFS.exists(path.c_str())) {  // a browser leaves out a stylesheet that does not load
         LOG_W(Log::UI, "<link>: no file %s, left out", path.c_str());
         return;
@@ -3404,6 +3425,151 @@ void linkStylesheet(std::string_view rel, std::string_view href, std::string_vie
     f.close();
     UI::Css::instance().parse(css);
     LOG_I(Log::UI, "<link>: %s, %d bytes", path.c_str(), static_cast<int>(css.size()));
+}
+
+namespace {
+
+// HTML attribute names are case insensitive. Preserve values (including case
+// in filenames) and keep application event handlers and bindings out of HTML.
+void documentAttrs(P::String& out, std::string_view attrs) {
+    const UI::Attrs attributes(attrs);
+    size_t pos = 0;
+    std::string_view name, value;
+    while (attributes.next(pos, name, value)) {
+        const auto key = lower(P::String(name));
+        if (key.compare(0, 2, "on") == 0 || key == "bind")
+            continue;
+        out += ' ';
+        out += key;
+        if (value.data()) {
+            const char* after = name.data() + name.size();
+            out.append(after, attrs.data() + pos - after);
+        }
+    }
+}
+
+// Make a single pass over the document before layout. Styles in the head
+// apply to the body, even when html/head/body tags or their end tags are omitted.
+struct Document {
+    P::String htmlAttrs, bodyAttrs, content;
+};
+
+// Do not dispatch non-HTML elements to the application's widget builders.
+bool documentWrapper(std::string_view name) {
+    static constexpr const char* wrappers[] = {"head", "html", "body", "meta", "base", "switch", "slider",
+                                               "image", "markdown", "qr", "tabs", "tab", "list", "item",
+                                               "page", "group", "app", "ui", "state"};
+    for (const char* wrapper : wrappers) {
+        if (sameNoCase(name, wrapper))
+            return true;
+    }
+    return false;
+}
+
+[[gnu::noinline]] void readDocument(std::string_view text, Document& doc) {
+    if (text.substr(0, 3) == "\xEF\xBB\xBF")
+        text.remove_prefix(3);
+    const char* p = text.data();
+    const char* end = p + text.size();
+    doc.content.reserve(text.size());
+    while (p < end) {
+        if (*p != '<') {
+            doc.content += *p++;
+            continue;
+        }
+        if (commentAt(p, end)) {
+            p = skipComment(p, end);
+            continue;
+        }
+        const bool closing = end - p > 1 && p[1] == '/';
+        const bool declaration = end - p > 1 && (p[1] == '!' || p[1] == '?');
+        if (closing || declaration) {
+            const auto* gt = static_cast<const char*>(memchr(p, '>', end - p));
+            if (!gt)
+                break;
+            if (closing) {
+                const std::string_view name(p + 2, gt - p - 2);
+                const auto tag = name.substr(0, name.find_first_of(" \t\r\n"));
+                if (!documentWrapper(tag))
+                    doc.content.append(p, gt + 1 - p);
+            }
+            p = gt + 1;
+            continue;
+        }
+        TagRef t;
+        if (!readStart(p, end, t)) {
+            doc.content += "&lt;";
+            ++p;
+            continue;
+        }
+        p = t.next;
+        const auto name = std::string_view(t.name);
+        if (name == "html" || name == "body") {
+            documentAttrs(name == "html" ? doc.htmlAttrs : doc.bodyAttrs, rawAttrs(t));
+            continue;
+        }
+        if (documentWrapper(name))
+            continue;
+        if (name == "link") {
+            P::String attrs;
+            documentAttrs(attrs, rawAttrs(t));
+            t.astart = attrs.c_str();
+            t.aend = t.astart + attrs.size();
+            linkTag(t);
+            continue;
+        }
+        const bool raw = isRawText(name);
+        if (raw) {
+            const char* close = findRawClose(p, end, name);
+            t.cend = close ? close : end;
+            const auto* gt = close ? static_cast<const char*>(memchr(close, '>', end - close)) : nullptr;
+            p = gt ? gt + 1 : end;
+            if (name == "style")
+                parseStyleTag(t);
+            if (name == "script" || name == "title" || name == "style")
+                continue;
+        }
+        doc.content += '<';
+        doc.content += t.name.c_str();
+        documentAttrs(doc.content, rawAttrs(t));
+        doc.content += '>';
+        if (raw)
+            doc.content.append(t.cstart, p - t.cstart);
+    }
+}
+
+}  // namespace
+
+void renderDocument(const char* source, lv_obj_t* page) {
+    Document doc;
+    readDocument(source, doc);
+    const auto canvas = UI::Css::instance().canvas(doc.htmlAttrs, doc.bodyAttrs);
+    const uint32_t bg = canvas.hasBackground && canvas.backgroundOpa ? canvas.background : 0xffffff;
+    lv_obj_set_style_bg_color(page, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_opa(page, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(page, 0, 0);
+    lv_obj_add_flag(page, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(page, LV_DIR_VER);
+
+    lv_obj_t* root = newBox(page);
+    lv_obj_set_style_text_font(root, Font::get(UI::Font::SMALL), 0);
+    lv_obj_set_style_text_color(root, lv_color_hex(canvas.hasColor ? canvas.color : 0), 0);
+    const auto tag = [&](const char* name, const P::String& attrs) {
+        return refFrom(name, attrs.c_str(), attrs.c_str() + attrs.size(), doc.content.c_str());
+    };
+    const auto html = tag("html", doc.htmlAttrs);
+    applyGlobal(html, root);
+    Inside in(html);
+    lv_obj_t* body = newBox(root);
+    lv_obj_set_style_margin_top(body, kBodyPad, 0);
+    lv_obj_set_style_margin_bottom(body, kBodyPad, 0);
+    lv_obj_set_style_margin_left(body, kBodyPad, 0);
+    lv_obj_set_style_margin_right(body, kBodyPad, 0);
+    const auto content = tag("body", doc.bodyAttrs);
+    applyGlobal(content, body);
+    renderInto(content, body, Ctx{});
+    noteObj(root, body, 0, 0);
+    collapse(root);
 }
 
 void create(const char* tag, const char* astart, const char* aend, const char* content, lv_obj_t* parent) {

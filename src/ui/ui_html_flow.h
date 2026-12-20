@@ -21,6 +21,8 @@ namespace HtmlFlow {
 
 // Tag is rendered by this layer (lower-case name)
 bool handles(const char* tag);
+// A standalone HTML file uses the document's own head, body and styles.
+void renderDocument(const char* source, lv_obj_t* page);
 // No closing tag: br, hr, img, wbr, col, source, track, area, embed, meta, link, base...
 bool isVoid(const char* tag);
 // May contain itself (div-like): needs a depth-aware closing tag search

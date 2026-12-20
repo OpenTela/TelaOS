@@ -1063,6 +1063,8 @@ void ui_set_state(const char *name, const char *value) {
 // Render template: replace {var} with state values
 // Supports dotted paths {player.x} and array access {items[0]}
 P::String render_template(const char *tpl) {
+    if (g_core.app().isHtmlDocument())
+        return P::String(tpl);
     P::String result;
     const std::string_view text(tpl);
     size_t i = 0;
@@ -2083,7 +2085,7 @@ void parse_children(const char *html, int len, lv_obj_t *parent) {
     using UI::TagReader;
     std::string_view page(html, static_cast<size_t>(len));
     P::String expanded;
-    if (needsExpansion(page)) {
+    if (!g_core.app().isHtmlDocument() && needsExpansion(page)) {
         expanded = preprocess_html(html, len);
         page = expanded;
         LOG_D(Log::UI, "preprocess: %d -> %d bytes", len, (int)expanded.size());
@@ -2148,6 +2150,21 @@ int ui_html_render_internal(const char *html, bool initializeState) {
     
     HtmlFlow::reset();  // a new app: the HTML layer forgets the previous one's objects
     UI::Dom::begin();   // ...and the tree its script sees is built anew
+
+    // Ordinary HTML has no application state, timers, Lua or BAX pages.
+    // In particular, never pass a document's <script> to parse_head().
+    if (g_core.app().isHtmlDocument()) {
+        UI::Css::instance().clear();
+        lv_obj_t* page = createPageObj(get_screen());
+        g_core.app().pushPage("main", page);
+        g_core.app().addPage("main", page);
+        UI::Dom::element(page, "page", " id=\"main\"");
+        HtmlFlow::renderDocument(html, page);
+        UI::Dom::end();
+        g_core.app().applyZIndex();
+        ui_show_page_internal("main");
+        return static_cast<int>(g_core.app().elements.size());
+    }
     
     // Pass 0: Parse <head>/<app> sections
     LOG_D(Log::UI, "render_internal: parse_head...");

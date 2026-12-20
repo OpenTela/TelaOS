@@ -268,6 +268,11 @@ if(BUILD_TESTING)
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_desktop.cmake")
     set_tests_properties(simulator_desktop PROPERTIES TIMEOUT 60)
     if(TELAOS_DIR STREQUAL TELAOS_DEFAULT)
+      add_test(NAME simulator_html_document COMMAND "${CMAKE_COMMAND}"
+        "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/html-tests"
+        "-DNATIVE_RUNTIME=${TELA_SIM_NATIVE_RUNTIME}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_html_document.cmake")
+      set_tests_properties(simulator_html_document PROPERTIES TIMEOUT 60)
       add_test(NAME simulator_keyboard COMMAND "${CMAKE_COMMAND}"
         "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/keyboard-tests"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_keyboard.cmake")

@@ -82,42 +82,6 @@ bool isNameChar(char c) {
 
 // ============ Attributes in raw start-tag text ============
 
-// Calls f(name, value) for each attribute of ` id="a" class='b c' checked type=text /` until f
-// returns true; a valueless attribute has "" for its value
-template <typename F>
-void forEachAttr(std::string_view attrs, F f) {
-    const size_t n = attrs.size();
-    size_t i = 0;
-    while (i < n) {
-        while (i < n && (isSpace(attrs[i]) || attrs[i] == '/')) ++i;
-        if (i >= n) break;
-        const size_t ns = i;
-        while (i < n && !isSpace(attrs[i]) && attrs[i] != '=' && attrs[i] != '/' && attrs[i] != '>') ++i;
-        const std::string_view name = attrs.substr(ns, i - ns);
-        while (i < n && isSpace(attrs[i])) ++i;
-        std::string_view value;
-        if (i < n && attrs[i] == '=') {
-            ++i;
-            while (i < n && isSpace(attrs[i])) ++i;
-            if (i < n && (attrs[i] == '"' || attrs[i] == '\'')) {
-                const char q = attrs[i++];
-                const size_t vs = i;
-                while (i < n && attrs[i] != q) ++i;
-                value = attrs.substr(vs, i - vs);
-                if (i < n) ++i;
-            } else {
-                const size_t vs = i;
-                while (i < n && !isSpace(attrs[i]) && attrs[i] != '>') ++i;
-                value = attrs.substr(vs, i - vs);
-            }
-        }
-        if (name.empty()) {  // a stray '=' or '>': step over it
-            ++i;
-            continue;
-        }
-        if (f(name, value)) return;
-    }
-}
 
 // `word` is one of the space-separated names in `list`
 bool hasWord(std::string_view list, std::string_view word) {
@@ -1106,14 +1070,16 @@ P::String Css::trim(std::string_view s) {
 }
 
 bool Css::findAttr(std::string_view attrs, std::string_view name, std::string_view& value) {
-    bool found = false;
-    forEachAttr(attrs, [&](std::string_view n, std::string_view v) {
-        if (!equalsNoCase(n, name)) return false;
-        value = v;
-        found = true;
-        return true;  // the first one counts, as in HTML
-    });
-    return found;
+    const Attrs attributes(attrs);
+    size_t pos = 0;
+    std::string_view key, current;
+    while (attributes.next(pos, key, current)) {
+        if (equalsNoCase(key, name)) {
+            value = current;
+            return true;  // the first one counts, as in HTML
+        }
+    }
+    return false;
 }
 
 P::Array<CssDecl> Css::declarations(std::string_view block) { return parseDecls(block); }
@@ -1284,15 +1250,25 @@ P::Array<CssDecl> Css::customProperties(const CssElement& el) const {
     return own;
 }
 
-Css::Canvas Css::canvas() const {
+Css::Canvas Css::canvas(std::string_view htmlAttrs, std::string_view bodyAttrs) const {
     Canvas out;
-    if (m_rules.empty())
+    if (m_rules.empty() && htmlAttrs.empty() && bodyAttrs.empty())
         return out;
+    const auto attributes = [](CssElement& el, std::string_view attrs) {
+        el.attrs = attrs;
+        std::string_view style;
+        findAttr(attrs, "id", el.id);
+        findAttr(attrs, "class", el.classes);
+        findAttr(attrs, "style", style);
+        return style;
+    };
     CssElement html;
     html.tag = "html";
     html.root = true;
+    const auto htmlStyle = attributes(html, htmlAttrs);
     CssElement body;
     body.tag = "body";
+    const auto bodyStyle = attributes(body, bodyAttrs);
     static const P::Array<CssElement> kNone;
     static const P::Array<P::Array<CssDecl>> kNoCustom;
     P::Array<CssElement> above;  // body's ancestor: html, whose custom properties are :root's
@@ -1301,8 +1277,8 @@ Css::Canvas Css::canvas() const {
     const auto asIs = [](P::Array<CssStateDecls> groups) {
         return groups.empty() || groups[0].state != 0 ? P::Array<CssDecl>{} : std::move(groups[0].decls);
     };
-    const P::Array<CssDecl> ofHtml = asIs(cascadeIn(html, {}, kNone, -1, kNoCustom, true));
-    const P::Array<CssDecl> ofBody = asIs(cascadeIn(body, {}, above, 0, aboveCustom, true));
+    const P::Array<CssDecl> ofHtml = asIs(cascadeIn(html, htmlStyle, kNone, -1, kNoCustom, true));
+    const P::Array<CssDecl> ofBody = asIs(cascadeIn(body, bodyStyle, above, 0, aboveCustom, true));
     // In cascade order, one per property: of background and background-color the later one wins
     const auto background = [](const P::Array<CssDecl>& decls, CssColor& c) {
         bool found = false;

@@ -65,30 +65,59 @@ TagId tagId(std::string_view name) {
 
 P::String Attrs::get(const char* name) const { return XmlUtils::getAttr(begin(), end(), name); }
 
+bool Attrs::next(size_t& pos, std::string_view& name, std::string_view& value) const {
+    const auto s = text_;
+    const size_t n = s.size();
+    while (pos < n) {
+        while (pos < n && (isSpace(s[pos]) || s[pos] == '/'))
+            ++pos;
+        const size_t first = pos;
+        while (pos < n && !isSpace(s[pos]) && s[pos] != '=' && s[pos] != '/' && s[pos] != '>')
+            ++pos;
+        if (pos == first) {
+            if (pos < n)
+                ++pos;
+            continue;
+        }
+        name = s.substr(first, pos - first);
+        value = {};
+        while (pos < n && isSpace(s[pos]))
+            ++pos;
+        if (pos == n || s[pos] != '=')
+            return true;
+        ++pos;
+        while (pos < n && isSpace(s[pos]))
+            ++pos;
+        if (pos < n && (s[pos] == '"' || s[pos] == '\'')) {
+            const char quote = s[pos++];
+            const size_t start = pos;
+            while (pos < n && s[pos] != quote)
+                ++pos;
+            value = s.substr(start, pos - start);
+            if (pos < n)
+                ++pos;
+        } else {
+            const size_t start = pos;
+            while (pos < n && !isSpace(s[pos]) && s[pos] != '>')
+                ++pos;
+            value = s.substr(start, pos - start);
+        }
+        return true;
+    }
+    return false;
+}
+
 bool Attrs::has(std::string_view name) const {
-    const std::string_view s = text_;
-    size_t p = 0;
-    while (p < s.size()) {
-        while (p < s.size() && (isSpace(s[p]) || s[p] == '/')) ++p;
-        const size_t start = p;
-        while (p < s.size() && s[p] != '=' && !isSpace(s[p]) && s[p] != '/') ++p;
-        if (p - start == name.size() && !name.empty()) {
-            bool same = true;
-            for (size_t i = 0; i < name.size() && same; ++i) same = lowerAscii(s[start + i]) == lowerAscii(name[i]);
-            if (same) return true;
-        }
-        while (p < s.size() && isSpace(s[p])) ++p;
-        if (p < s.size() && s[p] == '=') {  // pass over the value
-            ++p;
-            while (p < s.size() && isSpace(s[p])) ++p;
-            if (p < s.size() && (s[p] == '"' || s[p] == '\'')) {
-                const char quote = s[p++];
-                while (p < s.size() && s[p] != quote) ++p;
-                if (p < s.size()) ++p;
-            } else {
-                while (p < s.size() && !isSpace(s[p])) ++p;
-            }
-        }
+    size_t pos = 0;
+    std::string_view key, value;
+    while (next(pos, key, value)) {
+        if (key.size() != name.size())
+            continue;
+        bool same = true;
+        for (size_t i = 0; i < name.size() && same; ++i)
+            same = lowerAscii(key[i]) == lowerAscii(name[i]);
+        if (same)
+            return true;
     }
     return false;
 }

@@ -222,9 +222,9 @@ bool Desktop::open(const std::filesystem::path& path) {
     }
     std::error_code ec;
     const auto canonical = std::filesystem::canonical(path, ec);
-    currentBax_ = ec ? path : canonical;
-    std::erase(recent_, currentBax_);
-    recent_.insert(recent_.begin(), currentBax_);
+    currentFile_ = ec ? path : canonical;
+    std::erase(recent_, currentFile_);
+    recent_.insert(recent_.begin(), currentFile_);
     if (recent_.size() > maxRecent)
         recent_.resize(maxRecent);
     save();
@@ -373,8 +373,8 @@ bool Desktop::pumpActions() {
                 continue;
             }
             case WindowCommand::Reload:
-                if (!currentBax_.empty())
-                    open(currentBax_);
+                if (!currentFile_.empty())
+                    open(currentFile_);
                 continue;
             case WindowCommand::Recent: {
                 const bool hasRecentPath = action.value >= 0 && static_cast<size_t>(action.value) < recent_.size();

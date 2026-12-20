@@ -25,7 +25,7 @@ private:
     ScrollController scroll_;
     PanelConfig board_;
     std::filesystem::path settings_;
-    std::filesystem::path currentBax_;
+    std::filesystem::path currentFile_;
     bool desktop_ = true;
     bool smoothing_ = true;
     bool allowEmbeddedIcons_ = true;

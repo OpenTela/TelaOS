@@ -63,7 +63,7 @@ struct Options {
     fs::path out_dir = "shots";
     fs::path data_dir;
     fs::path profile_dir;
-    fs::path open_bax;
+    fs::path open_file;
     std::vector<fs::path> extra_data;  // test fixtures flashed on top of data/
     std::vector<fs::path> scripts;
     std::vector<std::string> runs;
@@ -127,7 +127,7 @@ bool parseArgs(const std::vector<std::string>& args, Options& o) {
         else if (a == "--out")
             o.out_dir = Sim::hostPath(v);
         else if (a == "--open" && !v.empty())
-            o.open_bax = Sim::hostPath(v);
+            o.open_file = Sim::hostPath(v);
         else if (a == "--desktop-scale") {
             const char* end = v.data() + v.size();
             const auto scale = std::from_chars(v.data(), end, o.desktop_scale);
@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
 #ifdef TELA_LAUNCHER_ICON_SOURCE
                     "--no-embedded-icons | "
 #endif
-                    "--no-font-smoothing | --open <file.bax> | --desktop-scale <percent> | --color-depth <16"
+                    "--no-font-smoothing | --open <file.bax|file.html|file.htm> | --desktop-scale <percent> | --color-depth <16"
 #ifdef TELA_SUPPORT_32BPP
                     "|32"
 #endif
@@ -355,12 +355,12 @@ int main(int argc, char** argv) {
     }
     if (!SimStorage::healthy())
         return 1;
-    if (!opt.open_bax.empty()) {
+    if (!opt.open_file.empty()) {
         if (has_window) {
-            desktop.open(opt.open_bax);
+            desktop.open(opt.open_file);
         } else {
             std::string message;
-            if (!SimPreview::open(opt.open_bax, message)) {
+            if (!SimPreview::open(opt.open_file, message)) {
                 std::fprintf(stderr, "[sim] %s\n", message.c_str());
                 return 1;
             }

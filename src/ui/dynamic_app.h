@@ -87,6 +87,8 @@ public:
     const P::String& appOsRequirement() const { return app_os_requirement; }
     const P::String& defaultPage()      const { return ui_default_page; }
     bool             appReadonly()      const { return app_readonly; }
+    bool isHtmlDocument() const { return html_document; }
+    void setHtmlDocument(bool enabled) { html_document = enabled; }
     void setAppPath(const P::String& p)           { app_path = p; }
     void setAppVersion(const P::String& v)        { app_version = v; }
     void setAppIcon(const P::String& icon)        { app_icon = icon; }
@@ -145,6 +147,7 @@ private:
     P::String app_path;
     P::String ui_default_page;
     bool      app_readonly   = false;
+    bool      html_document  = false;
     // Resource paths
     P::Array<P::String> iconPaths;
     P::Array<P::String> imagePaths;

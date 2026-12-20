@@ -714,8 +714,8 @@ std::filesystem::path Window::chooseFile(bool save) const {
     if (pipe(channel) != 0)
         return {};
     const char* args[] = {
-        "zenity", "--file-selection", save ? "--title=Сохранить снимок" : "--title=Открыть BAX",
-        save ? "--file-filter=PNG | *.png" : "--file-filter=TelaOS BAX | *.bax *.BAX",
+        "zenity", "--file-selection", save ? "--title=Сохранить снимок" : "--title=Открыть BAX или HTML",
+        save ? "--file-filter=PNG | *.png" : "--file-filter=BAX, HTML | *.bax *.BAX *.html *.HTML *.htm *.HTM",
         save ? "--save" : nullptr, save ? "--confirm-overwrite" : nullptr, nullptr,
     };
     posix_spawn_file_actions_t actions;
@@ -729,7 +729,7 @@ std::filesystem::path Window::chooseFile(bool save) const {
     ::close(channel[1]);
     if (started != 0) {
         ::close(channel[0]);
-        report("File dialogs require Zenity. To open BAX, use --open FILE.bax or drop the file on the window.");
+        report("File dialogs require Zenity. Use --open FILE or drop a BAX or HTML file on the window.");
         return {};
     }
     std::string file;

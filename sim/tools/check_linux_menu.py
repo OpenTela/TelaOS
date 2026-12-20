@@ -164,7 +164,7 @@ def exercise(exe, root):
             xdo("key", "--clearmodifiers", "Escape")
             wait_for(lambda: focus_title() == "TelaOS Sim", "statistics closed")
             xdo("windowfocus", hwnd, "key", "--clearmodifiers", "ctrl+o")
-            file_dialog("Открыть BAX", path)
+            file_dialog("Открыть BAX или HTML", path)
             wait_for(lambda: read_settings(settings).has_option("recent", "file1"), "BAX recorded in recent files")
             view(0)  # The heading leaves the popup open.
             view_row(1)  # Board mode.

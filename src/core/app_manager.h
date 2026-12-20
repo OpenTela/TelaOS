@@ -50,7 +50,8 @@ public:
     bool launch(const P::String& name);
 #ifdef TELAOS_SIM
 #define TELA_APP_PREVIEW 1
-    bool launchPreview(const P::String& path);
+#define TELA_HTML_DOCUMENT 1
+    bool launchPreview(const P::String& path, bool htmlDocument = false);
 #define TELA_APP_RELAYOUT 1
     void relayout(const char* html);
 #define TELA_PAGE_INPUT 1
@@ -74,7 +75,7 @@ private:
     void preloadIcons();
     void printAppList();
     void showLauncher();
-    bool loadApp(const P::String& path);
+    bool loadApp(const P::String& path, bool htmlDocument = false);
     bool launchNative(NativeApp* app);
     
     // In PSRAM, with the icons. A std::vector is malloc's, and malloc puts what is under 4 KB in

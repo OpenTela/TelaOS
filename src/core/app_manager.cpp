@@ -720,7 +720,7 @@ void Manager::relayout(const char* html) {
 #endif
 
 #ifdef TELA_APP_PREVIEW
-bool Manager::launchPreview(const P::String& path) {
+bool Manager::launchPreview(const P::String& path, bool htmlDocument) {
     if (!LittleFS.exists(path.c_str()))
         return false;
     m_pendingLaunch.clear();
@@ -731,7 +731,7 @@ bool Manager::launchPreview(const P::String& path) {
         m_currentNative = nullptr;
     }
     m_currentAppTitle = "Preview";
-    return loadApp(path);
+    return loadApp(path, htmlDocument);
 }
 #endif
 
@@ -763,7 +763,7 @@ bool Manager::launchNative(NativeApp* app) {
     return true;
 }
 
-bool Manager::loadApp(const P::String& path) {
+bool Manager::loadApp(const P::String& path, bool htmlDocument) {
     LOG_I(Log::APP, "Loading: %s", path.c_str());
     s_appState = AppState::TRANSITIONING;
     
@@ -803,6 +803,7 @@ bool Manager::loadApp(const P::String& path) {
 
     P::String appDir(path.data(), path.rfind('/'));
     g_core.initDynamicApp(appDir.c_str());
+    g_core.app().setHtmlDocument(htmlDocument);
 
     int count = g_core.render(html.c_str());
     LOG_D(Log::APP, "Rendered %d elements", count);

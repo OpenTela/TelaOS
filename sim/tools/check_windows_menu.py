@@ -182,7 +182,7 @@ def dialog():
 
 
 def choose_file(path):
-    expected = "Сохранить PNG" if path.suffix == ".png" else "Открыть BAX"
+    expected = "Сохранить PNG" if path.suffix == ".png" else "Открыть BAX или HTML"
     dlg = wait(lambda: next((hwnd for hwnd in windows() if label(hwnd) == expected and is_visible(hwnd)), None),
                "native file dialog")
     edits = [(get_id(hwnd), hwnd) for hwnd in windows(dlg) if label(hwnd, class_name) == "Edit"]
