@@ -17,7 +17,8 @@ endfunction()
 foreach(size 240x240 480x480)
   run_browser("${size}" first [=[
     expect @one::heading "TelaOS Web"; tap @one::help; wait 300;
-    expect @one::heading "Как пользоваться"; tap @star; wait 250; tap @saved; wait 250;
+    expect @one::heading "Как пользоваться"; expect @tab1 "Справка";
+    tap @star; wait 250; expect @marked :visible; tap @saved; wait 250;
     expect @list::row1 "Как пользоваться"; tap @tab2; wait 250; expect @two :visible;
     expect @one :hidden; tap @tab1; wait 250; expect @one::heading "Как пользоваться";
     tap @back; wait 300; expect @one::heading "TelaOS Web"; tap @forward; wait 300;
@@ -25,7 +26,23 @@ foreach(size 240x240 480x480)
   ]=])
   run_browser("${size}" reopen [=[
     tap @saved; wait 250; expect @list::row1 "Как пользоваться"; tap @list::row1; wait 300;
-    expect @one::heading "Как пользоваться"; tap @star; wait 250; tap @saved; wait 250;
-    expect @list::empty "Список пуст"
+    expect @one::heading "Как пользоваться"; expect @tab1 "Справка";
+    tap @marked; wait 250; expect @star :visible; tap @saved; wait 250;
+    expect @list::empty "Список пуст"; tap @back; wait 250; tap @reload; wait 300;
+    expect @one::heading "Как пользоваться"; tap @home; wait 300;
+    expect @one::heading "TelaOS Web"; tap @recent; wait 250;
+    expect @list::row1 "Начальная страница"
   ]=])
 endforeach()
+
+# Rebuilding the window must resize the browser controls before restoring the tabs.
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
+    "${SIMULATOR}" --ephemeral --screen 480x480 --run "> app launch web"
+    --run "wait 650; mode desktop; wait 400; tap @one::help; wait 450; expect @tab1 Справка; tap @tab2; wait 300; mode device; wait 450; expect @two :visible; expect @one :hidden; tap @tab1; wait 250; expect @one::heading \"Как пользоваться\"; tap @home; wait 300; expect @one::heading \"TelaOS Web\"; quit"
+    --out "${root}/modes"
+  RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_VARIABLE err TIMEOUT 25
+)
+if(NOT status STREQUAL "0")
+  message(FATAL_ERROR "browser display modes (${status})\n${log}\n${err}")
+endif()

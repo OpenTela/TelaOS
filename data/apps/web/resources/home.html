@@ -1,14 +1,30 @@
 <!doctype html>
 <html lang="ru"><head><title>TelaOS Web</title>
 <style>
-body { background:#f1f6fa; color:#13253b; margin:0; padding:12px; }
-h2 { color:#145f57; margin:0 0 8px; }
-p { margin:8px 0; font-size:14px; }
-a { color:#135aaa; }
+body { background:#fff; color:#172d56; margin:0; padding:0; text-align:center; }
+.art { margin:42px auto 0; width:360px; display:flex; flex-direction:row; gap:0; }
+.small { display:none; }
+h1 { margin:4px 0 24px; font-size:32px; text-align:center; }
+p { margin:0 auto 10px; padding:11px 0; width:212px; background:#edf3ff; border-radius:14px; font-size:16px; text-align:center; }
+a { color:#274fc7; text-decoration:none; }
+#example { background:#e4f8f6; }
+#example a { color:#00776f; }
+@media (max-width:359px), (max-height:319px) {
+  .art { display:none; }
+  .small { display:block; margin:12px auto 0; width:180px; }
+  h1 { margin:0 0 12px; font-size:22px; }
+  p { margin:0 auto 6px; padding:6px 0; width:182px; font-size:14px; }
+}
+@media (max-height:180px) {
+  .small { margin:2px auto 0; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  p { padding:3px 0; margin:0 auto 3px; }
+}
 </style></head>
 <body>
-<h2 id="heading">TelaOS Web</h2>
-<p>Введите адрес сайта и нажмите OK.</p>
+<div class="art"><img src="sky1.png" width="90" height="128"><img src="sky2.png" width="90" height="128"><img src="sky3.png" width="90" height="128"><img src="sky4.png" width="90" height="128"></div>
+<div class="small"><img src="mini.png" width="180" height="64"></div>
+<h1 id="heading">TelaOS Web</h1>
 <p id="help"><a href="help.html">Как пользоваться</a></p>
 <p id="example"><a href="https://example.org/">example.org</a></p>
 </body></html>

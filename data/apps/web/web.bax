@@ -1,30 +1,85 @@
-<app title="Web" version="1.0">
+<app title="Web" version="1.1">
   <state>
     <string name="address" default=""/>
   </state>
   <style>
-    #url { padding:2px 6px; font-size:14px; color:#13253b; background-color:#f1f6fa; }
+    button { padding:0; border:0; border-radius:10px; background-color:#ffffff; }
+    #url { padding:7px 12px; border:0; border-radius:18px; font-size:14px; color:#152b51; background-color:#eff3fc; }
+    #go, #stop { border-radius:50%; }
+    @media (max-height:319px) { #url { padding:4px 10px; } }
   </style>
   <ui default="/main">
-    <page id="main" bgcolor="#13253b">
-      <webview id="one" src="home.html" x="0" y="23%" w="100%" h="64%" network="true" javascript="true" lang="ru"/>
-      <webview id="two" src="home.html" x="0" y="23%" w="100%" h="64%" network="true" javascript="true" lang="ru" hidden/>
-      <webview id="list" x="0" y="23%" w="100%" h="64%" javascript="false" hidden/>
-      <button id="tab1" x="2%" y="1%" w="12%" h="9%" bgcolor="#28706a" color="#ffffff" font="14" onclick="selectTab(1)">1</button>
-      <button id="tab2" x="15%" y="1%" w="12%" h="9%" bgcolor="#293e56" color="#ffffff" font="14" onclick="selectTab(2)">2</button>
-      <button id="recent" x="29%" y="1%" w="33%" h="9%" bgcolor="#293e56" color="#ffffff" font="14" onclick="library('recent')">История</button>
-      <button id="saved" x="63%" y="1%" w="35%" h="9%" bgcolor="#293e56" color="#ffffff" font="14" onclick="library('saved')">Закладки</button>
-      <input id="url" x="2%" y="11%" w="77%" h="11%" font="14" bind="address" placeholder="Адрес сайта" data-keyboard="default" onenter="go"/>
-      <button id="go" x="80%" y="11%" w="18%" h="11%" bgcolor="#92ead2" color="#102b37" font="14" onclick="go">OK</button>
-      <button id="back" x="2%" y="88%" w="11%" h="11%" bgcolor="#293e56" font="14" color="#ffffff" onclick="move('back')">&lt;</button>
-      <button id="forward" x="14%" y="88%" w="11%" h="11%" bgcolor="#293e56" font="14" color="#ffffff" onclick="move('forward')">&gt;</button>
-      <button id="home" x="26%" y="88%" w="27%" h="11%" bgcolor="#293e56" color="#ffffff" font="14" onclick="home">Домой</button>
-      <button id="star" x="54%" y="88%" w="44%" h="11%" bgcolor="#28706a" color="#ffffff" font="14" onclick="bookmark">+ Закладка</button>
+    <page id="main" bgcolor="#ffffff">
+      <webview id="one" src="home.html" x="0" y="0" w="100%" h="100%" network="true" javascript="true" lang="ru"/>
+      <webview id="two" src="home.html" x="0" y="0" w="100%" h="100%" network="true" javascript="true" lang="ru" hidden/>
+      <webview id="list" x="0" y="0" w="100%" h="100%" javascript="false" hidden/>
+      <label id="strip" x="0" y="0" w="100%" h="38" bgcolor="#dfe8fb"> </label>
+      <button id="tab1" x="0" y="0" font="14" icon="orbit.png" iconsize="18" onclick="selectTab(1)">Новая вкладка</button>
+      <button id="tab2" x="0" y="0" font="14" icon="orbit.png" iconsize="18" onclick="selectTab(2)">Новая вкладка</button>
+      <button id="recent" x="0" y="0" icon="recent.png" iconsize="20" onclick="library('recent')"/>
+      <button id="saved" x="0" y="0" icon="saved.png" iconsize="20" onclick="library('saved')"/>
+      <label id="seam" x="0" y="0" w="100%" h="8" bgcolor="#ffffff"> </label>
+      <button id="back" x="0" y="0" icon="back.png" iconsize="20" onclick="move('back')"/>
+      <button id="forward" x="0" y="0" icon="forward.png" iconsize="20" onclick="move('forward')"/>
+      <button id="reload" x="0" y="0" icon="reload.png" iconsize="20" onclick="move('reload')"/>
+      <button id="home" x="0" y="0" icon="home.png" iconsize="20" onclick="home"/>
+      <input id="url" x="0" y="0" font="14" bind="address" placeholder="Адрес сайта" data-keyboard="default" onenter="go"/>
+      <button id="star" x="0" y="0" icon="star.png" iconsize="20" onclick="bookmark"/>
+      <button id="marked" x="0" y="0" icon="marked.png" iconsize="20" onclick="bookmark" hidden/>
+      <button id="go" x="0" y="0" bgcolor="#345df0" icon="go.png" iconsize="20" onclick="go"/>
+      <button id="stop" x="0" y="0" bgcolor="#e45461" icon="stop.png" iconsize="20" onclick="go" hidden/>
+      <label id="line" x="0" y="0" w="100%" h="1" bgcolor="#e1e9fa"> </label>
+      <label id="notice" x="0" y="0" w="100%" h="26" color="#96203a" bgcolor="#ffe3e9" font="14" text-align="center center" hidden>Ошибка</label>
     </page>
   </ui>
   <script>
     local tabs = {"one", "two"}
+    local tw
+    local function layout()
+      local w, h = tonumber(getAttr("one", "w")), tonumber(getAttr("one", "h"))
+      local compact = w < 400
+      local small = h < 320
+      local strip = small and 32 or 40
+      local nav = small and 36 or 48
+      local top = strip + nav
+      local bottom = compact and (small and 34 or 44) or 0
+      local side = small and 28 or 34
+      tw = math.min(200, (w - side*2 - 18)//2)
+      local function place(id, x, y, width, height)
+        setAttr(id, "x", x)
+        setAttr(id, "y", y)
+        setAttr(id, "w", width)
+        setAttr(id, "h", height)
+      end
+      for _, id in ipairs({"one", "two", "list"}) do
+        place(id, 0, top, w, h - top - bottom)
+      end
+      place("strip", 0, 0, w, strip)
+      place("tab1", 6, 5, tw, strip+2)
+      place("tab2", tw+9, 5, tw, strip+2)
+      place("recent", w-side*2-4, (strip-side)//2, side, side)
+      place("saved", w-side-4, (strip-side)//2, side, side)
+      place("seam", 0, strip, w, 9)
+      local cell = compact and w//4 or math.min(38, w//12)
+      local row = compact and h-bottom or strip
+      for i, id in ipairs({"back", "forward", "reload", "home"}) do
+        place(id, (i-1)*cell + (compact and 0 or 4), row, cell, compact and bottom or nav)
+      end
+      local left = compact and 6 or 4*cell + 8
+      local y = strip + (nav-side)//2
+      place("url", left, y, w-left-2*side-14, side)
+      for _, id in ipairs({"star", "marked"}) do
+        place(id, w-side*2-10, y, side, side)
+      end
+      for _, id in ipairs({"go", "stop"}) do
+        place(id, w-side-6, y, side, side)
+      end
+      place("line", 0, top-1, w, 1)
+      place("notice", 0, top, w, 26)
+    end
+    layout()
     local active, panel = 1, nil
+    local pending = {}
     local recent, saved, rows = {}, {}, {}
     local file = "/apps/web/bookmarks.yaml"
     local data = YAML.load(file)
@@ -44,22 +99,50 @@
       if url == "help.html" then return "Как пользоваться" end
       return url
     end
+    local function notice(text)
+      setAttr("notice", "text", text)
+      setAttr("notice", "visible", "true")
+    end
+    local function address(url)
+      if url == "home.html" then return "" end
+      if url == "help.html" then return "tela://help" end
+      return url
+    end
+    local function tabName(page)
+      if page.loading then return tw < 135 and "Ждём" or "Загрузка" end
+      if page.url == "home.html" or page.url == "" then return tw < 135 and "Старт" or "Новая вкладка" end
+      if page.url == "help.html" then return "Справка" end
+      local text = page.title
+      if not text or text == "" then text = page.url:match("://([^/]+)") or page.url end
+      text = text:gsub("%s+", " ")
+      local length = math.max(3, (tw - 30)//9)
+      if not utf8.len(text) then return "Web" end
+      local cut = utf8.offset(text, length+1)
+      if cut then return text:sub(1, utf8.offset(text, length)-1) .. "…" end
+      return text
+    end
     local function show()
+      setAttr("notice", "visible", "false")
       for i, id in ipairs(tabs) do
         setAttr(id, "visible", tostring(not panel and i == active))
-        setAttr("tab" .. i, "bgcolor", i == active and "#28706a" or "#293e56")
+        local tab = "tab" .. i
+        setAttr(tab, "text", tabName(webview.info(id)))
+        setAttr(tab, "bgcolor", i == active and "#ffffff" or "#dfe8fb")
+        setAttr(tab, "color", i == active and "#142751" or "#425574")
       end
       setAttr("list", "visible", tostring(panel ~= nil))
       for _, id in ipairs({"recent", "saved"}) do
-        setAttr(id, "bgcolor", panel == id and "#28706a" or "#293e56")
+        setAttr(id, "bgcolor", panel == id and "#ffffff" or "#dfe8fb")
       end
       local page = webview.info(tabs[active])
       local url = page.url
-      state.address = url == "home.html" and "" or url
-      setAttr("star", "text", index(saved, url) and "- Закладка" or "+ Закладка")
-      setAttr("go", "text", page.loading and "Стоп" or "OK")
-      setAttr("back", "color", (panel or page.canGoBack) and "#ffffff" or "#8092a7")
-      setAttr("forward", "color", page.canGoForward and "#ffffff" or "#8092a7")
+      state.address = pending[active] or address(url)
+      local marked = index(saved, url) ~= nil
+      setAttr("star", "visible", tostring(not marked))
+      setAttr("marked", "visible", tostring(marked))
+      setAttr("go", "visible", tostring(not page.loading))
+      setAttr("stop", "visible", tostring(page.loading))
+      setAttr("line", "bgcolor", page.loading and "#345df0" or "#e1e9fa")
     end
     function selectTab(n)
       active, panel = n, nil
@@ -68,22 +151,24 @@
     local function load(url)
       panel = nil
       if not webview.load(tabs[active], url) then
-        setAttr("star", "text", "Нет адреса")
+        notice("Нет адреса")
         return
       end
       show()
-      state.address = url == "home.html" and "" or url
+      state.address = address(url)
     end
     function home() load("home.html") end
     function go()
       local tab = tabs[active]
       if webview.info(tab).loading then
+        pending[active] = nil
         webview.stop(tab)
         show()
         return
       end
       local url = state.address:match("^%s*(.-)%s*$")
-      if url == "" then home() return end
+      if url == "" or url == "tela://home" then home() return end
+      if url == "tela://help" then url = "help.html" end
       if url ~= "help.html" and url ~= "home.html" and not url:match("^https?://") then
         url = "https://" .. url
       end
@@ -103,8 +188,10 @@
       rows = {}
       local source = which == "recent" and recent or saved
       local title = which == "recent" and "История" or "Закладки"
-      local html = '<style>a { color:#135aaa; }</style><body style="background:#f1f6fa;color:#13253b"><h3 id="title">' .. title .. '</h3>'
-      if #source == 0 then html = html .. '<p id="empty">Список пуст</p>' end
+      local html = '<link rel="stylesheet" href="pages.css"><body><h2 id="title">' .. title .. '</h2>'
+      if #source == 0 then
+        html = html .. '<p id="empty">Список пуст</p><p class="hint">Нажмите звезду рядом с адресом, чтобы сохранить страницу.</p>'
+      end
       for i, url in ipairs(source) do
         rows[i] = url
         html = html .. '<p id="row' .. i .. '"><a href="https://list.invalid/' .. i .. '">' ..
@@ -120,7 +207,7 @@
       if pos then
         table.remove(saved, pos)
       elseif #saved >= 24 then
-        setAttr("star", "text", "Лимит 24")
+        notice("Лимит 24")
         return
       else
         table.insert(saved, 1, url)
@@ -129,10 +216,15 @@
       for i, value in ipairs(saved) do doc:set("url" .. i, value) end
       if not doc:save(file) then
         if pos then table.insert(saved, pos, url) else table.remove(saved, 1) end
-        setAttr("star", "text", "Ошибка ФС")
+        notice("Ошибка ФС")
         return
       end
-      if panel == "saved" then panel = nil; library("saved") else show() end
+      if panel == "saved" then
+        panel = nil
+        library("saved")
+      else
+        show()
+      end
     end
     webview.on("list", function(event, value)
       if event == "link" and panel then
@@ -142,15 +234,36 @@
     end)
     for n, id in ipairs(tabs) do
       webview.on(id, function(event, value)
-        if event == "load" then
+        if event == "resize" and n == 1 then
+          layout()
+          show()
+        elseif event == "loadstart" then
+          pending[n] = value
+          if active == n then
+            show()
+          else
+            setAttr("tab" .. n, "text", tabName(webview.info(id)))
+          end
+        elseif event == "load" then
+          pending[n] = nil
           local pos = index(recent, value)
           if pos then table.remove(recent, pos) end
           table.insert(recent, 1, value)
           if #recent > 24 then table.remove(recent) end
-          if active == n then show() end
-        elseif event == "error" and active == n then
-          setAttr("go", "text", "OK")
-          setAttr("star", "text", value == "network-unavailable" and "Нет сети" or "Ошибка")
+          if active == n then
+            show()
+          else
+            setAttr("tab" .. n, "text", tabName(webview.info(id)))
+          end
+        elseif event == "error" then
+          pending[n] = nil
+          setAttr("tab" .. n, "text", tabName(webview.info(id)))
+          if active == n then
+            local entered = state.address
+            show()
+            state.address = entered
+            notice(value == "network-unavailable" and "Сеть недоступна" or "Не удалось открыть страницу")
+          end
         end
       end)
     end

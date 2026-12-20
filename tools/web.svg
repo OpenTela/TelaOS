@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="360" height="196">
+  <!-- Inkscape: export each named group alone at 96 dpi.
+       Export sky at 180px for mini.png and as four 90x128 strips
+       from left to right for sky1 to sky4.png (each fits the 48 KiB cache).
+       The launcher uses icon.png. -->
+  <defs>
+    <linearGradient id="ocean" x1="0" x2=".8" y1="0" y2="1">
+      <stop stop-color="#56eff1"/><stop offset=".37" stop-color="#258cff"/>
+      <stop offset=".74" stop-color="#4159eb"/><stop offset="1" stop-color="#3422a7"/>
+    </linearGradient>
+    <linearGradient id="ring" x2="1" y2="0">
+      <stop stop-color="#6336e3"/><stop offset=".36" stop-color="#7f7bff"/>
+      <stop offset=".72" stop-color="#00d9d4"/><stop offset="1" stop-color="#00b6f1"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".3" y2="1">
+      <stop stop-color="#ffda70"/><stop offset="1" stop-color="#ff8653"/>
+    </linearGradient>
+    <clipPath id="disc"><circle r="44"/></clipPath>
+    <g id="planet">
+      <g transform="rotate(-25)">
+        <ellipse rx="70" ry="15" stroke="url(#ring)" stroke-width="7" fill="none"/>
+        <circle r="44" fill="url(#ocean)"/>
+        <g clip-path="url(#disc)">
+          <path fill="#fff" opacity=".17" d="M-50-25Q-26-12-5-23T50-32V-18C10-28-1 6-50-13Z"/>
+          <path fill="#72ffff" opacity=".34" d="M-50-5Q-16 7 4-6T47-10V-2C12-10 5 19-50 1Z"/>
+          <path fill="#2611a6" opacity=".28" d="M-50 12C-6 29 10 3 48 10V70H-50Z"/>
+          <path fill="#180584" opacity=".19" d="M30-35A44 44 0 0 1-43 20L-18 65 65 51 60-29Z"/>
+        </g>
+        <path d="M-70 0a70 15 0 0 0 140 0" fill="none" stroke="url(#ring)" stroke-width="7"/>
+        <path d="M-57 8.5Q-24 19 24 14" stroke="#fff" stroke-width="2.8" fill="none" stroke-linecap="round"/>
+      </g>
+      <circle cx="45" cy="-37" r="8" fill="url(#gold)"/>
+    </g>
+    <path id="spark" d="M0-10Q1-1 9 0 1 1 0 10-1 1-9 0-1-1 0-10"/>
+  </defs>
+  <g id="sky">
+    <rect width="360" height="128" fill="none"/>
+    <path d="M5 89h26c2-13 13-21 25-18 5-27 31-39 52-28 15-30 47-50 87-40 21 5 33 29 43 40 27-16 54-3 63 18q26-5 30 18h18Z" fill="#eaf3ff"/>
+    <path d="M16 101c23 0 26-11 38-21 12-10 28-8 39-2q25-35 63-4l69 10q20-36 49-8 23-8 33 13l45 2Z" fill="#d9e8ff"/>
+    <path d="M6 91h51q4-20 24-19 6-22 28-21 20-1 26 19l90 7q13-20 26-12 9-21 28-18 14 2 17 20 25-4 30 16h33v39H6Z" fill="#f2f7ff"/>
+    <path d="M4 87h30q1-12 16-14 3-14 20-14 17 0 19 16 17-3 20 11h30v16l62-3 43-7q3-16 21-16 16 0 20 11 22-4 25 6h50v35H0Z" fill="#fff"/>
+    <ellipse cx="180" cy="117" rx="44" ry="3" fill="#e6effe"/>
+    <use xlink:href="#planet" transform="translate(180 56) scale(1.11)"/>
+    <circle cx="87" cy="33" r="6.5" fill="url(#gold)"/>
+    <circle cx="265" cy="58" r="6" fill="url(#ocean)"/>
+    <circle cx="110" cy="49" r="2" fill="#41c8e8"/>
+    <circle cx="301" cy="29" r="2.5" fill="#739eff"/>
+    <circle cx="66" cy="47" r="2" fill="#9068ff"/>
+    <use xlink:href="#spark" transform="translate(121 19) scale(.8)" fill="#5269ed"/>
+    <use xlink:href="#spark" transform="translate(101 66) scale(.6)" fill="#17c6d0"/>
+    <use xlink:href="#spark" transform="translate(273 31)" fill="#9769fa"/>
+    <use xlink:href="#spark" transform="translate(242 81) scale(.75)" fill="#ffb02e"/>
+  </g>
+  <g id="icon" transform="translate(0 130)">
+    <rect width="64" height="64" fill="none"/>
+    <use xlink:href="#planet" transform="translate(32 32) scale(.46)"/>
+  </g>
+  <g id="orbit" transform="translate(66 140)">
+    <rect width="18" height="18" fill="none"/>
+    <use xlink:href="#planet" transform="translate(9 9) scale(.13)"/>
+  </g>
+  <g id="back" transform="translate(90 140)">
+    <rect width="20" height="20" fill="none"/>
+    <path transform="scale(.833333)" stroke="#344667" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="none" d="M20 12H4m7-7-7 7 7 7"/>
+  </g>
+  <g id="forward" transform="translate(116 140)">
+    <rect width="20" height="20" fill="none"/>
+    <path transform="scale(.833333)" stroke="#344667" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="none" d="M4 12h16m-7-7 7 7-7 7"/>
+  </g>
+  <g id="reload" transform="translate(142 140)">
+    <rect width="20" height="20" fill="none"/>
+    <path transform="scale(.833333)" stroke="#344667" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="none" d="M20 10a8.3 8.3 0 1 0-.8 6M20 4v6h-6"/>
+  </g>
+  <g id="home" transform="translate(168 140)">
+    <rect width="20" height="20" fill="none"/>
+    <path transform="scale(.833333)" stroke="#344667" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="none" d="M3 10 12 3l9 7v9a1.5 1.5 0 0 1-1.5 1.5H15V14H9v6.5H4.5A1.5 1.5 0 0 1 3 19Z"/>
+  </g>
+  <g id="recent" transform="translate(194 140)">
+    <rect width="20" height="20" fill="none"/>
+    <path transform="scale(.833333)" stroke="#344667" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="none" d="M3.3 10A9 9 0 1 1 4 16M3 4v6h6m3-3v5l3 2"/>
+  </g>
+  <g id="saved" transform="translate(220 140)">
+    <rect width="20" height="20" fill="none"/>
+    <path transform="scale(.833333)" stroke="#344667" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="none" d="M6 4.5Q6 3 7.5 3h9Q18 3 18 4.5V21l-6-4-6 4Z"/>
+  </g>
+  <g id="star" transform="translate(246 140)">
+    <rect width="20" height="20" fill="none"/>
+    <path transform="scale(.833333)" stroke="#344667" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="none" d="M12 2.5 15 8.6l6.7 1-4.9 4.7 1.2 6.7-6-3.2L6 21l1.2-6.7-4.9-4.7 6.7-1Z"/>
+  </g>
+  <g id="go" transform="translate(272 140)">
+    <rect width="20" height="20" fill="none"/>
+    <path transform="scale(.833333)" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" fill="none" d="M4 12h16m-7-7 7 7-7 7"/>
+  </g>
+  <g id="stop" transform="translate(298 140)">
+    <rect width="20" height="20" fill="none"/>
+    <path transform="scale(.833333)" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" fill="none" d="M6 6l12 12M6 18 18 6"/>
+  </g>
+  <g id="marked" transform="translate(324 140)">
+    <rect width="20" height="20" fill="none"/>
+    <path transform="scale(.833333)" stroke="#345df0" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="#345df0" d="M12 2.5 15 8.6l6.7 1-4.9 4.7 1.2 6.7-6-3.2L6 21l1.2-6.7-4.9-4.7 6.7-1Z"/>
+  </g>
+</svg>

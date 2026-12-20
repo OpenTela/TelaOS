@@ -182,8 +182,14 @@ if __name__ == "__main__":
             if requests[start:] != ["/policy"]:
                 raise RuntimeError(f"Unapproved LAN traffic: {requests[start:]}")
             grants = 'local-network="true" bridge-origin="ORIGIN"'
+            # This page awaits five separate responses in order, then exchanges a message
+            # with Lua. The local servers use real time while the robot runs on virtual time.
+            start = len(requests)
             check(folder / "granted.bax", fixture.replace("GRANTS", grants),
-                  "expect @frame::result peerYY---; expect @frame::relay ack")
+                  "wait 3500; expect @frame::result peerYY---; expect @frame::relay ack")
+            expected = ["/policy", "/other.js", "/allow", "/all", "/wrong", "/duplicate", "/missing"]
+            if requests[start:] != expected:
+                raise RuntimeError(f"Incomplete policy check: {requests[start:]}")
         if "/image.png" not in requests:
             raise RuntimeError("Missing PNG fetch")
         print("HTTP passed", requests)

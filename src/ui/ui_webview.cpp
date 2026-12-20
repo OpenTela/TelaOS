@@ -635,6 +635,7 @@ void View::navigate() {
                 fail("network-unavailable");
                 return;
             }
+            notify("loadstart", entry.url);
         }
         if (!download->finished()) {
             pending = action;
@@ -845,6 +846,8 @@ void endRelayout() {
         for (auto& old : *previous) {
             if (view->id.empty() || view->id != old->id)
                 continue;
+            // Let the host restore its layout before the document reads the new viewport.
+            view->notify("resize", {});
             view->history = std::move(old->history);
             view->index = old->index;
             if (old->pending != Command::Stop) {
