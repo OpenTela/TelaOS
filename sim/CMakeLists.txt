@@ -291,6 +291,10 @@ if(BUILD_TESTING)
         "-DJAVASCRIPT=${TELA_SUPPORT_JS}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_webview.cmake")
       set_tests_properties(simulator_webview PROPERTIES TIMEOUT 60)
+      add_test(NAME simulator_browser COMMAND "${CMAKE_COMMAND}"
+        "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/browser-tests"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_browser.cmake")
+      set_tests_properties(simulator_browser PROPERTIES TIMEOUT 90)
       add_test(NAME simulator_http COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_http.py" "$<TARGET_FILE:telaos_sim>" "${TELA_SUPPORT_JS}")
       set_tests_properties(simulator_http PROPERTIES TIMEOUT 55)

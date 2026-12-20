@@ -89,6 +89,7 @@ def package_files(executable, data, runtime_bins, system, objdump):
     if js_license.is_file():
         files["licenses/QuickJS-LICENSE.txt"] = js_license
     examples = ROOT / "sim/examples"
+    files["Browser.cmd"] = examples / "Browser.cmd"
     files["WebView.cmd"] = examples / "WebView.cmd"
     for path in ("webview.bax", "resources/index.html", "resources/book.css",
                  "resources/book.js", "resources/trails/iset.html"):

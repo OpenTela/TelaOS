@@ -1,6 +1,7 @@
 #include "engines/lua/lua_fetch.h"
 #include "utils/log_config.h"
 #include "core/http.h"
+#include "ble/ble_bridge.h"
 #include "utils/psram_json.h"
 
 
@@ -193,7 +194,9 @@ void process() {
 
 // net.connected()
 static int lua_net_connected(lua_State* L) {
-    lua_pushboolean(L, Http::available());
+    // Existing apps use this as a BLE indicator and to gate bridge credentials.
+    const std::string_view transport(luaL_optstring(L, 1, "ble"));
+    lua_pushboolean(L, transport == "http" ? Http::available() : BLEBridge::isConnected());
     return 1;
 }
 

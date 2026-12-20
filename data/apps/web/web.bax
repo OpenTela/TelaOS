@@ -1,0 +1,159 @@
+<app title="Web" version="1.0">
+  <state>
+    <string name="address" default=""/>
+  </state>
+  <style>
+    #url { padding:2px 6px; font-size:14px; color:#13253b; background-color:#f1f6fa; }
+  </style>
+  <ui default="/main">
+    <page id="main" bgcolor="#13253b">
+      <webview id="one" src="home.html" x="0" y="23%" w="100%" h="64%" network="true" javascript="false"/>
+      <webview id="two" src="home.html" x="0" y="23%" w="100%" h="64%" network="true" javascript="false" hidden/>
+      <webview id="list" x="0" y="23%" w="100%" h="64%" javascript="false" hidden/>
+      <button id="tab1" x="2%" y="1%" w="12%" h="9%" bgcolor="#28706a" color="#ffffff" font="14" onclick="selectTab(1)">1</button>
+      <button id="tab2" x="15%" y="1%" w="12%" h="9%" bgcolor="#293e56" color="#ffffff" font="14" onclick="selectTab(2)">2</button>
+      <button id="recent" x="29%" y="1%" w="33%" h="9%" bgcolor="#293e56" color="#ffffff" font="14" onclick="library('recent')">История</button>
+      <button id="saved" x="63%" y="1%" w="35%" h="9%" bgcolor="#293e56" color="#ffffff" font="14" onclick="library('saved')">Закладки</button>
+      <input id="url" x="2%" y="11%" w="77%" h="11%" font="14" bind="address" placeholder="Адрес сайта" data-keyboard="default" onenter="go"/>
+      <button id="go" x="80%" y="11%" w="18%" h="11%" bgcolor="#92ead2" color="#102b37" font="14" onclick="go">OK</button>
+      <button id="back" x="2%" y="88%" w="11%" h="11%" bgcolor="#293e56" font="14" color="#ffffff" onclick="move('back')">&lt;</button>
+      <button id="forward" x="14%" y="88%" w="11%" h="11%" bgcolor="#293e56" font="14" color="#ffffff" onclick="move('forward')">&gt;</button>
+      <button id="home" x="26%" y="88%" w="27%" h="11%" bgcolor="#293e56" color="#ffffff" font="14" onclick="home">Домой</button>
+      <button id="star" x="54%" y="88%" w="44%" h="11%" bgcolor="#28706a" color="#ffffff" font="14" onclick="bookmark">+ Закладка</button>
+    </page>
+  </ui>
+  <script>
+    local tabs = {"one", "two"}
+    local active, panel = 1, nil
+    local recent, saved, rows = {}, {}, {}
+    local file = "/apps/web/bookmarks.yaml"
+    local data = YAML.load(file)
+    if data then
+      for i = 1, 24 do
+        local url = data:get("url" .. i)
+        if type(url) == "string" and #url <= 1024 then saved[#saved+1] = url end
+      end
+    end
+    local function index(list, url)
+      for i, item in ipairs(list) do
+        if item == url then return i end
+      end
+    end
+    local function caption(url)
+      if url == "home.html" then return "Начальная страница" end
+      if url == "help.html" then return "Как пользоваться" end
+      return url
+    end
+    local function show()
+      for i, id in ipairs(tabs) do
+        setAttr(id, "visible", tostring(not panel and i == active))
+        setAttr("tab" .. i, "bgcolor", i == active and "#28706a" or "#293e56")
+      end
+      setAttr("list", "visible", tostring(panel ~= nil))
+      for _, id in ipairs({"recent", "saved"}) do
+        setAttr(id, "bgcolor", panel == id and "#28706a" or "#293e56")
+      end
+      local page = webview.info(tabs[active])
+      local url = page.url
+      state.address = url == "home.html" and "" or url
+      setAttr("star", "text", index(saved, url) and "- Закладка" or "+ Закладка")
+      setAttr("go", "text", page.loading and "Стоп" or "OK")
+      setAttr("back", "color", (panel or page.canGoBack) and "#ffffff" or "#8092a7")
+      setAttr("forward", "color", page.canGoForward and "#ffffff" or "#8092a7")
+    end
+    function selectTab(n)
+      active, panel = n, nil
+      show()
+    end
+    local function load(url)
+      panel = nil
+      if not webview.load(tabs[active], url) then
+        setAttr("star", "text", "Нет адреса")
+        return
+      end
+      show()
+      state.address = url == "home.html" and "" or url
+    end
+    function home() load("home.html") end
+    function go()
+      local tab = tabs[active]
+      if webview.info(tab).loading then
+        webview.stop(tab)
+        show()
+        return
+      end
+      local url = state.address:match("^%s*(.-)%s*$")
+      if url == "" then home() return end
+      if url ~= "help.html" and url ~= "home.html" and not url:match("^https?://") then
+        url = "https://" .. url
+      end
+      load(url)
+    end
+    function move(direction)
+      if panel then selectTab(active) return end
+      webview[direction](tabs[active])
+      show()
+    end
+    local function escape(s)
+      return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+    end
+    function library(which)
+      if panel == which then selectTab(active) return end
+      panel = which
+      rows = {}
+      local source = which == "recent" and recent or saved
+      local title = which == "recent" and "История" or "Закладки"
+      local html = '<style>a { color:#135aaa; }</style><body style="background:#f1f6fa;color:#13253b"><h3 id="title">' .. title .. '</h3>'
+      if #source == 0 then html = html .. '<p id="empty">Список пуст</p>' end
+      for i, url in ipairs(source) do
+        rows[i] = url
+        html = html .. '<p id="row' .. i .. '"><a href="https://list.invalid/' .. i .. '">' ..
+          escape(caption(url)) .. '</a></p>'
+      end
+      webview.loadHTML("list", html .. '</body>')
+      show()
+    end
+    function bookmark()
+      local url = webview.info(tabs[active]).url
+      if not url or url == "" then return end
+      local pos = index(saved, url)
+      if pos then
+        table.remove(saved, pos)
+      elseif #saved >= 24 then
+        setAttr("star", "text", "Лимит 24")
+        return
+      else
+        table.insert(saved, 1, url)
+      end
+      local doc = YAML.loadText("version: 1")
+      for i, value in ipairs(saved) do doc:set("url" .. i, value) end
+      if not doc:save(file) then
+        if pos then table.insert(saved, pos, url) else table.remove(saved, 1) end
+        setAttr("star", "text", "Ошибка ФС")
+        return
+      end
+      if panel == "saved" then panel = nil; library("saved") else show() end
+    end
+    webview.on("list", function(event, value)
+      if event == "link" and panel then
+        local i = tonumber(value:match("^https://list%.invalid/(%d+)$"))
+        if rows[i] then load(rows[i]) end
+      end
+    end)
+    for n, id in ipairs(tabs) do
+      webview.on(id, function(event, value)
+        if event == "load" then
+          local pos = index(recent, value)
+          if pos then table.remove(recent, pos) end
+          table.insert(recent, 1, value)
+          if #recent > 24 then table.remove(recent) end
+          if active == n then show() end
+        elseif event == "error" and active == n then
+          setAttr("go", "text", "OK")
+          setAttr("star", "text", value == "network-unavailable" and "Нет сети" or "Ошибка")
+        end
+      end)
+    end
+    show()
+  </script>
+</app>

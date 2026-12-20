@@ -180,7 +180,8 @@ bool decodeJson(lua_State* state, const P::String& value) {
     decoder.state = state;
     rapidjson::Reader reader;
     rapidjson::StringStream stream(value.c_str());
-    if (reader.Parse<rapidjson::kParseIterativeFlag>(stream, decoder))
+    const bool parsed = reader.Parse<rapidjson::kParseIterativeFlag>(stream, decoder);
+    if (parsed)
         return true;
     lua_settop(state, top);
     return false;

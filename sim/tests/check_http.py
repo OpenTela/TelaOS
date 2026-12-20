@@ -53,10 +53,14 @@ class Site(BaseHTTPRequestHandler):
 
 
 def check(path, content, steps):
-    path.write_text(content.replace("ORIGIN", origin), encoding="utf-8")
+    if content is not None:
+        path.write_text(content.replace("ORIGIN", origin), encoding="utf-8")
+        source = path
+    else:
+        source = Path(__file__).resolve().parents[2] / "data/apps/web/web.bax"
     script = path.with_suffix(".sim")
     script.write_text("wait 1400\n" + steps.replace("; ", "\n") + "\nshot page\nquit\n", encoding="utf-8")
-    result = subprocess.run([exe, "--ephemeral", "--open", path, "--screen", "480x480",
+    result = subprocess.run([exe, "--ephemeral", "--open", source, "--screen", "480x480",
                              "--script", script, "--out", path.parent / path.stem],
                             env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
                                      NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"),
@@ -97,6 +101,7 @@ if __name__ == "__main__":
             <button id="large" y="84%" w="50%" h="14%" onclick="large">Large</button>
           </page></ui><script>
           local status = document.getElementById("status")
+          assert(net.connected("http") and not net.connected())
           net.fetch({url="ORIGIN/api",format="json"},function(r) status.textContent = r.body.value end)
           webview.on("a",function(event,value)
             if event == "error" then status.textContent = "failed" end
@@ -105,6 +110,11 @@ if __name__ == "__main__":
           </script></app>""", "expect @status GET; expect @a::title Remote; expect @a::title :w 123; "
           "tap @a::link; wait 1500; expect @a::next Next; tap @large; wait 2000; "
           "expect @status failed; expect @a::next Next")
+        check(folder / "browser.bax", None,
+              f"text @url {origin}/redirect; tap @go; wait 1500; expect @one::title Remote; "
+              "tap @tab2; wait 200; expect @two::heading \"TelaOS Web\"; "
+              "tap @tab1; wait 200; expect @one::title Remote; tap @recent; wait 250; "
+              "tap @list::row1; wait 1500; expect @one::title Remote")
         if "/image.png" not in requests:
             raise RuntimeError("Missing PNG fetch")
         print("HTTP passed", requests)

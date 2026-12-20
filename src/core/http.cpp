@@ -37,7 +37,8 @@ P::String resolve(Text base, Text href) {
         return {};
     if (href.substr(0, 2) == "//")
         return P::String(base.substr(0, base.find(':') + 1)) + P::String(href);
-    if (href.substr(0, href.find_first_of("/?#")).find(':') != href.npos)
+    const auto first = href.substr(0, href.find_first_of("/?#"));
+    if (first.find(':') != href.npos)
         return {};
     if (href.front() == '?' || href.front() == '#') {
         auto end = base.find_first_of(href.front() == '#' ? "#" : "?#");
