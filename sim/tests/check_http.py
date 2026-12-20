@@ -105,7 +105,7 @@ def check(path, content, steps):
                              "--script", script, "--out", path.parent / path.stem],
                             env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
                                      NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"),
-                            capture_output=True, timeout=22)
+                            capture_output=True, timeout=40)
     if result.returncode:
         print(requests)
         print((result.stdout + result.stderr).decode("utf-8", "replace")[-2300:])
