@@ -29,6 +29,8 @@ bool isNestable(const char* tag);
 bool isHtmlInput(const char* astart, const char* aend);
 // A table with TelaOS coordinates or dimensions is a native grid.
 bool isHtmlTable(std::string_view attrs);
+// Inline blocks inside an anonymous table cell keep their own natural height.
+constexpr auto kInlineCell = LV_OBJ_FLAG_USER_1;
 // End tag may be omitted: li, dt, dd, p, td, th, tr, thead, tbody, tfoot, option, rt, rp
 bool hasOptionalEnd(const char* tag);
 // Where such an element ends without its end tag: at the next sibling that implies it
@@ -63,6 +65,8 @@ bool isPositioned(const char* tag, const char* astart, const char* aend);
 lv_obj_t* flowBox(lv_obj_t* parent);
 // A flow box: a block of an HTML page, its children stack top to bottom
 bool inFlow(lv_obj_t* box);
+// Text rows and list markers use flex internally, independently of CSS display.
+bool isTextBlock(std::string_view tag);
 // While the flow builds a TelaOS control in its lines (a <button> in a paragraph, <input
 // type="submit">): one that flows (no x, y, align) takes a browser's size, before its CSS
 bool browserSized();

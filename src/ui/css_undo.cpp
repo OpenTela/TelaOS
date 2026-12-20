@@ -6,6 +6,7 @@
  * LVGL has no such entries: there they are read property by property).
  */
 #include "ui/css_undo.h"
+#include "ui/ui_html_flow.h"
 
 #if !defined(LVGL_MOCK_ENABLED)
 #include "src/core/lv_obj_private.h"
@@ -25,7 +26,8 @@ struct Local {
 
 // The flags CSS sets: display: none, overflow, position, visibility: hidden (not tappable)
 constexpr uint32_t kFlags[] = {LV_OBJ_FLAG_HIDDEN,        LV_OBJ_FLAG_SCROLLABLE, LV_OBJ_FLAG_OVERFLOW_VISIBLE,
-                               LV_OBJ_FLAG_IGNORE_LAYOUT, LV_OBJ_FLAG_FLOATING,   LV_OBJ_FLAG_CLICKABLE};
+                               LV_OBJ_FLAG_IGNORE_LAYOUT, LV_OBJ_FLAG_FLOATING,   LV_OBJ_FLAG_CLICKABLE,
+                               HtmlFlow::kInlineCell};
 
 uint32_t flagsOf(lv_obj_t* o) {
     uint32_t f = 0;

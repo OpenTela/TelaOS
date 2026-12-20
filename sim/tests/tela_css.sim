@@ -265,3 +265,28 @@ tap @switchCell
 wait 200
 expect @lineRow :h 26
 expect @rowPeer :h 26
+
+> ui nav runs
+wait 200
+# Only actual cells stretch. Toggling display must clear the old minimum.
+expect @mixedRow :h 66
+expect @ordinaryCell :h 66
+expect @shortCell :h 18
+tap @switchDisplay
+wait 200
+expect @shortCell :h 66
+tap @switchDisplay
+wait 200
+expect @shortCell :h 18
+expect @ordinaryCell :h 66
+# Each nested index moves relative to its immediate parent.
+expect @raised :h 25
+expect @lowered :h 25
+# 24px before, 32px inside the block and 24px after it.
+expect @splitItem :h 80
+# flex-direction alone cannot turn the words or the list marker into a column.
+expect @columnItem :h 24
+expect @columnText :h 18
+expect @smallText :h 21
+# Three lines of 18 + (16 / 3 + 1) px, rounded only at the line boundaries.
+expect @fractional :h 73

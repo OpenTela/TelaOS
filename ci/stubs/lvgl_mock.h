@@ -53,6 +53,7 @@ struct Widget {
     int translateX = 0;
     bool ignoreLayout = false;
     bool floating = false;
+    bool user1 = false;
     bool clickable = false;
 
     // Text (CSS text-decoration, letter-spacing, line-height, white-space, text-overflow)

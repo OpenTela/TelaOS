@@ -17,6 +17,10 @@ void applyCssText(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_
 
 // Extra pixels in an HTML line box, resolved against the actual font of this run.
 int32_t cssLeading(lv_obj_t* text);
+// Inline runs have no object until they are split into words. Preserve the
+// computed rule so the word can still resolve a multiplier against its font.
+bool cssLineHeight(std::string_view value, float fontPx, int32_t& rule);
+void setLineHeightRule(lv_obj_t* text, int32_t rule, lv_style_selector_t sel = LV_PART_MAIN);
 
 // ::placeholder: color (with its alpha), opacity, letter-spacing and text-decoration of the hint a
 // text field shows while it is empty (LV_PART_TEXTAREA_PLACEHOLDER)

@@ -251,8 +251,9 @@ void alignCells(lv_obj_t* row) {
     }
     for (uint32_t i = 0; i < count; ++i) {
         lv_obj_t* cell = lv_obj_get_child(row, i);
-        if (lv_obj_get_style_min_height(cell, 0) != tallest)
-            lv_obj_set_style_min_height(cell, tallest, 0);
+        const int32_t minimum = lv_obj_has_flag(cell, kInlineCell) ? 0 : tallest;
+        if (lv_obj_get_style_min_height(cell, 0) != minimum)
+            lv_obj_set_style_min_height(cell, minimum, 0);
     }
 }
 

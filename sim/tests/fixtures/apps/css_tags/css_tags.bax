@@ -3,7 +3,7 @@
     Test fixture for CSS in TelaOS (docs/CSS.md): selectors and cascade; values (page "values");
     the box (page "box"); layout (page "layout"); text (page "text"); states (page "states");
     structure and screen (page "structure"); :not(), :is(), ::placeholder (page "pseudo");
-    content and border dimensions (page "sizing"); flow ("vertical", "tables", "standalone", "columns", "lines").
+    content and border dimensions (page "sizing"); flow ("vertical", "tables", "standalone", "columns", "lines", "runs").
     Flashed by the simulator with --extra-data; driven by tests/tela_css.sim.
     Each line says which rule colors it; a line in white did not get its rule.
   -->
@@ -33,6 +33,8 @@
     .wideTable { width: 206px; }
     .bigLines { line-height: 1.5; }
     .fixedLines { line-height: 24px; }
+    .inlineCell { display: inline-block; }
+    .columnOnly { flex-direction: column; }
     .tint { background: #4FC3F780; }
     .wide { width: 50vw; background: #333333; }
     .gap { gap: 8px 24px; }
@@ -307,6 +309,26 @@
       <button id="switchLines" onclick="switchLines">Spacing</button>
       <button id="switchCell" onclick="switchCell">Cell</button>
     </page>
+
+    <page id="runs">
+      <table>
+        <tr id="mixedRow">
+          <td style="height: 64px">Tall</td>
+          <td id="ordinaryCell">Peer</td>
+          <td id="shortCell" class="inlineCell" style="padding: 0">Inline</td>
+        </tr>
+      </table>
+      <p id="raised">Text <sup>up <sup>again</sup></sup></p>
+      <p id="lowered">Text <sub>down <sub>again</sub></sub></p>
+      <ul>
+        <li id="splitItem" style="line-height: 24px; font-size: 32px">Before<i style="display: block">In <b style="line-height: 1">bold</b></i>After</li>
+        <li id="columnItem" class="columnOnly">One <span style="line-height: 1.5">two</span> three</li>
+      </ul>
+      <p id="columnText" class="columnOnly">One <b style="line-height: 1">two</b> three</p>
+      <p id="smallText" style="font-size: 12px">Text <b style="line-height: 1.5">with <sub>subscript</sub></b></p>
+      <p id="fractional" style="margin: 0">A<sup style="font-size: 16px">1</sup><br>B<sup style="font-size: 16px">2</sup><br>C<sup style="font-size: 16px">3</sup></p>
+      <button id="switchDisplay" onclick="switchDisplay">Display</button>
+    </page>
   </ui>
   <script language="lua">
 function toggleSizing()
@@ -340,6 +362,10 @@ end
 
 function switchCell()
   document.getElementById("rowText").classList:toggle("fixedLines")
+end
+
+function switchDisplay()
+  document.getElementById("shortCell").classList:toggle("inlineCell")
 end
   </script>
 </app>

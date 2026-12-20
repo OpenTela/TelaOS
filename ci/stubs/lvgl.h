@@ -125,6 +125,7 @@ extern const lv_font_t lv_font_montserrat_16;
 #define LV_OBJ_FLAG_OVERFLOW_VISIBLE (1 << 20)
 #define LV_OBJ_FLAG_IGNORE_LAYOUT    (1 << 17)
 #define LV_OBJ_FLAG_FLOATING         (1 << 21)
+#define LV_OBJ_FLAG_USER_1           (1 << 27)
 typedef uint32_t lv_obj_flag_t;
 
 typedef uint8_t lv_border_side_t;
@@ -428,6 +429,7 @@ inline bool lv_obj_has_flag(lv_obj_t* obj, int flag) {
         case LV_OBJ_FLAG_OVERFLOW_VISIBLE: return w->overflowVisible;
         case LV_OBJ_FLAG_IGNORE_LAYOUT: return w->ignoreLayout;
         case LV_OBJ_FLAG_FLOATING: return w->floating;
+        case LV_OBJ_FLAG_USER_1: return w->user1;
         case LV_OBJ_FLAG_CLICKABLE: return w->clickable;
         default: return false;
     }
@@ -457,6 +459,8 @@ inline void lv_obj_add_flag(lv_obj_t* obj, int flag) {
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_OVERFLOW_VISIBLE) obj->mock_widget->overflowVisible = true;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_IGNORE_LAYOUT) obj->mock_widget->ignoreLayout = true;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_FLOATING) obj->mock_widget->floating = true;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_1)
+        obj->mock_widget->user1 = true;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_CLICKABLE) obj->mock_widget->clickable = true;
 }
 inline void lv_obj_clear_flag(lv_obj_t* obj, int flag) {
@@ -465,6 +469,8 @@ inline void lv_obj_clear_flag(lv_obj_t* obj, int flag) {
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_OVERFLOW_VISIBLE) obj->mock_widget->overflowVisible = false;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_IGNORE_LAYOUT) obj->mock_widget->ignoreLayout = false;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_FLOATING) obj->mock_widget->floating = false;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_1)
+        obj->mock_widget->user1 = false;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_CLICKABLE) obj->mock_widget->clickable = false;
 }
 inline void lv_obj_remove_flag(lv_obj_t* obj, int flag) {

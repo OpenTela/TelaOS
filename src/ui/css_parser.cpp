@@ -1481,7 +1481,8 @@ static CssLayout defaultLayout(lv_obj_t* o, const CssElement& el) {
     if (el.tag == "div" && Css::findAttr(el.attrs, "flex", flex))
         return CssLayout::Native;
     const bool table = el.tag == "table" && HtmlFlow::isHtmlTable(el.attrs);
-    return table || HtmlFlow::inFlow(o) ? CssLayout::Block : CssLayout::Native;
+    const bool text = lv_obj_get_style_layout(o, LV_PART_MAIN) == LV_LAYOUT_FLEX && HtmlFlow::isTextBlock(el.tag);
+    return table || text || HtmlFlow::inFlow(o) ? CssLayout::Block : CssLayout::Native;
 }
 
 void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& decls, uint16_t state) const {
@@ -1509,6 +1510,8 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
         else if (d.name == "font-weight") w = cssFontWeight(d.value);
         else if (d.name == "font-style") s = cssFontStyle(d.value);
         else if (d.name == "display") {
+            if (cell && equalsNoCase(d.value, "inline-block"))
+                lv_obj_add_flag(o, HtmlFlow::kInlineCell);
             cell = cell && equalsNoCase(d.value, "table-cell");
             const bool flex = equalsNoCase(d.value, "flex") || equalsNoCase(d.value, "inline-flex");
             blockTable = el.tag == "table" && layout == CssLayout::Block && equalsNoCase(d.value, "block");

@@ -546,23 +546,34 @@ const char* decodeEntity(const char* p, const char* end, P::String& out) {
 
 // ============ Look and styles ============
 
+constexpr int32_t kInheritLineHeight = INT32_MIN;
+// Superscripts move by thirds of an em, subscripts by fifths. Keep both
+// exact until we know the baselines and bottoms of the paragraph's lines.
+constexpr int32_t kUnits = 15;
+
+int32_t roundedOffset(int32_t value) {
+    return (value + (value < 0 ? -kUnits / 2 : kUnits / 2)) / kUnits;
+}
+
 struct Style {  // inline run style
     uint32_t color = kInherit;
-    uint8_t opa = LV_OPA_COVER;  // the color's alpha: rgba(), #RRGGBBAA
     int font = 0;
+    int32_t lineHeight = kInheritLineHeight;
+    uint8_t opa = LV_OPA_COVER;  // the color's alpha: rgba(), #RRGGBBAA
     uint8_t weight = 0;  // 0: as the text around, kWeightNormal, kWeightBold
     uint8_t slant = 0;   // 0: as the text around, kSlantNormal, kSlantItalic
     uint8_t decor = 0;
-    int8_t shift = 0;  // how far the baseline moves, px: sup up (< 0), sub down (> 0)
+    int16_t shift = 0;  // cumulative offset in fifteenths of a pixel, positive down
     P::String href;
     P::String onclick;
     bool same(const Style& o) const {
         return color == o.color && opa == o.opa && font == o.font && weight == o.weight && slant == o.slant &&
-               decor == o.decor && shift == o.shift && href == o.href && onclick == o.onclick;
+               decor == o.decor && shift == o.shift && lineHeight == o.lineHeight &&
+               href == o.href && onclick == o.onclick;
     }
     bool plain() const {
         return color == kInherit && opa == LV_OPA_COVER && !font && !weight && !slant && !decor && !shift &&
-               href.empty() && onclick.empty();
+               lineHeight == kInheritLineHeight && href.empty() && onclick.empty();
     }
     bool link() const { return !href.empty() || !onclick.empty(); }
 };
@@ -624,9 +635,19 @@ int fontForHtmlSize(const P::String& size) {
     return kPx[std::min(std::max(v, 1), 7) - 1];
 }
 
+P::Array<UI::CssDecl> textDecls(const TagRef& t) {
+    UI::CssElement el;
+    el.tag = t.name;
+    el.attrs = rawAttrs(t);
+    UI::Css::findAttr(el.attrs, "id", el.id);
+    UI::Css::findAttr(el.attrs, "class", el.classes);
+    return UI::Css::instance().cascade(el, attr(t, "style"));
+}
+
 // blockFont: the font size of the text the run is in (h1: 48), 0 for the default.
 // uaFont: the size the element has when no rule of the page sizes it (an icon: 24), 0 for none.
-[[gnu::noinline]] Style derive(const Style& base, const TagRef& t, uint8_t look, int blockFont, int uaFont = 0) {
+[[gnu::noinline]] Style derive(const Style& base, const TagRef& t, uint8_t look, int blockFont,
+                               int uaFont = 0, bool* block = nullptr) {
     Style s = base;
     // em and % in font-size, and <big>: of the font the run is in
     const float parentPx = static_cast<float>(base.font > 0 ? base.font : blockFont > 0 ? blockFont : UI::Font::SMALL);
@@ -638,8 +659,6 @@ int fontForHtmlSize(const P::String& size) {
         case L_SUP: {  // ... up a third and 1px
             s.color = kDim;
             s.font = static_cast<int>(parentPx / 1.2f + 0.5f);
-            const float by = look == L_SUB ? parentPx / 5 + 1 : -(parentPx / 3 + 1);
-            s.shift = static_cast<int8_t>(by < 0 ? by - 0.5f : by + 0.5f);
             break;
         }
         case L_CODE: s.color = kCode; break;
@@ -666,14 +685,10 @@ int fontForHtmlSize(const P::String& size) {
     }
     // Style sheet rules for this element (nav a, .menu a, a.btn) and its style="". A run of text has
     // no object of its own, so it takes what a run can show: color, font size and weight, decoration.
-    UI::CssElement el;
-    el.tag = t.name;
-    el.attrs = rawAttrs(t);
-    UI::Css::findAttr(el.attrs, "id", el.id);
-    UI::Css::findAttr(el.attrs, "class", el.classes);
-    const P::String style = attr(t, "style");
     bool sized = false;
-    for (const UI::CssDecl& d : UI::Css::instance().cascade(el, style)) {
+    const auto decls = textDecls(t);
+    std::string_view height;
+    for (const UI::CssDecl& d : decls) {
         if (d.name == "color") {
             UI::CssColor c;
             if (UI::cssColor(d.value, c)) {  // an invalid color is ignored
@@ -682,6 +697,10 @@ int fontForHtmlSize(const P::String& size) {
             }
         } else if (d.name == "font-size") {
             if (const int px = UI::cssFontSize(d.value, parentPx); px > 0) s.font = px, sized = true;
+        } else if (d.name == "line-height") {
+            height = d.value;
+        } else if (block && d.name == "display") {
+            *block = sameNoCase(d.value, "block");
         } else if (d.name == "font-weight") {
             if (const int w = UI::cssFontWeight(d.value)) s.weight = w >= 600 ? kWeightBold : kWeightNormal;
         } else if (d.name == "font-style") {
@@ -694,6 +713,21 @@ int fontForHtmlSize(const P::String& size) {
         }
     }
     if (uaFont && !sized) s.font = uaFont;
+    if (look == L_SUB || look == L_SUP) {
+        // Derive "smaller" and its shift from the same em. When CSS supplies
+        // its own size the baseline is relative to the rendered parent face.
+        const int parent = std::min<int>(static_cast<int>(parentPx), INT16_MAX);
+        const int px = sized ? UI::Font::nearest(parent) : parent;
+        int delta = look == L_SUB ? px * (kUnits / 5) + kUnits : -px * (kUnits / 3) - kUnits;
+        // Snap a substituted face before positioning its descendants.
+        if (s.font != UI::Font::nearest(s.font))
+            delta = roundedOffset(delta) * kUnits;
+        s.shift = static_cast<int16_t>(std::clamp<int>(base.shift + delta, INT16_MIN, INT16_MAX));
+    }
+    int32_t rule = 0;
+    const float em = s.font ? s.font : parentPx;
+    if (!height.empty() && UI::cssLineHeight(height, em, rule))
+        s.lineHeight = rule;
     return s;
 }
 
@@ -1248,12 +1282,17 @@ public:
     };
 
     // owner: the text element this segment is (p, h1...): its attributes go on the text object
-    Seg(lv_obj_t* box, const Ctx& ctx, const TagRef* owner = nullptr, TextLook look = {})
-        : box_(box), ctx_(ctx), owner_(owner), look_(look) {}
+    Seg(lv_obj_t* box, const Ctx& ctx, const TagRef* owner = nullptr, TextLook look = {}, int font = 0)
+        : box_(box), ctx_(ctx), owner_(owner), look_(look), runFont_(font) {}
 
     lv_obj_t* box() const { return box_; }
     const Ctx& ctx() const { return ctx_; }
     const TextLook& look() const { return look_; }
+    int runSize() const {
+        if (runFont_ || !box_)
+            return runFont_;
+        return UI::Font::sizeOf(lv_obj_get_style_text_font(box_, 0));
+    }
     bool empty() const { return items_.empty(); }
     P::Array<Item>& items() { return items_; }
 
@@ -1337,6 +1376,7 @@ private:
     Ctx ctx_;
     const TagRef* owner_;
     TextLook look_;
+    int runFont_;
     P::Array<Item> items_;
     bool lastSpace_ = true;
 };
@@ -1356,20 +1396,22 @@ void Seg::flush() {
         lastSpace_ = true;
         return;
     }
-    bool atoms = false, formatted = false, shifted = false;
+    bool atoms = false, formatted = false, lineMetrics = false;
     int links = 0;
     const Style* lastLink = nullptr;
     for (const auto& it : items_) {
         if (it.type == Item::ATOM) atoms = true;
         if (it.type != Item::TEXT) continue;
         if (!it.st.plain()) formatted = true;
-        if (it.st.shift) shifted = true;
+        if (it.st.shift || it.st.lineHeight != kInheritLineHeight)
+            lineMetrics = true;
         if (it.st.link() && !(lastLink && lastLink->same(it.st))) ++links;
         lastLink = it.st.link() ? &it.st : nullptr;
     }
     const uint32_t from = box_ ? lv_obj_get_child_count(box_) : 0;
-    // spans cannot move off the line: raised and lowered text (sup, sub) goes word by word too
-    if (atoms || links >= 2 || shifted) asWords();
+    // LVGL spans share a baseline and a single line spacing.
+    if (atoms || links >= 2 || lineMetrics)
+        asWords();
     else if (!formatted) asLabel();
     else asSpans();
     items_.clear();
@@ -1567,7 +1609,7 @@ struct OwnMargins {
     lv_obj_t* obj;
     int32_t top, bottom;        // its own, before a line took them over
     int32_t setTop, setBottom;  // what the line set: other margins are new own ones (CSS, a script)
-    int32_t shift;              // a word of sup or sub: how far off the baseline, px (down > 0)
+    int32_t shift;              // baseline offset in fifteenths of a pixel
 };
 // What lining up took over in a row of words: its items' margins and its own padding on top
 struct LinedRow {
@@ -1688,9 +1730,8 @@ struct LineItem {
     lv_obj_t* obj;
     int32_t top, bottom;  // its own margins
     int32_t base, h;      // its baseline from its top, its height
-    int32_t shift;        // a word of sup or sub: how far off the baseline (down > 0)
+    int32_t shift;        // baseline offset in fifteenths of a pixel
     size_t kept;          // its own margins in LinedRow::items, or kNone
-    bool moved;           // a word of sup or sub, moved still (translate_y)
     bool placed;          // a word on the strut: in its place at the top of its line
 };
 
@@ -1704,7 +1745,7 @@ struct Line {
 // The item `o` of a line, with its own margins (lined: what a line set them to was ours)
 LineItem lineItem(lv_obj_t* o, const LinedRow& lined, const lv_font_t* font) {
     LineItem it{o, lv_obj_get_style_margin_top(o, LV_PART_MAIN), lv_obj_get_style_margin_bottom(o, LV_PART_MAIN), 0,
-                lv_obj_get_height(o), 0, kNone, false, false};
+                lv_obj_get_height(o), 0, kNone, false};
     for (size_t k = 0; k < lined.items.size(); ++k) {
         if (lined.items[k].obj == o)
             it.kept = k;
@@ -1717,14 +1758,6 @@ LineItem lineItem(lv_obj_t* o, const LinedRow& lined, const lv_font_t* font) {
             it.bottom = m.bottom;
         }
     }
-    // a word of sup or sub (vertical-align: asWords moves it): the line takes the move over into
-    // the margins (LVGL counts a word moved down into the row's height once more). A widget moved
-    // by CSS is not one: as a browser's transform, it takes no room
-    const int32_t moved = lv_obj_check_type(o, &lv_label_class) ? movedBy(o) : 0;
-    if (moved) {
-        it.shift = moved;
-        it.moved = true;
-    }
     it.base = baselineOf(o, it.bottom, UI::Font::sizeOf(font));
     const int32_t ascent = ascentOf(font), descent = font ? font->base_line : 0;
     it.placed = it.base == ascent && it.h - it.base == descent && !it.top && !it.bottom && !it.shift;
@@ -1735,7 +1768,7 @@ LineItem lineItem(lv_obj_t* o, const LinedRow& lined, const lv_font_t* font) {
 bool setMargins(LinedRow& lined, const LineItem& it, int32_t top, int32_t bottom) {
     const bool same = top == lv_obj_get_style_margin_top(it.obj, LV_PART_MAIN) &&
                       bottom == lv_obj_get_style_margin_bottom(it.obj, LV_PART_MAIN);
-    if (same && !it.moved)
+    if (same)
         return false;
     const OwnMargins m{it.obj, it.top, it.bottom, top, bottom, it.shift};
     if (it.kept != kNone) {
@@ -1743,8 +1776,6 @@ bool setMargins(LinedRow& lined, const LineItem& it, int32_t top, int32_t bottom
     } else {
         lined.items.push_back(m);
     }
-    if (it.moved)
-        lv_obj_remove_local_style_prop(it.obj, LV_STYLE_TRANSLATE_Y, LV_PART_MAIN);
     lv_obj_set_style_margin_top(it.obj, top, LV_PART_MAIN);
     lv_obj_set_style_margin_bottom(it.obj, bottom, LV_PART_MAIN);
     return true;
@@ -1786,7 +1817,7 @@ void lineUpRow(lv_obj_t* row) {
         if (lv_obj_get_height(c) <= 0)  // nothing high: a <br> (its margins may be a line's, below 0)
             continue;
         if (fresh)
-            lines.push_back(Line{items.size(), items.size(), ascent, descent, 0});
+            lines.push_back(Line{items.size(), items.size(), ascent * kUnits, descent * kUnits, 0});
         fresh = false;
         LineItem it = lineItem(c, lined, font);
         Line& line = lines.back();
@@ -1795,14 +1826,25 @@ void lineUpRow(lv_obj_t* row) {
         const int32_t extra = lv_obj_check_type(c, &lv_label_class) ? UI::cssLeading(c) : 0;
         if (extra || leading)
             it.placed = false;
-        line.above = std::max(line.above, it.top + it.base - it.shift + extra / 2);
-        line.below = std::max(line.below, it.h - it.base + it.bottom + it.shift + extra - extra / 2);
+        const int32_t above = it.top + it.base + extra / 2;
+        const int32_t below = it.h - it.base + it.bottom + extra - extra / 2;
+        line.above = std::max(line.above, above * kUnits - it.shift);
+        line.below = std::max(line.below, below * kUnits + it.shift);
         items.push_back(it);
         line.end = items.size();
     }
     bool changed = false;
+    int32_t remainder = 0;
     for (size_t k = 0; k < lines.size(); ++k) {  // where a word on the strut holds the baseline
         Line& line = lines[k];
+        // Round the baseline and bottom to pixels, carrying the fraction to
+        // the next line so a repeated index cannot move a whole paragraph.
+        const int32_t baseline = remainder + line.above;
+        const int32_t bottom = baseline + line.below;
+        line.above = roundedOffset(baseline);
+        const int32_t pixels = roundedOffset(bottom);
+        line.below = pixels - line.above;
+        remainder = bottom - pixels * kUnits;
         for (size_t i = line.first; i < line.end; ++i) {
             if (items[i].placed)
                 line.rise = line.above - ascent;
@@ -1823,7 +1865,7 @@ void lineUpRow(lv_obj_t* row) {
             const LineItem& it = items[i];
             int32_t top = 0, bottom = low && i + 1 == line.end ? track - it.h : 0;
             if (!it.placed) {
-                top = line.above - line.rise + it.shift - it.base;
+                top = line.above - line.rise + roundedOffset(it.shift) - it.base;
                 bottom = track - top - it.h;
             }
             changed = setMargins(lined, it, top, bottom) || changed;
@@ -1945,11 +1987,16 @@ void Seg::asWords() {
                     ((it.st.decor & kUnderline) ? LV_TEXT_DECOR_UNDERLINE : 0) |
                     ((it.st.decor & kStrike) ? LV_TEXT_DECOR_STRIKETHROUGH : 0)), LV_PART_MAIN);
             }
-#endif
-            // a word of sup or sub: off the baseline; its line takes the move over and makes room
-            // for it (lineUpRow)
+            // Keep an index's baseline separate from CSS transforms.
             if (it.st.shift)
-                lv_obj_set_style_translate_y(w, it.st.shift, LV_PART_MAIN);
+                s_linedRows[row].items.push_back({w, 0, 0, 0, 0, it.st.shift});
+#else
+            // The mock has no layout pass. Expose the resulting displacement.
+            if (it.st.shift)
+                lv_obj_set_style_translate_y(w, roundedOffset(it.st.shift), LV_PART_MAIN);
+#endif
+            if (it.st.lineHeight != kInheritLineHeight)
+                UI::setLineHeightRule(w, it.st.lineHeight);
             makeClickable(w, it.st.href, it.st.onclick);
             if (live) {  // {var}: the TelaOS binding mechanism keeps the word up to date
                 TagRef none;
@@ -2040,11 +2087,33 @@ P::String reversedText(const P::String& text) {
     return true;
 }
 
-void inlineTag(const TagRef& t, const TagInfo* ti, Seg& seg, const Style& st) {
+// A block-level inline tag (or a link around widgets) splits the surrounding
+// text. Its children inherit line-height from the newly created box.
+[[gnu::noinline]] void inlineBox(const TagRef& t, Seg& seg, Style& s) {
+    seg.flush();
+    lv_obj_t* b = newBox(seg.box());
+    makeClickable(b, s.href, s.onclick);
+    applyGlobal(t, b);
+    s.lineHeight = kInheritLineHeight;
+    Inside in(t);
+    Seg inner(b, seg.ctx());
+    walk(t.cstart, t.cend, inner, s, false);
+    inner.flush();
+    collapse(b);
+    noteObj(seg.box(), b, 0, 0);
+}
+
+void inlineTag(const TagRef& t, const TagInfo* ti, Seg& seg, const Style& st, bool inlineOnly = false) {
     const uint8_t look = ti ? ti->look : L_PLAIN;
     if (look == L_SKIP) return;
     if (iconTag(t, seg, st)) return;
-    Style s = derive(st, t, look, seg.look().font);
+    bool block = false;
+    Style s = derive(st, t, look, seg.runSize(), 0, &block);
+    const bool canSplit = !inlineOnly && seg.box();
+    if (canSplit && (block || hasBlockOrAtom(t.cstart, t.cend))) {
+        inlineBox(t, seg, s);
+        return;
+    }
     Inside in(t);
     if (is(t.name, "bdo") && lower(attr(t, "dir")) == "rtl") {
         bdoRtl(t, seg, s);
@@ -2088,22 +2157,6 @@ bool linksStylesheet(std::string_view rel) {
     linkStylesheet(attr(t, "rel"), attr(t, "href"), attr(t, "media"), has(t, "disabled"));
 }
 
-// An inline element wrapping blocks or widgets (<a><img></a>): a tappable box. A function of its
-// own: its style and segment are on the stack only when there is one
-[[gnu::noinline]] void inlineBox(const TagRef& t, const TagInfo* ti, Seg& seg, const Style& st) {
-    seg.flush();
-    lv_obj_t* b = newBox(seg.box());
-    Style s = derive(st, t, ti->look, seg.look().font);
-    makeClickable(b, s.href, s.onclick);
-    applyGlobal(t, b);
-    Inside in(t);
-    Seg inner(b, seg.ctx());
-    walk(t.cstart, t.cend, inner, s, false);
-    inner.flush();
-    collapse(b);
-    noteObj(seg.box(), b, 0, 0);
-}
-
 void handleTag(const TagRef& t, Seg& seg, const Style& st, bool inlineOnly) {
     const char* n = t.name.c_str();
     if (is(n, "br")) {
@@ -2126,12 +2179,7 @@ void handleTag(const TagRef& t, Seg& seg, const Style& st, bool inlineOnly) {
         return;
     }
     if (ti && ti->kind == Kind::Inline) {
-        // an inline element wrapping blocks or widgets (<a><img></a>) becomes a tappable box
-        if (!inlineOnly && hasBlockOrAtom(t.cstart, t.cend)) {
-            inlineBox(t, ti, seg, st);
-            return;
-        }
-        inlineTag(t, ti, seg, st);
+        inlineTag(t, ti, seg, st, inlineOnly);
         return;
     }
     if (!ti && !isTelaTag(n)) {  // unknown element: its content shows, as in a browser
@@ -2211,11 +2259,27 @@ void textBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx);
         s_fieldset.legend = lv_obj_get_child(box, -1);
 }
 
+// The paragraph object is only created on flush. Relative sizes and baseline
+// shifts in its children need the paragraph's font before that.
+[[gnu::noinline]] int textFont(const TagRef& t, int parent, int fallback) {
+    for (const auto& d : textDecls(t)) {
+        if (d.name != "font-size")
+            continue;
+        const int px = UI::cssFontSize(d.value, parent);
+        if (px > 0)
+            return px;
+    }
+    return fallback;
+}
+
 [[gnu::noinline]] void textBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
-    const TextLook look = lookFor(t.name, UI::Font::sizeOf(lv_obj_get_style_text_font(box, LV_PART_MAIN)));
+    const int parent = UI::Font::sizeOf(lv_obj_get_style_text_font(box, LV_PART_MAIN));
+    const TextLook look = lookFor(t.name, parent);
     if (!hasBlockOrAtom(t.cstart, t.cend)) {
+        const bool rich = memchr(t.cstart, '<', t.cend - t.cstart) != nullptr;
+        const int font = rich ? textFont(t, parent, look.font) : look.font;
         Inside in(t);  // its runs and widgets are inside it; its own style ignores this (see CssScope)
-        Seg seg(box, ctx, &t, look);
+        Seg seg(box, ctx, &t, look, font);
         walk(t.cstart, t.cend, seg, plainStyle(), true);
         if (seg.empty() && !attr(t, "id").empty()) {  // empty but addressable: keep a label for ui.setText
             lv_obj_t* l = newTextLabel(box, "");
@@ -3288,6 +3352,11 @@ void renderBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
 // ============ Public API ============
 
 bool handles(const char* tag) { return tag && info(tag) != nullptr; }
+
+bool isTextBlock(std::string_view tag) {
+    const auto* meta = info(tag);
+    return meta && (meta->kind == Kind::Text || meta->kind == Kind::Item);
+}
 
 bool isVoid(const char* tag) { return tag && isVoidName(tag); }
 

@@ -81,7 +81,9 @@ int32_t leadingFor(int32_t rule, int32_t fontPx, const lv_font_t* font) {
     return std::clamp<int32_t>(height, 1, INT16_MAX) - lv_font_get_line_height(font);
 }
 
-bool lineHeightValue(std::string_view v, float fontPx, int32_t& rule) {
+}  // namespace
+
+bool cssLineHeight(std::string_view v, float fontPx, int32_t& rule) {
     v = trimmed(v);
     if (equalsNoCase(v, "normal")) {
         rule = 0;
@@ -105,7 +107,20 @@ bool lineHeightValue(std::string_view v, float fontPx, int32_t& rule) {
     return true;
 }
 
-}  // namespace
+void setLineHeightRule(lv_obj_t* text, int32_t rule, lv_style_selector_t sel) {
+#ifndef LVGL_MOCK_ENABLED
+    const auto prop = lineHeightProp();
+    if (prop == LV_STYLE_PROP_INV)
+        return;
+    lv_style_value_t v{};
+    v.num = rule;
+    lv_obj_set_local_style_prop(text, prop, v, sel);
+#else
+    (void)text;
+    (void)rule;
+    (void)sel;
+#endif
+}
 
 int32_t cssLeading(lv_obj_t* text) {
 #ifndef LVGL_MOCK_ENABLED
@@ -139,18 +154,11 @@ void applyCssText(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_
             else if (cssLength(v, em, px)) lv_obj_set_style_text_letter_space(o, px, sel);
         } else if (name == "line-height") {
             int32_t rule = 0;
-            if (lineHeightValue(value, em, rule)) {
+            if (cssLineHeight(value, em, rule)) {
                 // LVGL adds this much between lines; normal is the font's own line
                 const int32_t px = static_cast<int32_t>(em);
                 lv_obj_set_style_text_line_space(o, leadingFor(rule, px, UI::Font::get(px)), sel);
-#ifndef LVGL_MOCK_ENABLED
-                const auto prop = lineHeightProp();
-                if (prop != LV_STYLE_PROP_INV) {
-                    lv_style_value_t v{};
-                    v.num = rule;
-                    lv_obj_set_local_style_prop(o, prop, v, sel);
-                }
-#endif
+                setLineHeightRule(o, rule, sel);
             }
         } else if (name == "white-space") {
             nowrap = equalsNoCase(trimmed(value), "nowrap");
