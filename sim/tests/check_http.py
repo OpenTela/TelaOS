@@ -17,13 +17,26 @@ from sim_screens import read_png
 requests = []
 
 
-def stripes():
-    def chunk(name, data):
-        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+def chunk(name, data):
+    return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 
-    row = b"\0" + b"\xff\0\0\xff" * 8 + b"\0\xff\0\x80" * 8 + b"\xff\xff\xff\0" * 8
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 24, 16, 8, 6, 0, 0, 0)) +
-            chunk(b"IDAT", zlib.compress(row * 16)) + chunk(b"IEND", b""))
+
+def png(mode, row, palette=b""):
+    header = struct.pack(">IIBBBBB", 24, 16, 8, mode, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + palette +
+            chunk(b"IDAT", zlib.compress((b"\0" + row) * 16)) + chunk(b"IEND", b""))
+
+
+# Eight distinct resources including the two SVGs, exactly the WebView limit.
+GREEN = chunk(b"PLTE", b"\0\xff\0")
+PNGS = {
+    "stripes.png": png(6, b"\xff\0\0\xff" * 8 + b"\0\xff\0\x80" * 8 + b"\xff\xff\xff\0" * 8),
+    "rgb.png": png(2, b"\xff\x80\0" * 24),
+    "gray.png": png(0, b"\x80" * 24),
+    "gray-alpha.png": png(4, b"\xff\x80" * 24),
+    "palette.png": png(3, b"\0" * 24, GREEN),
+    "palette-alpha.png": png(3, b"\0" * 24, GREEN + chunk(b"tRNS", b"\x80")),
+}
 
 
 BAD_SVG = b'<svg width="20" height="20"><script src="/never.js"/></svg>'
@@ -45,7 +58,8 @@ ART = b"""<?xml version="1.0"?>
 PICTURES = """<body style="margin:0;background:#0000ff">
 <img id="png" src="stripes.png" width="72" height="48" alt="missing"><img
 id="narrow" src="stripes.png" width="12"><img id="art" src="art.svg?v=2" width="96" alt="absent"><img
-id="broken" src="bad.svg" alt="fallback"><p id="done">Ready</p></body>"""
+src="rgb.png"><img src="gray.png"><img src="gray-alpha.png"><img src="palette.png"><img
+src="palette-alpha.png"><img id="broken" src="bad.svg" alt="fallback"><p id="done">Ready</p></body>"""
 
 
 def check_pixels(path, probes):
@@ -133,8 +147,8 @@ class Site(BaseHTTPRequestHandler):
             self.send(BAD_SVG, mime="image/svg+xml")
         elif self.path == "/pictures":
             self.send(PICTURES.encode())
-        elif self.path == "/stripes.png":
-            self.send(stripes(), mime="image/png")
+        elif self.path[1:] in PNGS:
+            self.send(PNGS[self.path[1:]], mime="image/png")
         elif self.path == "/image.png":
             self.send(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), mime="image/png")
         elif self.path == "/dir/second":
@@ -181,7 +195,8 @@ if __name__ == "__main__":
         threading.Thread(target=second.serve_forever, daemon=True).start()
         cleanup.callback(second.shutdown)
         folder = Path(tmp)
-        (folder / "stripes.png").write_bytes(stripes())
+        for name, data in PNGS.items():
+            (folder / name).write_bytes(data)
         (folder / "art.svg").write_bytes(ART)
         (folder / "bad.svg").write_bytes(BAD_SVG)
         check(folder / "local.html", PICTURES, "waitfor @done Ready 5000; expect @png :w 72; expect @narrow :h 8; "
@@ -199,7 +214,9 @@ if __name__ == "__main__":
                                                       (60, 25, "0000ff"), (10, 40, "ff0000"),
                                                       (95, 10, "857a00"), (119, 10, "00857a"),
                                                       (155, 23, "f7f7ff"), (167, 23, "8585ff"),
-                                                      (177, 2, "0000ff")])
+                                                      (177, 2, "0000ff"), (192, 40, "ff8000"),
+                                                      (216, 40, "808080"), (240, 40, "8080ff"),
+                                                      (264, 40, "00ff00"), (288, 40, "00807f")])
         if js == "ON":
             check(folder / "fetch.html", """
               <p id="result">start</p><script>
