@@ -1,0 +1,356 @@
+"""Capture static HTML once, replay identical pages in Chromium and a real TelaOS WebView."""
+import argparse
+import concurrent.futures
+import hashlib
+import html
+from html.parser import HTMLParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.parse import urljoin, urlsplit, urldefrag
+import urllib.request
+
+from sim_screens import read_png
+
+SITES = Path(__file__).with_name("web_sites.txt")
+LIMIT = 256 * 1024
+SIZE = 480
+
+
+class SameHost(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl)[:2] != urlsplit(req.full_url)[:2]:
+            raise ValueError("redirect to another origin")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(url, limit):
+    req = urllib.request.Request(url, headers={"User-Agent": "TelaOS-Web-compat/1.0 (+https://github.com/OpenTela/TelaOS)"})
+    with urllib.request.build_opener(SameHost()).open(req, timeout=9) as response:
+        data = response.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("size limit")
+        return response.geturl(), response.headers.get_content_type(), response.headers.get_content_charset(), data
+
+
+class Snapshot(HTMLParser):
+    """Preserve text and layout, replace image and stylesheet addresses by local routes."""
+    def __init__(self, base):
+        super().__init__(convert_charrefs=False)
+        self.base = base
+        self.links = {}
+        self.parts = []
+        self.script = False
+
+    def handle_decl(self, decl):
+        if decl.lower().startswith("doctype html"):
+            self.parts.append("<!doctype html>")
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self.script = True
+        if self.script or tag in ("base", "meta", "iframe", "embed", "object", "source"):
+            return
+        attrs = dict(attrs)
+        if tag == "link" and (attrs.get("rel") or "").lower() != "stylesheet":
+            return
+        key = {"img": "src", "link": "href"}.get(tag)
+        if key and attrs.get(key):
+            url = urldefrag(urljoin(self.base, attrs[key]))[0]
+            if urlsplit(url)[:2] == urlsplit(self.base)[:2] and (url in self.links or len(self.links) < 32):
+                attrs[key] = self.links.setdefault(url, f"r{len(self.links)}")
+            else:
+                attrs.pop(key)
+        self.parts.append("<" + tag)
+        for k, v in attrs.items():
+            if k.startswith("on") or k in ("srcset", "srcdoc", "ping", "action", "poster", "loading"):
+                continue
+            self.parts.append(" " + k + ("" if v is None else '="' + html.escape(v, quote=True) + '"'))
+        self.parts.append(">")
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in ("img", "input", "link", "meta", "br", "hr", "source"):
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.script = False
+        elif tag not in ("iframe", "object"):
+            self.parts.append("</" + tag + ">")
+
+    def handle_data(self, data):
+        if not self.script:
+            self.parts.append(data)
+
+    def handle_entityref(self, name):
+        self.parts.append(f"&{name};")
+
+    def handle_charref(self, name):
+        self.parts.append(f"&#{name};")
+
+
+def capture(item):
+    folder, url = item
+    folder.mkdir(parents=True, exist_ok=True)
+    metadata = folder / "site.json"
+    if metadata.exists() and json.loads(metadata.read_text("utf-8"))["url"] == url:
+        return
+    record = {"url": url, "resources": {}}
+    try:
+        base, mime, charset, data = fetch(url, LIMIT)
+        if mime != "text/html":
+            raise ValueError(mime)
+        parser = Snapshot(base)
+        parser.feed(data.decode(charset or "utf-8", "replace"))
+        parser.close()
+        page = "".join(parser.parts).encode()
+        if len(page) > LIMIT:
+            raise ValueError("snapshot size limit")
+        (folder / "index.html").write_bytes(page)
+        record["sha256"] = hashlib.sha256(page).hexdigest()
+        remaining = LIMIT
+        for address, name in parser.links.items():
+            if not remaining:
+                break
+            try:
+                _, mime, _, body = fetch(address, remaining)
+                if mime not in ("text/css", "image/jpeg", "image/svg+xml", "image/png"):
+                    continue
+                (folder / name).write_bytes(body)
+                remaining -= len(body)
+                record["resources"][name] = {"mime": mime, "sha256": hashlib.sha256(body).hexdigest()}
+            except (OSError, ValueError) as e:
+                record.setdefault("skipped", {})[name] = str(e)
+        record["references"] = len(parser.links)
+    except (OSError, ValueError, LookupError) as e:
+        record["error"] = str(e)
+    metadata.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    print(folder.name, url, record.get("error", len(record["resources"])), flush=True)
+
+
+def collect(root):
+    urls = SITES.read_text("utf-8").splitlines()
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+        list(pool.map(capture, [(root / f"{index:02}", url) for index, url in enumerate(urls, 1)]))
+
+
+class Replay(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        item = self.server.files.get(self.path)
+        if item is None:
+            self.send_error(404)
+            return
+        mime, data = item
+        self.server.hits.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+
+APP = """<app title="Test"><ui default="/main"><page id="main">
+<label id="status" w="1" h="1">start</label>
+<webview id="frame" w="100%" h="100%" network="true" src="URL"/>
+</page></ui><script>
+webview.on("frame",function(event,value)
+    if event=="load" or event=="error" then
+        document.getElementById("status").textContent=event
+    end
+end)
+</script></app>"""
+
+
+def compare(a, b):
+    w, h, first = read_png(a)
+    x, y, second = read_png(b)
+    if (w, h) != (SIZE, SIZE) or (x, y) != (w, h):
+        raise ValueError(f"size mismatch {w}x{h} / {x}x{y}")
+    delta = bytes(abs(i-j) for i, j in zip(first, second))
+    changed = sum(max(rgb) > 32 for rgb in zip(delta[::3], delta[1::3], delta[2::3]))
+    return {"mae": round(sum(delta)/len(delta), 3), "diff_pct": round(changed*100/(w*h), 2),
+            "uniform_tela": first == first[:3]*(w*h), "uniform_chrome": second == second[:3]*(w*h)}
+
+
+def run_site(opts, folder, site, server, profile):
+    out = opts.out / folder.name
+    out.mkdir(parents=True, exist_ok=True)
+    files = {"/index.html": ("text/html; charset=utf-8", (folder/"index.html").read_bytes())}
+    for key, resource in site["resources"].items():
+        if not re.fullmatch(r"r\d+", key):
+            raise ValueError("invalid resource name")
+        files["/" + key] = (resource["mime"], (folder/key).read_bytes())
+    for name, (_, data) in files.items():
+        manifest = site if name == "/index.html" else site["resources"][name[1:]]
+        if hashlib.sha256(data).hexdigest() != manifest["sha256"]:
+            raise ValueError("changed snapshot")
+    server.files = files
+    server.hits = []
+    url = f"http://127.0.0.1:{server.server_port}/index.html"
+    app = out / "probe.bax"
+    app.write_text(APP.replace("URL", url), encoding="utf-8")
+    fingerprint = hashlib.sha256(json.dumps(site["resources"], sort_keys=True).encode()).hexdigest()
+    row = {"id": folder.name, "url": site["url"], "sha256": site["sha256"],
+           "assets_sha256": fingerprint, "available": len(files)-1}
+    env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
+               NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+    start = time.monotonic()
+    try:
+        with (out/"sim.log").open("wb") as log:
+            proc = subprocess.run([opts.exe, "--ephemeral", "--open", app, "--screen", f"{SIZE}x{SIZE}",
+                               "--run", "waitfor @status load 6500; wait 80; shot tela; tree tela; quit",
+                               "--out", out], env=env, stdout=log, stderr=subprocess.STDOUT, timeout=16)
+    except subprocess.TimeoutExpired:
+        proc = None
+    row["wall_ms"] = round((time.monotonic()-start)*1000)
+    row["loaded"] = len(set(server.hits)-{"/index.html"})
+    if proc is None:
+        row["error"] = "load timeout"
+    elif proc.returncode:
+        row["error"] = f"simulator exit {proc.returncode}"
+    else:
+        tree = json.loads((out/"tela.json").read_text("utf-8"))
+        row.update(virtual_ms=tree["time_ms"], memory=tree["mem"])
+    ref = out / "chrome.png"
+    if opts.base:
+        baseline = opts.base / folder.name
+        prev = json.loads((baseline/"result.json").read_text("utf-8"))
+        if prev["sha256"] != site["sha256"] or prev["assets_sha256"] != fingerprint:
+            raise ValueError("different baseline")
+        ref.write_bytes((baseline/"chrome.png").read_bytes())
+    else:
+        cmd = [opts.chrome, "--headless", "--disable-gpu", "--no-first-run", "--disable-background-networking",
+               "--hide-scrollbars", "--force-device-scale-factor=1", "--no-proxy-server",
+               "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+               f"--user-data-dir={profile}", f"--window-size={SIZE},{SIZE}", f"--screenshot={ref.resolve()}", url]
+        with (out/"chrome.log").open("wb") as log:
+            subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, timeout=20, check=True)
+    if proc is not None and not proc.returncode:
+        row.update(compare(out/"tela.png", ref))
+    return row
+
+
+def report(out, rows):
+    """Keep the report local. Only links to captured pixels, never the source markup."""
+    good = [row for row in rows if "diff_pct" in row]
+    skipped = [row for row in rows if "skipped" in row]
+    failed = [row for row in rows if "error" in row]
+    uniform = sum(bool(r.get("uniform_tela") or r.get("uniform_chrome")) for r in good)
+    cards = []
+    for row in sorted(good, key=lambda x: -x["diff_pct"]):
+        key = html.escape(row["id"], quote=True)
+        name = html.escape(row["url"])
+        mem = row["memory"]
+        dram, psram = mem["dram"], mem["psram"]
+        stack = mem["stack"]
+        notes = []
+        if row.get("uniform_tela"):
+            notes.append("Одноцветный кадр TelaOS")
+        if row.get("uniform_chrome"):
+            notes.append("Одноцветный эталон Chromium")
+        if dram["min_free"] < 8192:
+            notes.append(f'Минимум свободной DRAM — {dram["min_free"]} Б')
+        if row.get("glyphs"):
+            notes.append(f'Пропущено разных символов — {row["glyphs"]}')
+        if row.get("images"):
+            notes.append(f'Ошибок открытия изображений — {row["images"]}')
+        warnings = " · ".join(notes)
+        cards.append(f"""<article id="p{key}">
+          <header><b>{name}</b><strong>{row["diff_pct"]:.2f} %</strong></header>
+          <div class="shots"><a href="{key}/tela.png">TelaOS<img loading="lazy" src="{key}/tela.png" alt="TelaOS"></a>
+          <a href="{key}/chrome.png">Chromium<img loading="lazy" src="{key}/chrome.png" alt="Chromium"></a></div>
+          <footer>Ресурсы {row["loaded"]}/{row["available"]} · Время {row["wall_ms"]} мс ·
+          Пик PSRAM {(psram["total"]-psram["min_free"])/1024:.0f} КиБ ·
+          Стек {stack["used"]/1024:.1f} КиБ · <a href="{key}/result.json">JSON</a></footer>
+          <aside>{warnings}</aside></article>""")
+    other = "".join("<li>" + html.escape(r["url"]+" — "+r.get("error", r.get("skipped", ""))) + "</li>"
+                    for r in failed + skipped)
+    page = """<!doctype html><html lang="ru"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>TelaOS Web · Проверка страниц</title><style>
+    body{margin:0 auto;padding:32px 18px;font:16px/1.5 system-ui;color:#17233c;background:#eef2f8;max-width:1000px}
+    article{padding:18px;border-radius:16px;background:white;margin:20px auto}
+    header,.shots{display:flex;justify-content:space-between;gap:12px}
+    b{overflow-wrap:anywhere}strong{color:#394ee2;white-space:nowrap}h1{margin:0}
+    .shots a{width:49%;margin:12px 0}img{display:block;width:100%;aspect-ratio:1;border:1px solid #e6eaf0}
+    footer,li{color:#485872;font-size:14px}a{color:#304cb0;text-decoration:none}
+    aside{color:#983f10;font-size:14px}aside:not(:empty){margin-top:8px}summary{cursor:pointer}
+    </style>"""
+    page += f"""<h1>TelaOS Web · 480 × 480</h1>
+    <p>Получено пар кадров — <b>{len(good)}</b> · С одноцветным кадром — {uniform} · Ошибок — {len(failed)} · Пропущено — {len(skipped)}</p>
+    <p>Статические страницы без JavaScript. Процент показывает долю пикселей с разницей
+    более 32 из 255 хотя бы по одному каналу RGB. На разницу влияют шрифты и тема.
+    Ресурсы посчитаны по ответам сервера. Одноцветные кадры требуют отдельной проверки.
+    Время включает запуск симулятора и сохранение кадра. Нажмите на кадр для просмотра в полном размере.</p>
+    <details><summary>Пропуски и ошибки</summary><ul>{other}</ul></details>"""
+    (out/"index.html").write_text(page + "".join(cards) + "</html>", encoding="utf-8")
+    (out/"report.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+
+
+def warnings(row, out):
+    if "diff_pct" in row:
+        log = (out/row["id"]/"sim.log").read_text("utf-8", errors="replace")
+        row["glyphs"] = len(set(re.findall(r"glyph dsc. not found for (U\+[0-9A-Fa-f]+)", log)))
+        row["images"] = log.count("Failed to open image")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sites", type=Path, required=True)
+    parser.add_argument("--capture", action="store_true")
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--exe", type=Path)
+    parser.add_argument("--chrome", type=Path)
+    parser.add_argument("--base", type=Path)
+    parser.add_argument("--only", nargs="+")
+    opts = parser.parse_args()
+    if opts.capture:
+        collect(opts.sites)
+    if not opts.out and opts.capture:
+        return
+    if opts.base and opts.out and opts.out.resolve() == opts.base.resolve():
+        parser.error("--base and --out must differ")
+    if not opts.exe or not opts.out or not (opts.chrome or opts.base):
+        parser.error("replay needs --exe --out and either --chrome or --base")
+    opts.out.mkdir(exist_ok=True, parents=True)
+    results = []
+    with ThreadingHTTPServer(("127.0.0.1", 0), Replay) as server, tempfile.TemporaryDirectory() as profile:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        for path in sorted(opts.sites.glob("*/site.json")):
+            folder = path.parent
+            if opts.only and folder.name not in opts.only:
+                continue
+            site = json.loads(path.read_text("utf-8"))
+            row = {"id": folder.name, "url": site["url"], "sha256": site.get("sha256")}
+            if "error" in site:
+                row["skipped"] = site["error"]
+            else:
+                try:
+                    row = run_site(opts, folder, site, server, profile)
+                except (ValueError, KeyError, OSError, subprocess.SubprocessError) as e:
+                    row["error"] = str(e)
+            warnings(row, opts.out)
+            results.append(row)
+            dest = opts.out/folder.name
+            dest.mkdir(exist_ok=True)
+            (dest/"result.json").write_text(json.dumps(row, indent=2), encoding="utf-8")
+            print(folder.name, site["url"], row.get("error", row.get("skipped", row.get("diff_pct"))), flush=True)
+        server.shutdown()
+    report(opts.out, results)
+    if not any("diff_pct" in row for row in results) or any("error" in row for row in results):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
