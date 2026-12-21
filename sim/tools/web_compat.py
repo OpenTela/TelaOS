@@ -296,6 +296,10 @@ def report(out, rows):
             notes.append(f'Без источника в снимке — {row["no_source"]}')
         if row.get("not_saved"):
             notes.append(f'Нет файла в снимке — {row["not_saved"]}')
+        if row.get("sources"):
+            notes.append("По порядку — " + ", ".join(
+                html.escape(source) + (" ×" if row["image_states"].get(key) != "ready" else "")
+                for key, source in row["sources"].items()))
         warnings = " · ".join(notes)
         cards.append(f"""<article id="p{key}">
           <header><b>{name}</b><strong>{row["diff_pct"]:.2f} %</strong></header>
@@ -367,10 +371,66 @@ def warnings(row, out, folder, site):
         row["image_states"] = states
 
 
+def image_sheets(sites, dest):
+    """Exercise all saved images, including ones below the fold or in hidden elements."""
+    group = []
+    size = index = 0
+
+    def write_sheet():
+        folder = dest / f"{index:02}"
+        folder.mkdir(parents=True)
+        page = ['<!doctype html><body style="margin:0;background:#d7e3ed">']
+        resources, sources = {}, {}
+        for n, (source, name, data, meta) in enumerate(group):
+            key = f"r{n}"
+            sources[key] = f"{source}/{name}"
+            resources[key] = meta
+            (folder/key).write_bytes(data)
+            page.append(f'<img src="{key}" loading="eager" width="116" height="116" alt="{key}">')
+        page = "".join(page).encode()
+        (folder/"index.html").write_bytes(page)
+        record = {"url": f"Лист {index} · " + " · ".join(dict.fromkeys(x[0] for x in group)),
+                  "resources": resources, "sources": sources, "sha256": hashlib.sha256(page).hexdigest()}
+        (folder/"site.json").write_text(json.dumps(record), encoding="utf-8")
+
+    for path in sorted(sites.glob("*/site.json")):
+        site = json.loads(path.read_text("utf-8"))
+        if "error" in site:
+            continue
+        for key, meta in site["resources"].items():
+            if not meta["mime"].startswith("image/") or not re.fullmatch(r"r\d+", key):
+                continue
+            data = (path.parent/key).read_bytes()
+            if hashlib.sha256(data).hexdigest() != meta["sha256"]:
+                raise ValueError(f"changed image in {path.parent.name}/{key}")
+            # Decoding a large PNG needs transient space for the original raster.
+            # Measure it without unrelated live textures from other sites.
+            large = False
+            if data.startswith(b"\x89PNG") and len(data) >= 24:
+                pixels = int.from_bytes(data[16:20], "big") * int.from_bytes(data[20:24], "big")
+                large = pixels > 512 * 1024
+            if group and (large or len(group) >= 12 or size + len(data) > LIMIT):
+                index += 1
+                write_sheet()
+                group.clear()
+                size = 0
+            group.append((path.parent.name, key, data, meta))
+            size += len(data)
+            if large:
+                index += 1
+                write_sheet()
+                group.clear()
+                size = 0
+    if group:
+        index += 1
+        write_sheet()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sites", type=Path, required=True)
     parser.add_argument("--capture", action="store_true")
+    parser.add_argument("--images-only", action="store_true", help="Render sheets of all captured images")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--exe", type=Path)
     parser.add_argument("--chrome", type=Path)
@@ -388,6 +448,10 @@ def main():
     opts.out.mkdir(exist_ok=True, parents=True)
     results = []
     with ThreadingHTTPServer(("127.0.0.1", 0), Replay) as server, tempfile.TemporaryDirectory() as profile:
+        if opts.images_only:
+            sheets = Path(profile)/"sheets"
+            image_sheets(opts.sites, sheets)
+            opts.sites = sheets
         threading.Thread(target=server.serve_forever, daemon=True).start()
         for path in sorted(opts.sites.glob("*/site.json")):
             folder = path.parent
@@ -403,6 +467,8 @@ def main():
                 except (ValueError, KeyError, OSError, subprocess.SubprocessError) as e:
                     row["error"] = str(e)
             warnings(row, opts.out, folder, site)
+            if "sources" in site:
+                row["sources"] = site["sources"]
             results.append(row)
             dest = opts.out/folder.name
             dest.mkdir(exist_ok=True)

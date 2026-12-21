@@ -1,8 +1,13 @@
 #include "ui/ui_svg.h"
+#include "ui/ui_png.h"
 
 #include "ui/css_parser.h"
 #include "ui/css_values.h"
 #include "ui/ui_tag_reader.h"
+#include "utils/font.h"
+#ifndef LVGL_MOCK_ENABLED
+#include "src/draw/lv_image_decoder_private.h"
+#endif
 #include <algorithm>
 #include <cmath>
 
@@ -304,17 +309,28 @@ bool gradientTag(Text name) {
 
 // Resolve local references in either order. Views stay valid during this render only.
 struct Gradients {
+    Css styles;
+    size_t styleBytes = 0;
     Gradient entries[24];
     int count = 0;
 
     bool collect(Text source, Point viewport) {
-        if (source.find("url(") == source.npos)
+        const bool plain = source.find("url(") == source.npos && source.find("<style") == source.npos;
+        if (plain)
             return true;
         TagReader reader(source);
         StartTag tag;
         while (!reader.done()) {
             if (reader.next(tag) != TagReader::Step::Tag)
                 continue;
+            if (tag.name == "style") {
+                const auto css = reader.content(tag);
+                styleBytes += css.size();
+                if (styleBytes > 8192)
+                    return false;
+                styles.parse(css);
+                continue;
+            }
             if (!gradientTag(tag.name))
                 continue;
             if (count == 24)
@@ -348,12 +364,17 @@ struct Paint {
     const Gradient *fillGradient = nullptr, *strokeGradient = nullptr;
     Transform transform;
     CssColor fill, stroke{0, 0}, color;
-    float width = 1;
+    float width = 1, fontSize = 16;
+    bool bold = false;
     bool evenOdd = false;
-    Text clipId;
-    Transform clipTransform;
+    Text clipId, maskId;
+    Transform clipTransform, maskTransform;
 
     bool property(Text name, Text value) {
+        if (name == "font-size")
+            return length(value, fontSize) && fontSize > 0 && fontSize <= 512;
+        if (name == "font-weight")
+            bold = value == "bold" || value == "700" || value == "800" || value == "900";
         if (name == "stroke-width")
             return length(value, width) && width >= 0;
         if (name == "fill-rule")
@@ -387,8 +408,22 @@ struct Paint {
         return true;
     }
 
-    bool apply(const Attrs& a) {
-        const auto style = Css::declarations(valueOf(a, "style"));
+    bool reference(Text value, Text& id, Transform& map) const {
+        if (value.empty() || value == "none")
+            return true;
+        const bool local = value.size() > 6 && value.substr(0, 5) == "url(#" && value.back() == ')';
+        if (!local || !id.empty())
+            return false;
+        id = value.substr(5, value.size() - 6);
+        map = transform;
+        return true;
+    }
+
+    bool apply(const Attrs& a, Text tag = {}) {
+        const auto inlineStyle = valueOf(a, "style");
+        const CssElement el{tag, valueOf(a, "id"), valueOf(a, "class"), a.text(), {}};
+        const bool match = palette->styleBytes && !tag.empty();
+        const auto style = match ? palette->styles.cascade(el, inlineStyle) : Css::declarations(inlineStyle);
         // currentColor is independent of attribute order.
         const auto c = valueOf(a, "color");
         if (!c.empty() && !property("color", c))
@@ -400,7 +435,7 @@ struct Paint {
         size_t pos = 0;
         Text name, value;
         while (a.next(pos, name, value)) {
-            if (name == "clip-path")
+            if (name == "clip-path" || name == "mask")
                 continue;
             if (name == "transform") {
                 if (!transform.parse(value))
@@ -410,14 +445,11 @@ struct Paint {
             if (name != "color" && !property(name, value))
                 return false;
         }
-        const auto clip = valueOf(a, "clip-path");
-        if (!clip.empty() && clip != "none") {
-            const bool local = clip.size() > 6 && clip.substr(0, 5) == "url(#" && clip.back() == ')';
-            if (!local || !clipId.empty())
-                return false;
-            clipId = clip.substr(5, clip.size() - 6);
-            clipTransform = transform;
-        }
+        const bool validClip = reference(valueOf(a, "clip-path"), clipId, clipTransform);
+        if (!validClip)
+            return false;
+        if (!reference(valueOf(a, "mask"), maskId, maskTransform))
+            return false;
         for (const auto& d : style) {
             if (!property(d.name, d.value))
                 return false;
@@ -440,7 +472,8 @@ struct Viewport {
             if (box.x < 0.001f || box.y < 0.001f)
                 return false;
             const auto aspect = valueOf(attrs, "preserveAspectRatio");
-            if (!aspect.empty() && aspect != "xMidYMid meet")
+            const bool centered = aspect == "xMidYMid" || aspect == "xMidYMid meet";
+            if (!aspect.empty() && !centered)
                 return false;
         }
         const bool sized = coord(attrs, "width", size.x) && coord(attrs, "height", size.y);
@@ -468,7 +501,10 @@ struct Viewport {
             }
             size = target;
         }
-        const bool fit = external && (!viewBox.empty() || fitNatural) && size.x > 0 && size.y > 0;
+        // Without a viewBox the requested viewport itself defines user units.
+        const bool fit = external && size.x > 0 && size.y > 0;
+        if (fit && viewBox.empty() && !fitNatural)
+            box = size;
         if (fit) {
             const int available = 2*maxPixels - livePixels;
             if (available < 1)
@@ -480,10 +516,10 @@ struct Viewport {
         }
         if (size.x < 1 || size.y < 1 || size.span() > maxSide)
             return false;
-        units = viewBox.empty() ? size : box;
+        units = fit || !viewBox.empty() ? box : size;
         bitmap.width = int(size.x + 0.5f);
         bitmap.height = int(size.y + 0.5f);
-        if (!viewBox.empty() || fitNatural) {
+        if (fit || !viewBox.empty()) {
             if (box.x <= 0 || box.y <= 0)
                 return false;
             scale = std::min(size.x / box.x, size.y / box.y);
@@ -755,52 +791,88 @@ struct Raster {
     Gradients palette;
     Path path;
     Paint paints[9];
-    P::Ptr<Path> clip;
+    P::Ptr<Path> clip, stencil;
     uint8_t mask[maxSide * 2];
+    Text document;
+    int shapes = 0;
 
-    // A clipPath in user space, inherited from the group that references it.
-    bool prepareClip(Text source, const Paint& paint) {
-        if (paint.clipId.empty())
-            return true;
-        budget -= int(source.size());
-        if (budget < 0)
+    // Look up fragments in the same document. Every scan costs the full document size.
+    bool lookup(Text id, StartTag& def, Text& content) {
+        budget -= int(document.size());
+        if (budget < 0 || id.empty())
             return false;
-        if (!clip)
-            clip = P::create<Path>();
-        if (!clip)
-            return false;
-        TagReader reader(source);
-        StartTag def;
+        TagReader reader(document);
         while (!reader.done()) {
             if (reader.next(def) != TagReader::Step::Tag)
                 continue;
-            const auto& attrs = def.attrs;
-            const bool found = def.name == "clippath" && valueOf(attrs, "id") == paint.clipId;
-            if (!found)
-                continue;
-            const auto units = valueOf(attrs, "clipPathUnits");
-            if (!units.empty() && units != "userSpaceOnUse")
-                return false;
-            clip->transform = paint.clipTransform;
-            if (!clip->transform.parse(valueOf(attrs, "transform")))
-                return false;
-            TagReader children(reader.content(def));
-            StartTag child;
-            bool seen = false;
-            while (!children.done()) {
-                if (children.next(child) != TagReader::Step::Tag)
-                    continue;
-                const auto transform = valueOf(child.attrs, "transform");
-                if (seen || !clip->transform.parse(transform))
-                    return false;
-                if (!clip->shape(child))
-                    return false;
-                seen = true;
+            if (valueOf(def.attrs, "id") == id) {
+                content = reader.content(def);
+                return true;
             }
-            return seen;
         }
         return false;
     }
+
+    bool instance(StartTag& tag, Text& content, Transform& map) {
+        auto href = valueOf(tag.attrs, "href");
+        if (href.empty())
+            href = valueOf(tag.attrs, "xlink:href");
+        Transform offset;
+        const bool placed = coord(tag.attrs, "x", offset.origin.x) && coord(tag.attrs, "y", offset.origin.y);
+        const bool local = href.substr(0, 1) == "#";
+        if (!local || !placed || !map.append(offset))
+            return false;
+        return lookup(href.substr(1), tag, content);
+    }
+
+    // One opaque white shape is equivalent to a binary mask in user space.
+    bool prepareClip(P::Ptr<Path>& out, Text id, Transform map, bool white) {
+        if (id.empty())
+            return true;
+        StartTag def;
+        Text content;
+        if (!lookup(id, def, content))
+            return false;
+        if (def.name != (white ? "mask" : "clippath"))
+            return false;
+        const auto units = valueOf(def.attrs, white ? "maskContentUnits" : "clipPathUnits");
+        if (!units.empty() && units != "userSpaceOnUse")
+            return false;
+        Paint region;
+        region.palette = &palette;
+        region.transform = map;
+        if (!region.apply(def.attrs))
+            return false;
+        TagReader children(content);
+        StartTag child;
+        bool seen = false;
+        while (!children.done()) {
+            if (children.next(child) != TagReader::Step::Tag)
+                continue;
+            if (seen || !region.apply(child.attrs))
+                return false;
+            if (child.name == "use") {
+                Text body;
+                if (!instance(child, body, region.transform))
+                    return false;
+                if (!region.apply(child.attrs))
+                    return false;
+            }
+            const bool solid = !region.fillGradient && region.fill.rgb == 0xffffff && region.fill.alpha == 255;
+            if (white && !solid)
+                return false;
+            if (!out)
+                out = P::create<Path>();
+            if (!out)
+                return false;
+            out->transform = region.transform;
+            if (!out->shape(child))
+                return false;
+            seen = true;
+        }
+        return seen;
+    }
+
     struct Crossing { float x; int winding; };
     Crossing hits[maxEdges];
     uint8_t samples[maxSide * 2];
@@ -911,7 +983,13 @@ struct Raster {
         const int end = std::min(bitmap.height, int(std::ceil(bottom + margin.y)));
         if (first >= end)
             return true;
-        const int clipping = paint.clipId.empty() ? 0 : clip->count + w;
+        const Path* regions[] = {paint.clipId.empty() ? nullptr : clip.get(),
+                                 paint.maskId.empty() ? nullptr : stencil.get()};
+        int clipping = 0;
+        for (auto* region : regions) {
+            if (region)
+                clipping += region->count + w;
+        }
         budget -= (end - first) * (w + path.count + clipping) * 2;
         if (budget < 0)
             return false;
@@ -924,9 +1002,11 @@ struct Raster {
                     fillRow(path, samples, sy, w, paint.evenOdd);
                 else if (!strokeRow(sy, w, radius, margin, inverse))
                     return false;
-                if (clipping) {
+                for (auto* region : regions) {
+                    if (!region)
+                        continue;
                     std::fill_n(mask, 2 * w, 0);
-                    fillRow(*clip, mask, sy, w, false);
+                    fillRow(*region, mask, sy, w, false);
                     for (int x = 0; x < 2*w; ++x)
                         samples[x] &= mask[x];
                 }
@@ -944,11 +1024,167 @@ struct Raster {
         return true;
     }
 
-    bool render(Bitmap& bitmap, Text source, const Paint& base) {
+#ifndef LVGL_MOCK_ENABLED
+    // Map the destination pixel centres back into a glyph or a decoded PNG.
+    bool stamp(Bitmap& dst, const lv_draw_buf_t& src, Transform map, CssColor ink) {
+        const bool glyph = src.header.cf == LV_COLOR_FORMAT_A8;
+        if (!glyph && src.header.cf != LV_COLOR_FORMAT_ARGB8888)
+            return false;
+        const float det = map.determinant();
+        if (std::abs(det) < 1e-20f)
+            return true;
+        const Point u = map.x * src.header.w, v = map.y * src.header.h;
+        Point lo = map.origin, hi = lo;
+        for (auto p : {lo + u, lo + v, lo + u + v}) {
+            lo.x = std::min(lo.x, p.x);
+            lo.y = std::min(lo.y, p.y);
+            hi.x = std::max(hi.x, p.x);
+            hi.y = std::max(hi.y, p.y);
+        }
+        const int x0 = int(std::clamp(lo.x, 0.f, float(dst.width)));
+        const int x1 = int(std::clamp(std::ceil(hi.x), 0.f, float(dst.width)));
+        const int y0 = int(std::clamp(lo.y, 0.f, float(dst.height)));
+        const int y1 = int(std::clamp(std::ceil(hi.y), 0.f, float(dst.height)));
+        budget -= (x1 - x0) * (y1 - y0);
+        if (budget < 0)
+            return false;
+        const Transform inv{{map.y.y / det, -map.x.y / det}, {-map.y.x / det, map.x.x / det}, {}};
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                const Point p = inv.vector(Point{x + 0.5f, y + 0.5f} - map.origin);
+                const bool inside = p.x >= 0 && p.y >= 0 && p.x < src.header.w && p.y < src.header.h;
+                if (!inside)
+                    continue;
+                const auto* row = src.data + int(p.y) * src.header.stride;
+                CssColor color = ink;
+                if (glyph)
+                    color.alpha = uint8_t(ink.alpha * row[int(p.x)] / 255);
+                else {
+                    const auto* b = row + 4 * int(p.x);
+                    color = {uint32_t(b[2] << 16 | b[1] << 8 | b[0]), b[3]};
+                }
+                blend(dst.data[y*dst.width+x], color, 4);
+            }
+        }
+        return true;
+    }
+
+    bool lettering(Bitmap& dst, const Paint& paint, Point pen, Text text) {
+        if (text.empty() || text.size() > 512 || paint.fillGradient)
+            return false;
+        const auto* font = Font::get(std::min(32, int(paint.fontSize + 0.5f)), paint.bold);
+        const float k = paint.fontSize / Font::sizeOf(font);
+        while (!text.empty()) {
+            uint32_t cp = uint8_t(text.front());
+            text.remove_prefix(1);
+            if (cp >= 128) {
+                if (cp < 194 || cp > 244)
+                    return false;
+                const int n = cp < 224 ? 1 : cp < 240 ? 2 : 3;
+                cp &= 63 >> n;
+                for (int i = 0; i < n; ++i) {
+                    if (text.empty() || (text.front() & 192) != 128)
+                        return false;
+                    cp = (cp << 6) | (text.front() & 63);
+                    text.remove_prefix(1);
+                }
+            }
+            if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+                return false;
+            if (cp == '<' || cp == '&')
+                return false;
+            lv_font_glyph_dsc_t g{};
+            if (!lv_font_get_glyph_dsc(font, &g, cp, 0))
+                return false;
+            bool ok = true;
+            if (g.box_w && g.box_h) {
+                const Point top{pen.x + k*g.ofs_x, pen.y - k*(g.box_h + g.ofs_y)};
+                auto map = paint.transform;
+                auto* scratch = lv_draw_buf_create(g.box_w, g.box_h, LV_COLOR_FORMAT_A8, 0);
+                ok = scratch && map.append({{k, 0}, {0, k}, top}) && g.format < LV_FONT_GLYPH_FORMAT_IMAGE;
+                if (ok) {
+                    const auto* buf = static_cast<const lv_draw_buf_t*>(lv_font_get_glyph_bitmap(&g, scratch));
+                    ok = buf && stamp(dst, *buf, map, paint.fill);
+                }
+                if (scratch)
+                    lv_draw_buf_destroy(scratch);
+            }
+            lv_font_glyph_release_draw_data(&g);
+            if (!ok)
+                return false;
+            pen.x += g.adv_w * k;
+        }
+        return true;
+    }
+
+    bool embed(Bitmap& dst, const Attrs& attrs, Transform map, Point pos) {
+        auto href = valueOf(attrs, "href");
+        if (href.empty())
+            href = valueOf(attrs, "xlink:href");
+        constexpr Text prefix = "data:image/png;base64,";
+        if (href.substr(0, prefix.size()) != prefix)
+            return false;
+        href.remove_prefix(prefix.size());
+        constexpr Text alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        P::String data;
+        data.reserve(href.size() * 3 / 4);
+        unsigned bits = 0, acc = 0;
+        for (char c : href) {
+            if (c == '=')
+                break;
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                continue;
+            const size_t index = alphabet.find(c);
+            if (index == Text::npos)
+                return false;
+            acc = (acc << 6) | unsigned(index);
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                data.push_back(char(acc >> bits));
+            }
+        }
+        if (!validPng(data, 256, 32768))
+            return false;
+        Point size;
+        const bool sized = coord(attrs, "width", size.x) && coord(attrs, "height", size.y);
+        if (!sized || size.x <= 0 || size.y <= 0)
+            return false;
+        budget -= int(data.size()) + 32768;
+        const auto free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        if (budget < 0 || free < 512 * 1024)
+            return false;
+        lv_image_dsc_t image{};
+        image.header.magic = LV_IMAGE_HEADER_MAGIC;
+        image.header.cf = LV_COLOR_FORMAT_RAW_ALPHA;
+        image.data = reinterpret_cast<const uint8_t*>(data.data());
+        image.data_size = data.size();
+        lv_image_decoder_dsc_t decoder{};
+        lv_image_decoder_args_t args{};
+        args.no_cache = true;
+        const auto result = lv_image_decoder_open(&decoder, &image, &args);
+        if (result != LV_RESULT_OK)
+            return false;
+        bool ok = false;
+        if (const auto* buf = decoder.decoded) {
+            const Point natural{float(buf->header.w), float(buf->header.h)};
+            const float k = std::min(size.x / natural.x, size.y / natural.y);
+            const Point offset = pos + (size - natural * k) * 0.5f;
+            ok = map.append({{k, 0}, {0, k}, offset}) && stamp(dst, *buf, map, {});
+        }
+        lv_image_decoder_close(&decoder);
+        return ok;
+    }
+#endif
+
+    bool render(Bitmap& bitmap, Text source, const Paint& base, int floor = 0) {
         TagReader reader(source);
         StartTag tag;
-        paints[0] = base;
-        int depth = 0, shapes = 0;
+        if (!floor)
+            document = source;
+        paints[floor] = base;
+        int depth = floor;
+        const int before = shapes;
         while (!reader.done()) {
             const auto rest = reader.rest();
             const auto step = reader.next(tag);
@@ -957,22 +1193,39 @@ struct Raster {
             if (step == TagReader::Step::Skip) {
                 const auto start = rest.find('<');
                 if (start != rest.npos && rest.substr(start, 4) == "</g>") {
-                    if (!depth)
+                    if (depth == floor)
                         return false;
                     --depth;
                 }
                 continue;
             }
             const bool definition = tag.name == "defs" || gradientTag(tag.name) ||
+                                    tag.name == "symbol" || tag.name == "mask" ||
                                     tag.name == "metadata" || tag.name == "clippath" || tag.name == "filter" ||
                                     tag.name == "sodipodi:namedview" || tag.name == "style";
-            if (definition || tag.name == "title" || tag.name == "desc") {
+            const bool info = tag.name == "title" || tag.name == "desc";
+            if (definition || info) {
                 reader.content(tag);
                 continue;
             }
             Paint paint = paints[depth];
-            if (!paint.apply(tag.attrs))
+            if (!paint.apply(tag.attrs, tag.name))
                 return false;
+            if (tag.name == "use") {
+                // Expand one level only. Nested instances and cycles fail closed.
+                Text body;
+                if (floor || !instance(tag, body, paint.transform))
+                    return false;
+                if (!paint.apply(tag.attrs, tag.name))
+                    return false;
+                if (tag.name == "g" || tag.name == "symbol") {
+                    if (depth == 8)
+                        return false;
+                    if (!render(bitmap, body, paint, depth + 1))
+                        return false;
+                    continue;
+                }
+            }
             if (tag.name == "g") {
                 if (tag.attrs.selfClosing())
                     continue;
@@ -987,13 +1240,37 @@ struct Raster {
             // A singular transform suppresses this shape, not its siblings.
             if (std::abs(path.transform.determinant()) < 1e-20f)
                 continue;
+#ifndef LVGL_MOCK_ENABLED
+            if (tag.name == "text" || tag.name == "image") {
+                if (!paint.maskId.empty() || !paint.clipId.empty())
+                    return false;
+                Point pos;
+                const bool placed = coord(tag.attrs, "x", pos.x) && coord(tag.attrs, "y", pos.y);
+                if (!placed)
+                    return false;
+                if (tag.name == "text") {
+                    const auto text = reader.content(tag);
+                    if (!lettering(bitmap, paint, pos, text))
+                        return false;
+                } else if (!embed(bitmap, tag.attrs, paint.transform, pos))
+                    return false;
+                continue;
+            }
+#endif
             path.bounds = paint.fillGradient || paint.strokeGradient;
-            if (!path.shape(tag) || !prepareClip(source, paint))
+            if (!path.shape(tag))
                 return false;
-            if (!draw(bitmap, paint, false) || !draw(bitmap, paint, true))
+            const bool clipped = prepareClip(clip, paint.clipId, paint.clipTransform, false);
+            if (!clipped)
+                return false;
+            const bool masked = prepareClip(stencil, paint.maskId, paint.maskTransform, true);
+            if (!masked)
+                return false;
+            const bool drawn = draw(bitmap, paint, false) && draw(bitmap, paint, true);
+            if (!drawn)
                 return false;
         }
-        return shapes && !depth;
+        return shapes > before && depth == floor;
     }
 };
 
@@ -1017,7 +1294,7 @@ lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, b
     if (!raster->palette.collect(source, view.units))
         return nullptr;
     base.palette = &raster->palette;
-    if (!base.apply(attrs))
+    if (!base.apply(attrs, "svg"))
         return nullptr;
     const Transform viewport{{view.scale, 0}, {0, view.scale}, view.origin};
     if (!base.transform.append(viewport))

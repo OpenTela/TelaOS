@@ -252,11 +252,36 @@ if __name__ == "__main__":
         check_pixels(folder / "wide/page.png", [(5, 15, "ff0000"), (98, 15, "00ff00")])
         (folder / "units.svg").write_bytes(b'<svg width="25.4mm" height="36pt" viewBox="0 0 96 48">'
             b'<!--' + b' ' * 33000 + b'--><defs><clipPath id="cut"><path d="M0 0H44V48H0Z"/>'
-            b'</clipPath></defs><g transform="translate(4 0)" clip-path="url(#cut)">'
-            b'<rect width="92" height="48" fill="red"/></g></svg>')
+            b'</clipPath><path id="box" d="M0 0H44V48H0Z"/><mask id="m" fill="white">'
+            b'<use href="#box" x="8"/></mask><g id="part"><rect width="92" height="48"/></g></defs>'
+            b'<g transform="translate(4 0)" clip-path="url(#cut)" mask="url(#m)">'
+            b'<use xlink:href="#part" fill="red" x="2"/></g></svg>')
         check(folder / "units.html", '<body style="margin:0;background:#0000ff">'
               '<img id="u" alt="missing" src="units.svg"></body>', "expect @u :w 96; expect @u :h 48")
-        check_pixels(folder / "units/page.png", [(1, 24, "0000ff"), (46, 24, "ff0000"), (50, 24, "0000ff")])
+        check_pixels(folder / "units/page.png", [(9, 24, "0000ff"), (13, 24, "ff0000"), (46, 24, "ff0000"), (50, 24, "0000ff")])
+        encoded = base64.b64encode(png(6, bytes.fromhex("00ff00ff") * 24)).decode()
+        (folder / "badge.svg").write_text(
+            '<svg width="96" height="48" viewBox="0 0 96 48" preserveAspectRatio="xMidYMid">'
+            '<defs><style>.word{fill:#ff0000;font-size:24px}</style>'
+            '<image id="icon" width="24" height="16" href="data:image/png;base64,' + encoded + '"/>'
+            '<symbol id="mark"><rect x="28" width="10" height="12" fill="blue"/></symbol></defs>'
+            '<use href="#icon" x="4" y="12"/><use href="#mark" y="12"/>'
+            '<text class="word" transform="translate(52 32) rotate(-12)">A</text></svg>', encoding="utf-8")
+        check(folder / "badge.html", '<body style="margin:0;background:white"><img id="b" src="badge.svg">'
+              '</body>', "expect @b :w 96; expect @b :h 48")
+        badge = folder / "badge/page.png"
+        check_pixels(badge, [(8, 15, "00ff00"), (35, 18, "0000ff"), (41, 18, "ffffff")])
+        width, _, pixels = read_png(badge)
+        red = sum(pixels[p] > 200 and pixels[p+1] < 100 and pixels[p+2] < 100
+                  for y in range(48) for x in range(44, 96) for p in [3*(y*width+x)])
+        if red < 8:
+            raise AssertionError("SVG text missing or stylesheet ignored")
+        for href in ("#loop", "ORIGIN/external.svg"):
+            check(folder / "loop.html", '<body><svg id="loop" width="24" height="24">'
+                  '<defs><g id="loop"><use href="#loop"/></g></defs><use href="' + href + '"/></svg>'
+                  '</body>', 'expect @loop "[svg]"')
+        if "/external.svg" in requests:
+            raise AssertionError("external SVG subrequest")
         if jpeg and sys.argv[4:5] != ["OFF"]:
             for name in ("progressive.jpg", "large.jpg"):
                 path = Path(__file__).parent / "fixtures" / "web" / name

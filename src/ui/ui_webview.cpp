@@ -1,6 +1,7 @@
 #include "ui/ui_webview.h"
 #include "ui/ui_jpeg.h"
 #include "ui/ui_svg.h"
+#include "ui/ui_png.h"
 #include "utils/log_config.h"
 
 #include "core/core.h"
@@ -162,15 +163,7 @@ struct Resource {
     const char* failure = nullptr;
 
     bool png() const {
-        const auto* p = reinterpret_cast<const uint8_t*>(bytes.data());
-        const bool valid = bytes.size() >= 33 && !bytes.compare(0, 8, "\x89PNG\r\n\x1a\n");
-        if (!valid)
-            return false;
-        const auto dimension = [p](size_t i) {
-            return (uint32_t(p[i]) << 24) | (p[i + 1] << 16) | (p[i + 2] << 8) | p[i + 3];
-        };
-        const auto w = dimension(16), h = dimension(20);
-        return w && h && w <= 2048 && h <= 2048 && w * h <= 768 * 1024;
+        return validPng(bytes, 2048, 768 * 1024);
     }
 };
 
