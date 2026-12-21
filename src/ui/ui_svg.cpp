@@ -1011,7 +1011,8 @@ lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, b
     if (!external)
         base.color.rgb = lv_color_to_u32(lv_obj_get_style_text_color(parent, LV_PART_MAIN)) & 0xffffff;
     Viewport view;
-    if (!bitmap || !raster || !view.init(attrs, *bitmap, target, external))
+    const bool ready = bitmap && raster && view.init(attrs, *bitmap, target, external);
+    if (!ready)
         return nullptr;
     if (!raster->palette.collect(source, view.units))
         return nullptr;
