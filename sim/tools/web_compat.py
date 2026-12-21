@@ -22,6 +22,7 @@ from sim_screens import read_png
 SITES = Path(__file__).with_name("web_sites.txt")
 LIMIT = 256 * 1024
 SIZE = 480
+DEFAULT_THRESHOLD = 3
 
 
 class SameHost(urllib.request.HTTPRedirectHandler):
@@ -269,6 +270,7 @@ def classify(row, threshold):
     if "diff_pixels" in row:
         row["threshold_pct"] = threshold
         row["above_threshold"] = row["diff_pixels"] * 100 > threshold * SIZE * SIZE
+        row["within_goal"] = not (row["above_threshold"] or row.get("uniform_tela") or row.get("uniform_chrome"))
 
 
 def report(out, rows, threshold):
@@ -278,6 +280,7 @@ def report(out, rows, threshold):
     failed = [row for row in rows if "error" in row]
     uniform = sum(bool(r.get("uniform_tela") or r.get("uniform_chrome")) for r in good)
     major = sum(r["above_threshold"] for r in good)
+    passed = sum(r["within_goal"] for r in good)
     modeled = [r["memory"] for r in good if r["memory"].get("runtime") != "native"]
     summary = ""
     if modeled:
@@ -344,6 +347,8 @@ def report(out, rows, threshold):
     aside{color:#983f10;font-size:14px}aside:not(:empty){margin-top:8px}summary{cursor:pointer}
     </style>"""
     page += f"""<h1>TelaOS Web · 480 × 480</h1>
+    <p>Цель ≤ {threshold:g}% на каждой странице · <b>В пределах цели {passed} из {len(good)}</b>
+    · Одноцветные кадры требуют проверки и в зачёт не идут.</p>
     <label><input id="major" type="checkbox"> Показать только страницы с расхождением выше {threshold:g}% ({major} из {len(good)})</label>
     <p>Получено пар кадров — <b>{len(good)}</b> · С одноцветным кадром — {uniform} · Ошибок — {len(failed)} · Пропущено — {len(skipped)}</p>
     {summary}
@@ -459,7 +464,8 @@ def main():
     parser.add_argument("--chrome", type=Path)
     parser.add_argument("--base", type=Path)
     parser.add_argument("--only", nargs="+")
-    parser.add_argument("--threshold", type=float, default=10, help="Highlight pages above this percentage")
+    parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
+                        help="Highlight pages above this percentage (default: %(default)s)")
     opts = parser.parse_args()
     if not 0 <= opts.threshold <= 100:
         parser.error("--threshold must be between 0 and 100")
@@ -506,6 +512,7 @@ def main():
     measured = [r for r in results if "above_threshold" in r]
     count = sum(r["above_threshold"] for r in measured)
     print(f"Above {opts.threshold:g}%: {count}/{len(measured)}")
+    print(f"Within goal (excluding uniform frames): {sum(r['within_goal'] for r in measured)}/{len(measured)}")
     if not any("diff_pct" in row for row in results) or any("error" in row for row in results):
         raise SystemExit(1)
 
