@@ -459,8 +459,8 @@ struct Paint {
 };
 
 struct Viewport {
-    Point origin, units;
-    float scale = 1;
+    Point origin, units, layout;
+    Point scale{1, 1};
 
     bool init(const Attrs& attrs, Bitmap& bitmap, Point target, bool external) {
         Point size, min, box;
@@ -485,10 +485,8 @@ struct Viewport {
             if (!attrs.has("height"))
                 size.y = size.x * box.y / box.x;
         }
-        // Preserve the coordinate system of a large external SVG without viewBox.
-        const bool fitNatural = external && viewBox.empty() && size.span() > maxSide;
-        if (fitNatural)
-            box = size;
+        // A replaced image without viewBox scales from its natural dimensions.
+        const Point natural = size;
         if (target.x > 0 || target.y > 0) {
             const Point ratio = size.x > 0 && size.y > 0 ? size : box;
             if (target.x <= 0 || target.y <= 0) {
@@ -501,10 +499,10 @@ struct Viewport {
             }
             size = target;
         }
-        // Without a viewBox the requested viewport itself defines user units.
         const bool fit = external && size.x > 0 && size.y > 0;
-        if (fit && viewBox.empty() && !fitNatural)
-            box = size;
+        if (fit && viewBox.empty())
+            box = natural.x > 0 && natural.y > 0 ? natural : size;
+        layout = size;
         if (fit) {
             const int available = 2*maxPixels - livePixels;
             if (available < 1)
@@ -522,8 +520,12 @@ struct Viewport {
         if (fit || !viewBox.empty()) {
             if (box.x <= 0 || box.y <= 0)
                 return false;
-            scale = std::min(size.x / box.x, size.y / box.y);
-            origin = (size - box * scale) * 0.5f - min * scale;
+            scale = {size.x / box.x, size.y / box.y};
+            if (!viewBox.empty()) {
+                const float k = std::min(scale.x, scale.y);
+                scale = {k, k};
+                origin = (size - box * k) * 0.5f - min * k;
+            }
         }
         return bitmap.allocate(external);
     }
@@ -1296,13 +1298,24 @@ lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, b
     base.palette = &raster->palette;
     if (!base.apply(attrs, "svg"))
         return nullptr;
-    const Transform viewport{{view.scale, 0}, {0, view.scale}, view.origin};
+    const Transform viewport{{view.scale.x, 0}, {0, view.scale.y}, view.origin};
     if (!base.transform.append(viewport))
         return nullptr;
     if (!raster->render(*bitmap, source, base))
         return nullptr;
     auto* canvas = lv_canvas_create(parent);
     lv_canvas_set_buffer(canvas, bitmap->data, bitmap->width, bitmap->height, LV_COLOR_FORMAT_ARGB8888);
+#ifndef LVGL_MOCK_ENABLED
+    // Sharing the raster budget must not shrink the image in the HTML layout.
+    if (external && view.layout.span() <= 4096) {
+        const int w = int(view.layout.x + 0.5f), h = int(view.layout.y + 0.5f);
+        if (w != bitmap->width || h != bitmap->height) {
+            lv_obj_set_size(canvas, w, h);
+            lv_obj_update_layout(canvas);
+            lv_image_set_inner_align(canvas, LV_IMAGE_ALIGN_STRETCH);
+        }
+    }
+#endif
     lv_obj_add_event_cb(canvas, release, LV_EVENT_DELETE, bitmap.release());
     return canvas;
 }

@@ -259,6 +259,13 @@ if __name__ == "__main__":
         check(folder / "units.html", '<body style="margin:0;background:#0000ff">'
               '<img id="u" alt="missing" src="units.svg"></body>', "expect @u :w 96; expect @u :h 48")
         check_pixels(folder / "units/page.png", [(9, 24, "0000ff"), (13, 24, "ff0000"), (46, 24, "ff0000"), (50, 24, "0000ff")])
+        (folder / "tile.svg").write_text('<svg width="12" height="12">'
+            '<rect x="1" y="1" width="10" height="10" fill="red"/></svg>', encoding="utf-8")
+        tiles = ''.join(f'<img id="t{i}" width="116" height="116" src="tile.svg">' for i in range(12))
+        check(folder / "tiles.html", '<body style="margin:0;background:white">' + tiles + '</body>',
+              "expect @t11 :w 116; expect @t11 :h 116")
+        check_pixels(folder / "tiles/page.png", [(20, 20, "ff0000"), (370, 265, "ff0000"),
+                                                (438, 315, "ff0000"), (460, 315, "ffffff")])
         encoded = base64.b64encode(png(6, bytes.fromhex("00ff00ff") * 24)).decode()
         (folder / "badge.svg").write_text(
             '<svg width="96" height="48" viewBox="0 0 96 48" preserveAspectRatio="xMidYMid">'
