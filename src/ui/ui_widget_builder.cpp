@@ -14,6 +14,7 @@
 #include "ui/ui_webview.h"
 #include "ui/ui_svg.h"
 #include "ui/ui_jpeg.h"
+#include "ui/ui_png.h"
 #include <LittleFS.h>
 #include "ui/ui_html_internal.h"
 #include "ui/xml_utils.h"
@@ -1569,8 +1570,7 @@ struct LargePng {
             lv_image_decoder_close(&decoder);
     }
 
-    bool reduce(unsigned step) {
-        const auto* original = session.decoded;
+    bool reduce(unsigned step, const lv_draw_buf_t* original, bool rgba) {
         const auto& header = original->header;
         const unsigned width = (header.w + step - 1)/step;
         const unsigned height = (header.h + step - 1)/step;
@@ -1580,8 +1580,11 @@ struct LargePng {
         for (unsigned y = 0; y < height; ++y) {
             const auto* row = original->data + y * step * header.stride;
             auto* dst = scaled->data + y * scaled->header.stride;
-            for (unsigned x = 0; x < width; ++x)
+            for (unsigned x = 0; x < width; ++x) {
                 std::copy_n(row + 4*x*step, 4, dst + 4*x);
+                if (rgba)
+                    std::swap(dst[4*x], dst[4*x + 2]);
+            }
         }
         return true;
     }
@@ -1598,8 +1601,6 @@ struct LargePng {
         // Leave headroom for the document instead of triggering LVGL's OOM assert.
         const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
         const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-        if (largest < pixels * 4 || free < pixels * 10 + 32768)
-            return false;
         unsigned step = 1;
         for (; step <= 16; step *= 2) {
             const unsigned x = (info.w + step - 1)/step, y = (info.h + step - 1)/step;
@@ -1611,6 +1612,14 @@ struct LargePng {
         }
         if (step > 16)
             return false;
+        const auto* image = static_cast<const lv_image_dsc_t*>(src);
+        const bool memory = lv_image_src_get_type(src) == LV_IMAGE_SRC_VARIABLE;
+        const bool raw = memory && image->header.cf == LV_COLOR_FORMAT_RAW_ALPHA;
+        const auto* data = raw && image->data_size >= 33 ? image->data : nullptr;
+        const bool rgba = step > 1 && data && data[24] == 8 && data[25] == 6 && !data[28];
+        const size_t needed = pixels * (rgba ? 8 : 10) + 32768;
+        if (largest < pixels * 4 + info.h || free < needed)
+            return false;
         auto png = P::create<LargePng>();
         if (!png)
             return false;
@@ -1618,17 +1627,25 @@ struct LargePng {
         args.no_cache = true;
         args.stride_align = LV_DRAW_BUF_STRIDE_ALIGN != 1;
         auto& decoder = png->session;
-        const auto result = lv_image_decoder_open(&decoder, src, &args);
-        if (result != LV_RESULT_OK)
-            return false;
-        if (!decoder.decoded) {
-            lv_image_decoder_close(&decoder);
-            return false;
+        if (rgba) {
+            auto* original = UI::decodeLargeRgba(*image);
+            if (!original)
+                return false;
+            png->reduce(step, original, true);
+            lv_draw_buf_destroy(original);
+        } else {
+            const auto result = lv_image_decoder_open(&decoder, src, &args);
+            if (result != LV_RESULT_OK)
+                return false;
+            if (decoder.decoded && step > 1)
+                png->reduce(step, decoder.decoded, false);
+            if (!decoder.decoded || step > 1)
+                lv_image_decoder_close(&decoder);
+            if (step == 1 && !decoder.decoded)
+                return false;
         }
         if (step > 1) {
-            const bool reduced = png->reduce(step);
-            lv_image_decoder_close(&decoder);
-            if (!reduced)
+            if (!png->scaled)
                 return false;
             if (w <= 0 && h <= 0)
                 w = info.w;

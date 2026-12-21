@@ -278,6 +278,13 @@ def report(out, rows, threshold):
     failed = [row for row in rows if "error" in row]
     uniform = sum(bool(r.get("uniform_tela") or r.get("uniform_chrome")) for r in good)
     major = sum(r["above_threshold"] for r in good)
+    modeled = [r["memory"] for r in good if r["memory"].get("runtime") != "native"]
+    summary = ""
+    if modeled:
+        minima = [min(m[heap]["min_free"] for m in modeled) for heap in ("dram", "psram")]
+        failures = sum(m[heap]["failed"] for m in modeled for heap in ("dram", "psram"))
+        summary = (f"<p>Минимум свободной памяти на модели платы · DRAM {minima[0]:,} Б · "
+                   f"PSRAM {minima[1]:,} Б · Отказов выделения {failures}</p>").replace(",", " ")
     cards = []
     for row in sorted(good, key=lambda x: -x["diff_pixels"]):
         key = html.escape(row["id"], quote=True)
@@ -290,7 +297,10 @@ def report(out, rows, threshold):
             notes.append("Одноцветный кадр TelaOS")
         if row.get("uniform_chrome"):
             notes.append("Одноцветный эталон Chromium")
-        if dram["min_free"] < 8192:
+        native = mem.get("runtime") == "native"
+        budget = "Память хоста" if native else (
+            f'Минимум свободно · DRAM {dram["min_free"]/1024:.1f} КиБ · PSRAM {psram["min_free"]/1024:.1f} КиБ')
+        if not native and dram["min_free"] < 8192:
             notes.append(f'Минимум свободной DRAM — {dram["min_free"]} Б')
         if row.get("glyphs"):
             notes.append(f'Пропущено разных символов — {row["glyphs"]}')
@@ -315,7 +325,7 @@ def report(out, rows, threshold):
           <div class="shots"><a href="{key}/tela.png">TelaOS<img loading="lazy" src="{key}/tela.png" alt="TelaOS"></a>
           <a href="{key}/chrome.png">Chromium<img loading="lazy" src="{key}/chrome.png" alt="Chromium"></a></div>
           <footer>Ресурсы {row["loaded"]}/{row["available"]} · Время {row["wall_ms"]} мс ·
-          Пик PSRAM {(psram["total"]-psram["min_free"])/1024:.0f} КиБ ·
+          {budget} ·
           Стек {stack["used"]/1024:.1f} КиБ · <a href="{key}/result.json">JSON</a></footer>
           <aside>{warnings}</aside></article>""")
     other = "".join("<li>" + html.escape(r["url"]+" — "+r.get("error", r.get("skipped", ""))) + "</li>"
@@ -336,6 +346,7 @@ def report(out, rows, threshold):
     page += f"""<h1>TelaOS Web · 480 × 480</h1>
     <label><input id="major" type="checkbox"> Показать только страницы с расхождением выше {threshold:g}% ({major} из {len(good)})</label>
     <p>Получено пар кадров — <b>{len(good)}</b> · С одноцветным кадром — {uniform} · Ошибок — {len(failed)} · Пропущено — {len(skipped)}</p>
+    {summary}
     <p>Статические страницы без JavaScript. Процент показывает долю пикселей с разницей
     более 32 из 255 хотя бы по одному каналу RGB. На разницу влияют шрифты и тема.
     Ресурсы посчитаны по ответам сервера. Для картинок ready означает, что создан виджет,
@@ -448,7 +459,7 @@ def main():
     parser.add_argument("--chrome", type=Path)
     parser.add_argument("--base", type=Path)
     parser.add_argument("--only", nargs="+")
-    parser.add_argument("--threshold", type=float, default=15, help="Highlight pages above this percentage")
+    parser.add_argument("--threshold", type=float, default=10, help="Highlight pages above this percentage")
     opts = parser.parse_args()
     if not 0 <= opts.threshold <= 100:
         parser.error("--threshold must be between 0 and 100")

@@ -170,6 +170,11 @@ class Site(BaseHTTPRequestHandler):
             self.send(b'<body style="margin:16px auto;padding:32px;border:1px solid;width:90%">'
                       b'<table id="center" style="margin:30px auto"><tr><td><span>Some text above</span>'
                       b'<p><a href="/"><img id="inside" src="gray.png" width="120"></a></table></body>')
+        elif self.path == "/large-logo":
+            self.send(b'<body style="margin:0"><img id="logo" src="/logo.png" width="120"></body>')
+        elif self.path == "/logo.png":
+            row = b"\xff\0\0\xff" * 523 + b"\0\0\xff\xff" * 523
+            self.send(png(6, row, width=1046, height=689), mime="image/png")
         elif self.path == "/lazy":
             self.send(b'<body style="margin:0"><p id="start">Ready</p><div style="height:850px">Gap</div>'
                       b'<img id="bottom" loading="lazy" src="/later.png" width="100" height="100">'
@@ -417,6 +422,12 @@ if __name__ == "__main__":
         lazy = """<app title="Scroll"><ui default="/main"><page id="main">
             <webview id="a" w="100%" h="100%" network="true" src="ORIGIN/lazy"/>
           </page></ui></app>"""
+        check(folder / "large.bax", lazy.replace("ORIGIN/lazy", "ORIGIN/large-logo"),
+              "waitfor @a::logo :image 5000; wait 50; tree logo")
+        check_pixels(folder / "large/page.png", [(10, 20, "ff0000"), (98, 20, "0000ff")])
+        memory = json.loads((folder / "large/logo.json").read_text(encoding="utf-8"))["mem"]
+        if memory.get("runtime") != "native" and memory["psram"]["min_free"] < 1024 * 1024:
+            raise AssertionError(memory)
         check(folder / "centered.bax", lazy.replace("ORIGIN/lazy", "ORIGIN/centered"),
               "waitfor @a::inside :visible 5000; expect @a::inside :w 120")
         ready = "waitfor @a::start Ready 5000; wait 150"
