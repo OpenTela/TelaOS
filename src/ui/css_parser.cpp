@@ -1064,6 +1064,8 @@ Css& Css::instance() {
 void Css::clear() {
     m_rules.clear();
     m_nextOrder = 0;
+    m_dark = false;
+    m_link = 0x0000ee;
     m_hasCustom = false;
     m_hasPlaceholder = false;
     m_rootCustom.clear();
@@ -1261,6 +1263,8 @@ P::Array<CssDecl> Css::customProperties(const CssElement& el) const {
 
 Css::Canvas Css::canvas(std::string_view htmlAttrs, std::string_view bodyAttrs) const {
     Canvas out;
+    m_dark = false;
+    m_link = 0x0000ee;
     if (m_rules.empty() && htmlAttrs.empty() && bodyAttrs.empty())
         return out;
     const auto attributes = [](CssElement& el, std::string_view attrs) {
@@ -1306,16 +1310,31 @@ Css::Canvas Css::canvas(std::string_view htmlAttrs, std::string_view bodyAttrs) 
         return false;
     };
     CssColor c;
+    // Presentational hints on body lose to author rules on the same element.
+    const auto hint = [&](std::string_view name) {
+        std::string_view value;
+        return findAttr(bodyAttrs, name, value) && cssColor(value, c);
+    };
+    m_link = hint("link") ? c.rgb : m_dark ? 0x9e9eff : 0x0000ee;
     const bool htmlPaints = background(ofHtml, c) && c.alpha > 0;
-    if (htmlPaints || background(ofBody, c)) {
+    if (htmlPaints || background(ofBody, c) || hint("bgcolor")) {
         out.hasBackground = true;
         out.background = c.rgb;
         out.backgroundOpa = c.alpha;
     }
-    if (color(ofBody, c) || color(ofHtml, c)) {
+    if (m_dark && (!out.hasBackground || !out.backgroundOpa)) {
+        out.hasBackground = true;
+        out.background = 0x121212;
+        out.backgroundOpa = 255;
+    }
+    if (color(ofBody, c) || hint("text") || color(ofHtml, c)) {
         out.hasColor = true;
         out.color = c.rgb;
         out.colorOpa = c.alpha;
+    } else if (m_dark) {
+        out.hasColor = true;
+        out.color = 0xffffff;
+        out.colorOpa = 255;
     }
     return out;
 }
@@ -1419,6 +1438,27 @@ P::Array<CssStateDecls> Css::cascadeIn(const CssElement& el, std::string_view in
             }
         }
         resolveVars(g.decls, ancCustom, top, root);
+    }
+    // The preference belongs to this document. Keep custom properties intact
+    // until var() has been substituted into the property that uses the color.
+    if (el.root && withRoot && !groups.empty()) {
+        for (const auto& d : groups.front().decls) {
+            if (d.name != "color-scheme")
+                continue;
+            for (auto mode : cssParts(d.value))
+                m_dark |= equalsNoCase(mode, "dark");
+        }
+    }
+    for (auto& group : groups) {
+        for (auto& d : group.decls) {
+            const std::string_view v = d.value;
+            const bool pair = v.size() > 12 && v.back() == ')' && equalsNoCase(v.substr(0, 11), "light-dark(");
+            if (!pair || isCustom(d.name))
+                continue;
+            const auto choices = cssList(v.substr(11, v.size() - 12));
+            if (choices.size() == 2)
+                d.value = P::String(choices[m_dark ? 1 : 0]);
+        }
     }
     return groups;
 }

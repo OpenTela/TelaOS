@@ -659,10 +659,16 @@ P::Array<UI::CssDecl> textDecls(const TagRef& t) {
     return UI::Css::instance().cascade(el, attr(t, "style"));
 }
 
+struct InlineLayout {
+    bool block = false;
+    bool positioned = false;
+    bool hidden = false;
+};
+
 // blockFont: the font size of the text the run is in (h1: 48), 0 for the default.
 // uaFont: the size the element has when no rule of the page sizes it (an icon: 24), 0 for none.
 [[gnu::noinline]] Style derive(const Style& base, const TagRef& t, uint8_t look, int blockFont,
-                               int uaFont = 0, bool* block = nullptr) {
+                               int uaFont, InlineLayout& layout) {
     Style s = base;
     // em and % in font-size, and <big>: of the font the run is in
     const float parentPx = static_cast<float>(base.font > 0 ? base.font : blockFont > 0 ? blockFont : UI::Font::SMALL);
@@ -685,7 +691,7 @@ P::Array<UI::CssDecl> textDecls(const TagRef& t) {
             s.href = attr(t, "href");
             s.onclick = attr(t, "onclick");
             if (s.link()) {
-                s.color = kAccent;
+                s.color = g_core.app().isHtmlDocument() ? UI::Css::instance().documentLink() : kAccent;
                 s.decor |= kUnderline;
             }
             break;
@@ -714,8 +720,11 @@ P::Array<UI::CssDecl> textDecls(const TagRef& t) {
             if (const int px = UI::cssFontSize(d.value, parentPx); px > 0) s.font = px, sized = true;
         } else if (d.name == "line-height") {
             height = d.value;
-        } else if (block && d.name == "display") {
-            *block = sameNoCase(d.value, "block");
+        } else if (d.name == "display") {
+            layout.block = sameNoCase(d.value, "block");
+            layout.hidden = sameNoCase(d.value, "none");
+        } else if (d.name == "position") {
+            layout.positioned = sameNoCase(d.value, "absolute") || sameNoCase(d.value, "fixed");
         } else if (d.name == "font-weight") {
             if (const int w = UI::cssFontWeight(d.value)) s.weight = w >= 600 ? kWeightBold : kWeightNormal;
         } else if (d.name == "font-style") {
@@ -2135,7 +2144,10 @@ P::String reversedText(const P::String& text) {
     if (!code) return false;
     P::String glyph;
     appendUtf8(glyph, code);
-    seg.shown(glyph, derive(st, t, L_PLAIN, seg.look().font, kIconPx));  // <i> too: no em look
+    InlineLayout layout;
+    const auto style = derive(st, t, L_PLAIN, seg.look().font, kIconPx, layout);
+    if (!layout.hidden)
+        seg.shown(glyph, style);
     return true;
 }
 
@@ -2159,10 +2171,13 @@ void inlineTag(const TagRef& t, const TagInfo* ti, Seg& seg, const Style& st, bo
     const uint8_t look = ti ? ti->look : L_PLAIN;
     if (look == L_SKIP) return;
     if (iconTag(t, seg, st)) return;
-    bool block = false;
-    Style s = derive(st, t, look, seg.runSize(), 0, &block);
+    InlineLayout layout;
+    Style s = derive(st, t, look, seg.runSize(), 0, layout);
+    if (layout.hidden)
+        return;
     const bool canSplit = !inlineOnly && seg.box();
-    if (canSplit && (block || hasBlockOrAtom(t.cstart, t.cend))) {
+    const bool box = canSplit && (layout.block || layout.positioned || hasBlockOrAtom(t.cstart, t.cend));
+    if (box) {
         inlineBox(t, seg, s);
         return;
     }
@@ -2333,8 +2348,11 @@ void textBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx);
         Inside in(t);  // its runs and widgets are inside it; its own style ignores this (see CssScope)
         Seg seg(box, ctx, &t, look, font);
         walk(t.cstart, t.cend, seg, plainStyle(), true);
-        if (seg.empty() && !attr(t, "id").empty()) {  // empty but addressable: keep a label for ui.setText
-            lv_obj_t* l = newTextLabel(box, "");
+        // A hidden child can leave an empty heading with its own height and
+        // background. Addressable text still needs a label for ui.setText.
+        const bool named = seg.empty() && !attr(t, "id").empty();
+        if (seg.empty() && (named || rich)) {
+            lv_obj_t* l = named ? newTextLabel(box, "") : newBox(box);
             applyLook(l, look);
             applyGlobal(t, l);
             return;

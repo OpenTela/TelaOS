@@ -229,6 +229,8 @@ public:
     // Debug: dump all rules
     void dump() const;
 
+    uint32_t documentLink() const { return m_link; }
+
     // Singleton for global styles
     static Css& instance();
 
@@ -250,6 +252,8 @@ private:
     bool m_hasPlaceholder = false;             // a rule for ::placeholder
     mutable P::Array<CssDecl> m_rootCustom;    // :root's custom properties, worked out once
     mutable bool m_rootReady = false;
+    mutable bool m_dark = false;
+    mutable uint32_t m_link = 0x0000ee;
     static const P::String s_emptyStr;
 
     // cascade() with explicit ancestors and their custom properties; root: :root's custom

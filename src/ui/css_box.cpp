@@ -493,6 +493,7 @@ void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t
     bool hasShadow = false;
     bool hasGradient = false;
     Gradient gradient;
+    CssColor under{0, 0};
     bool flowSet = false;
     Flow fx = Flow::Visible, fy = Flow::Visible;
     for (const CssDecl& d : decls) {
@@ -528,13 +529,20 @@ void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t
                 horizontal(o, v, true);
         } else if (name == "box-shadow") {
             if (shadowValue(value, em, shadow)) hasShadow = true;
+        } else if (name == "background-color") {
+            cssColor(value, under);
         } else if (name == "background" || name == "background-image") {
-            // the later of the two decides: background without a gradient resets the image too
+            // Keep the first supported gradient even above an unavailable URL.
             hasGradient = false;
-            for (std::string_view p : cssParts(value)) {
-                if (linearGradient(p, gradient)) {
-                    hasGradient = true;
-                    break;
+            const bool shorthand = name == "background";
+            if (shorthand)
+                under = {0, 0};
+            for (auto layer : cssList(value)) {
+                for (auto part : cssParts(layer)) {
+                    if (!hasGradient && linearGradient(part, gradient))
+                        hasGradient = true;
+                    else if (shorthand)
+                        cssColor(part, under);
                 }
             }
         } else if (name == "overflow") {
@@ -555,7 +563,22 @@ void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t
     if (border.any) applyBorder(o, border, sel);
     if (outline.any) applyOutline(o, outline, sel);
     if (hasShadow) applyShadow(o, shadow, sel);
-    if (hasGradient) applyGradient(o, gradient, sel);
+    if (hasGradient) {
+        // LVGL uses the same slot for the solid fill and the first gradient
+        // stop. Flatten transparent stops onto the element's own opaque fill.
+        if (under.alpha == 255) {
+            for (auto* stop : {&gradient.from, &gradient.to}) {
+                uint32_t rgb = 0;
+                for (unsigned shift = 0; shift < 24; shift += 8) {
+                    const unsigned fg = (stop->rgb >> shift) & 255;
+                    const unsigned bg = (under.rgb >> shift) & 255;
+                    rgb |= ((fg * stop->alpha + bg * (255 - stop->alpha) + 127) / 255) << shift;
+                }
+                *stop = {rgb, 255};
+            }
+        }
+        applyGradient(o, gradient, sel);
+    }
     if (flowSet && base) applyOverflow(o, fx, fy);
 }
 

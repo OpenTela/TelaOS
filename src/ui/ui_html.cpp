@@ -1830,7 +1830,9 @@ void build_div(const UI::StartTag& tag, const P::String& content, lv_obj_t* host
     // implicit body would trap its children's margins inside a scrolling box.
     const bool block = host != parent || HtmlFlow::inFlow(host);
     const bool html = block && a.get("flex").empty();
-    const bool flow = html ? HtmlFlow::hasHtml(content.c_str(), content.length())
+    // A wrapper containing only other divs is still a block in an HTML document.
+    // Only mixed BAX markup needs to detect whether its children start a flow.
+    const bool flow = html ? g_core.app().isHtmlDocument() || HtmlFlow::hasHtml(content.c_str(), content.length())
                            : HtmlFlow::hasFlowContent(content.c_str(), content.length());
     const DivBox box = make_div(tag, host, block, flow);
     lv_obj_t* const container = box.container;

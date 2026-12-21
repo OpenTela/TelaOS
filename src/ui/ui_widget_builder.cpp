@@ -799,6 +799,9 @@ void create_label(const char *astart, const char *aend, const char *content, lv_
         if (fontSize > 0) look.applyFont(fontSize);
         if (radiusVal > 0) look.applyRadius(radiusVal);
     } else {
+        // A span that produced no runs is empty. Its source is not label text.
+        if (rich && g_core.app().isHtmlDocument())
+            rendered.clear();
         // Create via Label widget — handles LVGL creation + static visuals
         Label widget = {
             .text    = rendered.c_str(),

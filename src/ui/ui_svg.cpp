@@ -311,7 +311,8 @@ bool gradientTag(Text name) {
 struct Gradients {
     Css styles;
     size_t styleBytes = 0;
-    Gradient entries[24];
+    static constexpr int limit = 32;
+    Gradient entries[limit];
     int count = 0;
 
     bool collect(Text source, Point viewport) {
@@ -333,7 +334,7 @@ struct Gradients {
             }
             if (!gradientTag(tag.name))
                 continue;
-            if (count == 24)
+            if (count == limit)
                 return false;
             auto href = valueOf(tag.attrs, "href");
             if (href.empty())
@@ -499,7 +500,8 @@ struct Viewport {
             }
             size = target;
         }
-        const bool fit = external && size.x > 0 && size.y > 0;
+        const bool scalable = external || (!viewBox.empty() && size.span() <= 4096);
+        const bool fit = scalable && size.x > 0 && size.y > 0;
         if (fit && viewBox.empty())
             box = natural.x > 0 && natural.y > 0 ? natural : size;
         layout = size;
@@ -509,7 +511,9 @@ struct Viewport {
                 return false;
             const float edge = maxSide / size.span();
             const float share = std::min<float>(maxPixels, std::max(1024, available/2));
-            const float area = std::sqrt(share / (size.x * size.y));
+            // Rounding both sides up must not put an inline surface over budget.
+            const float limit = external ? share : std::min<float>(share, maxPixels - maxSide);
+            const float area = std::sqrt(limit / (size.x * size.y));
             size = size * std::min({1.f, edge, area});
         }
         if (size.x < 1 || size.y < 1 || size.span() > maxSide)
@@ -827,17 +831,21 @@ struct Raster {
         return lookup(href.substr(1), tag, content);
     }
 
-    // One opaque white shape is equivalent to a binary mask in user space.
-    bool prepareClip(P::Ptr<Path>& out, Text id, Transform map, bool white) {
+    // A single mask shape supplies coverage. Its fill controls the opacity.
+    const Gradient* maskGradient = nullptr;
+    Transform maskMap;
+    CssColor maskColor;
+    bool alphaOnly = false;
+    bool prepareClip(P::Ptr<Path>& out, Text id, Transform map, bool isMask) {
         if (id.empty())
             return true;
         StartTag def;
         Text content;
         if (!lookup(id, def, content))
             return false;
-        if (def.name != (white ? "mask" : "clippath"))
+        if (def.name != (isMask ? "mask" : "clippath"))
             return false;
-        const auto units = valueOf(def.attrs, white ? "maskContentUnits" : "clipPathUnits");
+        const auto units = valueOf(def.attrs, isMask ? "maskContentUnits" : "clipPathUnits");
         if (!units.empty() && units != "userSpaceOnUse")
             return false;
         Paint region;
@@ -845,12 +853,23 @@ struct Raster {
         region.transform = map;
         if (!region.apply(def.attrs))
             return false;
+        if (isMask) {
+            alphaOnly = valueOf(def.attrs, "mask-type") == "alpha";
+            for (const auto& decl : Css::declarations(valueOf(def.attrs, "style"))) {
+                if (decl.name == "mask-type")
+                    alphaOnly = decl.value == "alpha";
+            }
+        }
         TagReader children(content);
         StartTag child;
         bool seen = false;
         while (!children.done()) {
             if (children.next(child) != TagReader::Step::Tag)
                 continue;
+            if (gradientTag(child.name) || child.name == "defs") {
+                children.content(child);
+                continue;
+            }
             if (seen || !region.apply(child.attrs))
                 return false;
             if (child.name == "use") {
@@ -860,16 +879,21 @@ struct Raster {
                 if (!region.apply(child.attrs))
                     return false;
             }
-            const bool solid = !region.fillGradient && region.fill.rgb == 0xffffff && region.fill.alpha == 255;
-            if (white && !solid)
-                return false;
             if (!out)
                 out = P::create<Path>();
             if (!out)
                 return false;
             out->transform = region.transform;
+            out->bounds = isMask && region.fillGradient;
             if (!out->shape(child))
                 return false;
+            if (isMask) {
+                maskColor = region.fill;
+                maskGradient = region.fillGradient;
+                const bool valid = !maskGradient || gradientMap(*out, *maskGradient, maskMap);
+                if (!valid)
+                    return false;
+            }
             seen = true;
         }
         return seen;
@@ -935,11 +959,11 @@ struct Raster {
         return true;
     }
 
-    bool gradientMap(const Gradient& gradient, Transform& inverse) const {
-        auto t = path.transform;
+    bool gradientMap(const Path& shape, const Gradient& gradient, Transform& inverse) const {
+        auto t = shape.transform;
         if (gradient.relative) {
-            const Point extent = path.high - path.low;
-            const Transform box{{extent.x, 0}, {0, extent.y}, path.low};
+            const Point extent = shape.high - shape.low;
+            const Transform box{{extent.x, 0}, {0, extent.y}, shape.low};
             if (!t.append(box))
                 return false;
         }
@@ -962,7 +986,7 @@ struct Raster {
         if (invisible || !path.count || (stroke && !radius))
             return true;
         Transform map;
-        if (gradient && !gradientMap(*gradient, map))
+        if (gradient && !gradientMap(path, *gradient, map))
             return false;
         Point margin;
         Transform inverse;
@@ -1019,7 +1043,15 @@ struct Raster {
                 if (!coverage[x])
                     continue;
                 const Point p{x + 0.5f, y + 0.5f};
-                const auto sample = gradient ? gradient->sample(map.map(p)) : color;
+                auto sample = gradient ? gradient->sample(map.map(p)) : color;
+                if (!paint.maskId.empty()) {
+                    auto m = maskGradient ? maskGradient->sample(maskMap.map(p)) : maskColor;
+                    if (!alphaOnly) {
+                        const unsigned luma = 54 * (m.rgb >> 16) + 183 * ((m.rgb >> 8) & 255) + 19 * (m.rgb & 255);
+                        m.alpha = uint8_t((m.alpha * luma + 32640) / 65280);
+                    }
+                    sample.alpha = uint8_t((sample.alpha * m.alpha + 127) / 255);
+                }
                 blend(bitmap.data[y*w+x], sample, coverage[x]);
             }
         }
@@ -1307,7 +1339,7 @@ lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, b
     lv_canvas_set_buffer(canvas, bitmap->data, bitmap->width, bitmap->height, LV_COLOR_FORMAT_ARGB8888);
 #ifndef LVGL_MOCK_ENABLED
     // Sharing the raster budget must not shrink the image in the HTML layout.
-    if (external && view.layout.span() <= 4096) {
+    if (view.layout.span() <= 4096) {
         const int w = int(view.layout.x + 0.5f), h = int(view.layout.y + 0.5f);
         if (w != bitmap->width || h != bitmap->height) {
             lv_obj_set_size(canvas, w, h);

@@ -245,6 +245,51 @@ if __name__ == "__main__":
         folder = Path(tmp)
         for name, data in PNGS.items():
             (folder / name).write_bytes(data)
+        check(folder / "palette.html", '<html style="color-scheme:light dark"><style>'
+              'html{background:light-dark(#eee,#222)}.hero{background-color:#eee;height:52px;'
+              'background-image:linear-gradient(rgba(0,0,0,.5),rgba(0,0,0,.5)),url(ignored.png)}'
+              '</style><body style="margin:0"><div class="hero">Header</div>Dark</body></html>', "wait 50")
+        check_pixels(folder / "palette/page.png", [(350, 22, "777777"), (350, 88, "222222")])
+        check(folder / "old.html", '<body bgcolor="#001122" text="#00ff00" link="red">'
+              'Hello <a href="/">World</a></body>', "wait 50")
+        old = folder / "old/page.png"
+        check_pixels(old, [(350, 250, "001122")])
+        _, _, pixels = read_png(old)
+        top = pixels[:480*60*3]
+        for c in (0, 1):
+            if max(top[c::3]) < 200:
+                raise AssertionError("Missing HTML body text or link color")
+        check(folder / "override.html", '<body bgcolor="red" style="background:light-dark(blue,black)">'
+              'Light default</body>', "wait 50")
+        check_pixels(folder / "override/page.png", [(250, 210, "0000ff")])
+        check(folder / "mask.html", '<body style="margin:0;background:white">'
+              '<svg id="large" width="600" height="160" viewBox="0 0 600 160">'
+              '<mask id="fade"><linearGradient id="t"><stop offset="0" stop-color="white"/>'
+              '<stop offset="1" stop-color="black"/></linearGradient>'
+              '<rect width="400" height="160" fill="url(#t)"/></mask>'
+              '<rect width="600" height="160" mask="url(#fade)" fill="blue"/></svg></body>',
+              "expect @large :w 600; expect @large :h 160")
+        check_pixels(folder / "mask/page.png", [(8, 60, "0505ff"), (200, 60, "8080ff"),
+                                                (435, 60, "ffffff")])
+        check(folder / "empty.html", '<body><label id="menu"><span class="icon"></span></label></body>',
+              'expect @menu ""')
+        check(folder / "hidden.html", '<style>.box span{display:none}.skip{position:absolute;left:-1000px}'
+              '</style><body style="margin:0"><a class="skip" href="#next">Skip</a>'
+              '<div class="box"><p id="caption" style="margin:0">Before<span><b>omit</b></span>After</p>'
+              '</div></body>', 'expect @caption BeforeAfter; expect @caption :y 0')
+        check(folder / "clip.html", '<body style="margin:0"><h1 style="height:40px;margin:0;background:blue">'
+              '<span style="display:none">Logo</span></h1>'
+              '<a style="position:absolute;top:0;left:0;background:red;clip:rect(0 0 0 0)" href="/">Skip</a>'
+              '<div id="next" style="height:10px;background:lime"></div></body>', "expect @next :y 40")
+        check_pixels(folder / "clip/page.png", [(8, 8, "0000ff"), (25, 45, "00ff00")])
+        # Pure HTML wrappers must keep their children in the document flow.
+        check(folder / "wrappers.html", '<body style="margin:0">'
+              '<div><div><div id="stripe" style="height:25px;background:red"></div>'
+              '<div id="band" style="height:32px;background:blue">Next</div></div></div>'
+              '<div style="background:lime;height:8px"></div></body>',
+              "expect @stripe :w 480; expect @band :w 480; expect @band :y 25")
+        check_pixels(folder / "wrappers/page.png", [(350, 12, "ff0000"), (350, 40, "0000ff"),
+                                                   (350, 61, "00ff00")])
         (folder / "wide.png").write_bytes(png(6, b"\xff\0\0\xff"*525 + b"\0\xff\0\xff"*525,
                                                 width=1050, height=350))
         check(folder / "wide.html", '<body style="margin:0"><img id="wide" width="120" src="wide.png"></body>',

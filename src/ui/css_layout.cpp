@@ -162,6 +162,24 @@ bool growValue(std::string_view name, std::string_view v, int& grow) {
 
 // ============ Position ============
 
+// The common offscreen alternative for accessible links is an empty
+// rectangle. Only suppress a box when the clip has no area at all.
+bool emptyClip(std::string_view value, float em) {
+    const bool rect = value.size() >= 6 && equalsNoCase(value.substr(0, 5), "rect(") && value.back() == ')';
+    if (!rect)
+        return false;
+    const auto body = value.substr(5, value.size() - 6);
+    const auto parts = body.find(',') == body.npos ? cssParts(body) : cssList(body);
+    if (parts.size() != 4)
+        return false;
+    int32_t edge[4];
+    for (int i = 0; i < 4; ++i) {
+        if (!cssLength(parts[i], em, edge[i]))
+            return false;
+    }
+    return edge[0] >= edge[2] || edge[3] >= edge[1];
+}
+
 enum class Position { Static, Relative, Absolute, Fixed };
 
 bool positionValue(std::string_view v, Position& p) {
@@ -191,7 +209,7 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
     Position position = Position::Static;
     std::array<int32_t, 4> edge{};
     std::array<bool, 4> hasEdge{};
-    bool hidden = false;
+    bool hidden = false, clipped = false;
     for (const CssDecl& d : decls) {
         const std::string_view name = d.name, value = d.value;
         lv_flex_align_t a = LV_FLEX_ALIGN_START;
@@ -223,6 +241,8 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
             if (growValue(name, value, grow)) hasGrow = true;
         } else if (name == "position") {
             positionValue(value, position);
+        } else if (name == "clip") {
+            clipped = emptyClip(value, em);
         } else if (name == "visibility") {
             const std::string_view v = trimmed(value);
             if (equalsNoCase(v, "hidden") || equalsNoCase(v, "collapse")) hidden = true;
@@ -281,6 +301,7 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
             break;
         case Position::Absolute:
         case Position::Fixed: {
+            hidden = hidden || clipped;
             lv_obj_add_flag(o, position == Position::Fixed ? LV_OBJ_FLAG_FLOATING : LV_OBJ_FLAG_IGNORE_LAYOUT);
             if (!hasEdge[kLeft] && !hasEdge[kTop] && !hasEdge[kRight] && !hasEdge[kBottom]) break;
             const bool fromRight = hasEdge[kRight] && !hasEdge[kLeft];
