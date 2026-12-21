@@ -227,6 +227,9 @@ bool twoColumns(std::string_view value, float em, Tracks& t) {
 }
 
 void gridLayout(lv_event_t* e) {
+    const bool own = lv_event_get_target(e) == lv_event_get_current_target(e);
+    if (!own)
+        return;
     auto* tracks = static_cast<Tracks*>(lv_event_get_user_data(e));
     if (lv_event_get_code(e) == LV_EVENT_DELETE) {
         P::Ptr<Tracks> release(tracks);

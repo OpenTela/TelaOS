@@ -1503,6 +1503,7 @@ inline int lv_obj_get_style_max_height(lv_obj_t*, int) { return 0; }
 inline int lv_obj_get_style_min_height(lv_obj_t*, int) { return 0; }
 #ifndef LV_COORD_MAX
 #define LV_COORD_MAX ((1 << 29) - 1)
+#define LV_COORD_MIN (-LV_COORD_MAX)
 #endif
 inline int lv_obj_get_style_max_width(lv_obj_t*, int) { return LV_COORD_MAX; }  // LVGL's default: none
 inline int lv_obj_get_style_min_width(lv_obj_t*, int) { return 0; }

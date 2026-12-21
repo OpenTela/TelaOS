@@ -281,6 +281,8 @@ if __name__ == "__main__":
               '<div hidden style="width:80px"></div><div></div></div>'
               '<input type="checkbox" style="display:none">'
               '<div class="drawer" style="position:fixed;top:0;width:80px;height:80px;background:blue"></div>'
+              '<div style="width:300px;height:40px;position:fixed;top:0;left:0;background:red;'
+              'transform:translateX(calc(-100% - 10px))"></div>'
               '</body></html>', "expect @head :y 0; expect @article :w 384; expect @article :x 0")
         check_pixels(folder / "columns/page.png", [(20, 10, "ffffff"), (55, 10, "ff0000"), (60, 42, "00ff00")])
         check(folder / "menu.html", '<style>body,ul,p{margin:0;padding:0}'

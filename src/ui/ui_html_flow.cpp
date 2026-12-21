@@ -2066,6 +2066,11 @@ void Seg::asWords() {
                 const bool share = flexLine && lv_obj_get_style_width(made, 0) == lv_pct(100);
                 if (share)
                     lv_obj_set_flex_grow(made, 1);
+                // A growing field needs a definite row width to share with
+                // its submit button. A content-sized row would collapse it.
+                const bool field = controls && lv_obj_get_style_flex_grow(made, 0) > 0;
+                if (field)
+                    lv_obj_set_flex_grow(row, 1);
                 gapBetween(atom, made, space);
                 atom = made;
                 space = 0;
@@ -3720,7 +3725,8 @@ void renderAtom(const TagRef& t, lv_obj_t* parent) {
         lv_obj_set_size(box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         applyGlobal(t, box);
         renderInto(t, box, Ctx{});
-    } else delegate(t, parent);
+    } else
+        delegate(t, parent);
 }
 
 // The cases of renderBlock with a segment or a tag of their own: functions of their own, so that

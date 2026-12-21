@@ -613,7 +613,21 @@ bool angleValue(std::string_view v, float& deg) {
 }
 
 // translate(): a length, or a percentage of the element's own size (LVGL takes lv_pct() for that)
-bool shiftValue(std::string_view v, float em, int32_t& px) {
+bool shiftValue(std::string_view v, float em, int32_t& px, int32_t size = 0) {
+    // Sliding panels often move their full width plus the shadow.
+    const bool calc = v.substr(0, 5) == "calc(" && v.back() == ')' && size > 0 &&
+                      size != LV_SIZE_CONTENT && !LV_COORD_IS_PCT(size);
+    if (calc) {
+        const auto parts = cssParts(v.substr(5, v.size() - 6));
+        int32_t left = 0, right = 0;
+        const bool pair = parts.size() == 3 && (parts[1] == "+" || parts[1] == "-") &&
+                          cssCoord(parts[0], em, size, left) && cssCoord(parts[2], em, size, right);
+        if (!pair)
+            return false;
+        const int64_t total = parts[1] == "+" ? int64_t(left) + right : int64_t(left) - right;
+        px = std::clamp<int64_t>(total, LV_COORD_MIN, LV_COORD_MAX);
+        return true;
+    }
     float p = 0;
     if (cssPercent(v, p)) {
         px = lv_pct(static_cast<int32_t>(std::lround(p)));
@@ -635,7 +649,7 @@ bool scaleValue(std::string_view v, float& s) {
 
 // transform: translate(10px, 5px) scale(1.2) rotate(45deg), none. LVGL applies a translation, a
 // scale and a rotation, in that order, whatever the order in CSS; skew(), matrix() and 3D are out.
-bool transformValue(std::string_view value, float em, Transform& t) {
+bool transformValue(lv_obj_t* o, std::string_view value, float em, Transform& t) {
     value = trimmed(value);
     Transform out;
     out.given = true;
@@ -657,10 +671,14 @@ bool transformValue(std::string_view value, float em, Transform& t) {
             if (!shiftValue(args[0], em, out.x) || (n == 2 && !shiftValue(args[1], em, out.y))) return false;
             out.translate = true;
         } else if (equalsNoCase(name, "translatex") && n == 1) {
-            if (!shiftValue(args[0], em, out.x)) return false;
+            const bool valid = shiftValue(args[0], em, out.x, lv_obj_get_style_width(o, 0));
+            if (!valid)
+                return false;
             out.translate = true;
         } else if (equalsNoCase(name, "translatey") && n == 1) {
-            if (!shiftValue(args[0], em, out.y)) return false;
+            const bool valid = shiftValue(args[0], em, out.y, lv_obj_get_style_height(o, 0));
+            if (!valid)
+                return false;
             out.translate = true;
         } else if (equalsNoCase(name, "scale") && (n == 1 || n == 2)) {
             if (!scaleValue(args[0], a) || (n == 2 && !scaleValue(args[1], b))) return false;
@@ -835,7 +853,8 @@ void applyCssTransform(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, ui
     if (!o) return;
     Transform t;
     for (const CssDecl& d : decls) {
-        if (d.name == "transform") transformValue(d.value, em, t);
+        if (d.name == "transform")
+            transformValue(o, d.value, em, t);
     }
     if (!t.given) return;
     const lv_style_selector_t sel = LV_PART_MAIN | state;
