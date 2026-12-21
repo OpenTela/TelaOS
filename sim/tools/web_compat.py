@@ -264,15 +264,19 @@ def run_site(opts, folder, site, server, profile):
     return row
 
 
-def report(out, rows, threshold=15.0):
+def classify(row, threshold):
+    """Use the exact count even if the displayed percentage rounds to the limit."""
+    if "diff_pixels" in row:
+        row["threshold_pct"] = threshold
+        row["above_threshold"] = row["diff_pixels"] * 100 > threshold * SIZE * SIZE
+
+
+def report(out, rows, threshold):
     """Keep the report local. Only links to captured pixels, never the source markup."""
     good = [row for row in rows if "diff_pct" in row]
     skipped = [row for row in rows if "skipped" in row]
     failed = [row for row in rows if "error" in row]
     uniform = sum(bool(r.get("uniform_tela") or r.get("uniform_chrome")) for r in good)
-    for row in good:
-        row["threshold_pct"] = threshold
-        row["above_threshold"] = row["diff_pixels"] * 100 > threshold * SIZE * SIZE
     major = sum(r["above_threshold"] for r in good)
     cards = []
     for row in sorted(good, key=lambda x: -x["diff_pixels"]):
@@ -480,6 +484,7 @@ def main():
             warnings(row, opts.out, folder, site)
             if "sources" in site:
                 row["sources"] = site["sources"]
+            classify(row, opts.threshold)
             results.append(row)
             dest = opts.out/folder.name
             dest.mkdir(exist_ok=True)
@@ -487,6 +492,9 @@ def main():
             print(folder.name, site["url"], row.get("error", row.get("skipped", row.get("diff_pct"))), flush=True)
         server.shutdown()
     report(opts.out, results, opts.threshold)
+    measured = [r for r in results if "above_threshold" in r]
+    count = sum(r["above_threshold"] for r in measured)
+    print(f"Above {opts.threshold:g}%: {count}/{len(measured)}")
     if not any("diff_pct" in row for row in results) or any("error" in row for row in results):
         raise SystemExit(1)
 

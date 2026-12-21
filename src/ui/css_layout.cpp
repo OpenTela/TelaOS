@@ -462,10 +462,12 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
                     lv_obj_refresh_ext_draw_size(parent);
                 }
                 for (const CssDecl& d : decls) {
-                    if (d.name != "width") continue;
+                    if (d.name != "width")
+                        continue;
                     const auto value = trimmed(d.value);
                     int32_t width;
-                    if (!value.empty() && value.back() == '%' && cssCoord(value, em, WebView::width(), width))
+                    const bool percent = !value.empty() && value.back() == '%';
+                    if (percent && cssCoord(value, em, WebView::width(), width))
                         lv_obj_set_width(o, width);
                 }
                 if (hasEdge[kLeft])
