@@ -447,7 +447,8 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
                 lv_obj_set_flex_grow(o, static_cast<uint8_t>(grow));
             // LVGL grows from zero. A non-growing item in a wrapping row
             // can instead use its CSS basis directly as the starting width.
-            if (!column && !grow && !basis.empty() && size != LV_SIZE_CONTENT) {
+            const bool fixedBasis = !column && !grow && !basis.empty();
+            if (fixedBasis && size != LV_SIZE_CONTENT) {
                 float percent = 0;
                 int32_t px = 0;
                 if (cssPercent(basis, percent) && percent >= 0 && percent <= 100)

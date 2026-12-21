@@ -914,7 +914,8 @@ int fontShorthandStyle(std::string_view value) {
 
 int fontShorthandSize(std::string_view value, float parentPx) {
     const P::Array<std::string_view> parts = cssParts(value);
-    if (parts.size() == 1) return cssFontSize(parts[0].substr(0, parts[0].find('/')), parentPx);
+    if (parts.size() == 1)
+        return cssFontSize(parts[0].substr(0, parts[0].find('/')), parentPx);
     for (std::string_view p : parts) {
         p = p.substr(0, p.find('/'));  // 12px/1.5: the size, then the line height
         if (p.empty() || std::isdigit(static_cast<unsigned char>(p.back())) || p.back() == '.') continue;
@@ -961,7 +962,8 @@ bool lengthList(std::string_view value, float em, size_t maxCount, std::array<in
 bool oneLength(std::string_view value, float em, int32_t& px, bool viewport = false) {
     std::array<int32_t, 4> v{};
     size_t n = 0;
-    if (!lengthList(value, em, 1, v, n, viewport)) return false;
+    if (!lengthList(value, em, 1, v, n, viewport))
+        return false;
     px = v[0];
     return true;
 }
@@ -1726,13 +1728,17 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
                 lv_obj_set_style_pad_bottom(o, end, 0);
             }
         } else if (name == "padding-left") {
-            if (oneLength(value, em, v, el.tag == "html")) lv_obj_set_style_pad_left(o, v, 0);
+            if (oneLength(value, em, v, el.tag == "html"))
+                lv_obj_set_style_pad_left(o, v, 0);
         } else if (name == "padding-right") {
-            if (oneLength(value, em, v, el.tag == "html")) lv_obj_set_style_pad_right(o, v, 0);
+            if (oneLength(value, em, v, el.tag == "html"))
+                lv_obj_set_style_pad_right(o, v, 0);
         } else if (name == "padding-top") {
-            if (oneLength(value, em, v, el.tag == "html")) lv_obj_set_style_pad_top(o, v, 0);
+            if (oneLength(value, em, v, el.tag == "html"))
+                lv_obj_set_style_pad_top(o, v, 0);
         } else if (name == "padding-bottom") {
-            if (oneLength(value, em, v, el.tag == "html")) lv_obj_set_style_pad_bottom(o, v, 0);
+            if (oneLength(value, em, v, el.tag == "html"))
+                lv_obj_set_style_pad_bottom(o, v, 0);
         } else if (name == "gap" || name == "border-spacing") {
             // gap: rows, then columns; border-spacing: horizontal, then vertical
             const bool gap = name == "gap";

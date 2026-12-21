@@ -1284,7 +1284,8 @@ void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
             continue;
         }
         // An empty wrapper at the body edge adds no line in quirks mode.
-        if (first && block && bm.quirksBody && !m.own[kAbove] && !m.own[kBelow]) {
+        const bool firstBlock = first && block && bm.quirksBody;
+        if (firstBlock && !m.own[kAbove] && !m.own[kBelow]) {
             const bool empty = !lv_obj_get_child_count(c) && lv_obj_get_style_height(c, 0) == LV_SIZE_CONTENT;
             if ((laidOut || empty) && !lv_obj_get_height(c))
                 continue;
@@ -2928,7 +2929,8 @@ bool imageLength(std::string_view value, int basis, int32_t& result, int depth =
         // Only a size set by layout can define a percentage basis.
         lv_style_value_t sizeProp{};
         const auto prop = vertical ? LV_STYLE_HEIGHT : LV_STYLE_WIDTH;
-        if (lv_obj_get_local_style_prop(p, prop, &sizeProp, LV_PART_MAIN) != LV_STYLE_RES_FOUND)
+        const auto status = lv_obj_get_local_style_prop(p, prop, &sizeProp, LV_PART_MAIN);
+        if (status != LV_STYLE_RES_FOUND)
             continue;
         const auto size = sizeProp.num;
         if (size > 0 && size <= 4096) {
@@ -2970,8 +2972,10 @@ bool imageLength(std::string_view value, int basis, int32_t& result, int depth =
     // HTML attributes → TelaOS <image>
     P::String a = " src=\"" + src + "\"";
     P::String w = attr(t, "width"), h = attr(t, "height"), oc = attr(t, "onclick"), id = attr(t, "id");
-    if (w.empty()) w = attr(t, "w");
-    if (h.empty()) h = attr(t, "h");
+    if (w.empty())
+        w = attr(t, "w");
+    if (h.empty())
+        h = attr(t, "h");
     int32_t maxWidth = 0, maxHeight = 0;
     bool cover = false, top = false;
     int containerWidth = 0, containerHeight = 0;
