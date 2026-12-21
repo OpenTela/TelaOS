@@ -2640,6 +2640,52 @@ struct ListEntry {
     applyGlobal(t, hr);
 }
 
+// Resolve an image's containing width before the inline row has a layout.
+// A fluid clamp may combine a constant and a viewport-relative term.
+bool imageLength(std::string_view value, int basis, int32_t& result) {
+    if (UI::cssCoord(value, 16, basis, result))
+        return true;
+    if (value.substr(0, 6) != "clamp(" || value.back() != ')')
+        return false;
+    const auto parts = UI::cssList(value.substr(6, value.size() - 7));
+    int32_t low, mid, high;
+    const bool bounds = parts.size() == 3 && UI::cssCoord(parts[0], 16, basis, low) &&
+                        UI::cssCoord(parts[2], 16, basis, high);
+    if (!bounds)
+        return false;
+    if (!UI::cssCoord(parts[1], 16, basis, mid)) {
+        const auto sum = UI::cssParts(parts[1]);
+        int32_t a, b;
+        const bool pair = sum.size() == 3 && (sum[1] == "+" || sum[1] == "-") &&
+                          UI::cssCoord(sum[0], 16, basis, a) && UI::cssCoord(sum[2], 16, basis, b);
+        if (!pair)
+            return false;
+        const int64_t total = sum[1] == "+" ? int64_t(a) + b : int64_t(a) - b;
+        mid = std::clamp<int64_t>(total, INT32_MIN, INT32_MAX);
+    }
+    result = std::max(low, std::min(mid, high));
+    return true;
+}
+
+[[gnu::noinline]] int imageBasis() {
+    const auto& ancestors = UI::CssScope::ancestors();
+    const int screen = UI::WebView::width();
+    if (ancestors.empty())
+        return screen;
+    const auto& parent = ancestors.back();
+    std::string_view style;
+    UI::Css::findAttr(parent.attrs, "style", style);
+    int32_t width = screen;
+    for (const auto& decl : UI::Css::instance().cascade(parent, style)) {
+        if (decl.name != "width" && decl.name != "inline-size")
+            continue;
+        int32_t px = 0;
+        if (imageLength(decl.value, screen, px) && px > 0)
+            width = std::min<int32_t>(px, 4096);
+    }
+    return width;
+}
+
 [[gnu::noinline]] void imgElement(const TagRef& t, lv_obj_t* parent, P::String src = {}) {
     if (src.empty())
         src = UI::WebView::imageSource(UI::Attrs(rawAttrs(t)));
@@ -2658,16 +2704,28 @@ struct ListEntry {
     P::String w = attr(t, "width"), h = attr(t, "height"), oc = attr(t, "onclick"), id = attr(t, "id");
     if (w.empty()) w = attr(t, "w");
     if (h.empty()) h = attr(t, "h");
+    int32_t maxWidth = 0;
+    int container = 0;
     for (const auto& decl : textDecls(t)) {
-        const bool width = decl.name == "width";
-        if (!width && decl.name != "height")
+        const bool limit = decl.name == "max-width" || decl.name == "max-inline-size";
+        const bool width = decl.name == "width" || decl.name == "inline-size" || limit;
+        const bool height = decl.name == "height" || decl.name == "block-size";
+        if (!width && !height)
             continue;
         auto& value = width ? w : h;
-        const int basis = width ? UI::WebView::width() : UI::WebView::height();
+        const bool relative = width && decl.value.find('%') != P::String::npos;
+        if (relative && !container)
+            container = imageBasis();
+        const int basis = relative ? container : width ? UI::WebView::width() : UI::WebView::height();
         int32_t px = 0;
+        if (limit) {
+            if (imageLength(decl.value, basis, px) && px > 0)
+                maxWidth = std::min<int32_t>(px, 4096);
+            continue;
+        }
         if (decl.value == "auto")
             value.clear();
-        else if (UI::cssCoord(decl.value, 16, basis, px) && px > 0)
+        else if (imageLength(decl.value, basis, px) && px > 0)
             value = std::to_string(std::min<int32_t>(px, 4096)).c_str();
     }
     if (!w.empty()) a += " w=\"" + w + "\"";
@@ -2677,6 +2735,31 @@ struct ListEntry {
     if (!id.empty()) a += " id=\"" + id + "\"";
     UI::Dom::As as(t.name, rawAttrs(t));  // for scripts it stays the <img> it is
     create_image(a.c_str(), a.c_str() + a.size(), parent, true);
+#ifndef LVGL_MOCK_ENABLED
+    if (maxWidth > 0) {
+        auto* img = lv_obj_get_child(parent, -1);
+        if (!img || !lv_obj_has_class(img, &lv_image_class))
+            return;
+        // Prefer the CSS box to the texture, which may have been downsampled.
+        int32_t x = lv_obj_get_style_width(img, 0), y = lv_obj_get_style_height(img, 0);
+        if (x == LV_SIZE_CONTENT || y == LV_SIZE_CONTENT) {
+            lv_image_header_t info{};
+            const auto code = lv_image_decoder_get_info(lv_image_get_src(img), &info);
+            if (code != LV_RESULT_OK)
+                return;
+            x = info.w;
+            y = info.h;
+        }
+        if (x > maxWidth && y > 0 && x <= 4096 && y <= 4096) {
+            const int height = h.empty() ? std::max(1, (y*maxWidth + x/2)/x) : y;
+            // LVGL skips scale calculation if the alignment is unchanged.
+            lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CENTER);
+            lv_obj_set_size(img, maxWidth, height);
+            lv_obj_update_layout(img);
+            lv_image_set_inner_align(img, LV_IMAGE_ALIGN_STRETCH);
+        }
+    }
+#endif
 }
 
 [[gnu::noinline]] void preElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {

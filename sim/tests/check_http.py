@@ -266,6 +266,13 @@ if __name__ == "__main__":
               "expect @t11 :w 116; expect @t11 :h 116")
         check_pixels(folder / "tiles/page.png", [(20, 20, "ff0000"), (370, 265, "ff0000"),
                                                 (438, 315, "ff0000"), (460, 315, "ffffff")])
+        (folder / "logo.svg").write_text('<svg width="5in" height="5in" viewBox="0 0 20 20">'
+            '<rect width="20" height="20" fill="blue"/></svg>', encoding="utf-8")
+        check(folder / "logo.html", '<style>.box{display:block;width:clamp(60px,40px + 6.25vw,120px)}'
+              'img{max-inline-size:100%;block-size:auto}</style><body style="margin:0">'
+              '<span class="box"><img id="logo" src="logo.svg"><img id="small" src="tile.svg"></span></body>',
+              "expect @logo :w 70; expect @logo :h 70; expect @small :w 12")
+        check_pixels(folder / "logo/page.png", [(12, 12, "0000ff"), (96, 12, "ffffff")])
         encoded = base64.b64encode(png(6, bytes.fromhex("00ff00ff") * 24)).decode()
         (folder / "badge.svg").write_text(
             '<svg width="96" height="48" viewBox="0 0 96 48" preserveAspectRatio="xMidYMid">'
@@ -309,7 +316,7 @@ if __name__ == "__main__":
             <webview id="a" w="100%" h="100%" network="true" src="ORIGIN/lazy"/>
           </page></ui></app>"""
         check(folder / "centered.bax", lazy.replace("ORIGIN/lazy", "ORIGIN/centered"),
-              "wait 1200; expect @a::inside :w 120")
+              "waitfor @a::inside :visible 5000; expect @a::inside :w 120")
         ready = "waitfor @a::start Ready 5000; wait 150"
         check(folder / "above.bax", lazy, ready)
         if "/later.png" in requests:
