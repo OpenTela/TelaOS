@@ -375,7 +375,10 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
             else if (equalsNoCase(v, "visible")) hidden = false;
         } else {
             for (size_t k = 0; k < kEdges.size(); ++k) {
-                if (name != kEdges[k]) continue;
+                const bool start = k == kLeft && name == "inset-inline-start" &&
+                                   lv_obj_get_style_base_dir(o, 0) != LV_BASE_DIR_RTL;
+                if (name != kEdges[k] && !start)
+                    continue;
                 const int32_t screen = (k == kLeft || k == kRight) ? display_get_width() : display_get_height();
                 if (cssCoord(value, em, screen, edge[k])) hasEdge[k] = true;
             }
@@ -437,6 +440,17 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
             hidden = hidden || clipped;
             lv_obj_add_flag(o, position == Position::Fixed ? LV_OBJ_FLAG_FLOATING : LV_OBJ_FLAG_IGNORE_LAYOUT);
             if (!hasEdge[kLeft] && !hasEdge[kTop] && !hasEdge[kRight] && !hasEdge[kBottom]) break;
+            // A fixed box directly inside body starts at the viewport edge.
+            // LVGL anchors a floating object to its parent's content instead.
+            const auto& ancestors = CssScope::ancestors();
+            const bool body = position == Position::Fixed && !ancestors.empty() && ancestors.back().tag == "body";
+            if (body) {
+                auto* parent = lv_obj_get_parent(o);
+                if (hasEdge[kLeft])
+                    edge[kLeft] -= lv_obj_get_style_margin_left(parent, 0) + lv_obj_get_style_space_left(parent, 0);
+                if (hasEdge[kTop])
+                    edge[kTop] -= lv_obj_get_style_margin_top(parent, 0) + lv_obj_get_style_space_top(parent, 0);
+            }
             const bool fromRight = hasEdge[kRight] && !hasEdge[kLeft];
             const bool fromBottom = hasEdge[kBottom] && !hasEdge[kTop];
             const lv_align_t align = fromBottom ? (fromRight ? LV_ALIGN_BOTTOM_RIGHT : LV_ALIGN_BOTTOM_LEFT)

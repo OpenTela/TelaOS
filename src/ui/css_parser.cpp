@@ -343,7 +343,7 @@ P::Array<std::string_view> selectorList(std::string_view s) {
     return items;
 }
 
-bool parseSelector(std::string_view s, Selector& out);
+bool parseSelector(std::string_view s, Selector& out, bool initial = false);
 
 // An initial checked state can be read from markup even when the subject
 // of the selector is another element. Keep live states on the widget itself.
@@ -355,12 +355,12 @@ void initialState(Compound& c) {
     c.attrs.push_back(AttrTest{"checked", ""});
 }
 
-bool logicalList(std::string_view arg, bool forgiving, Logical& l, uint32_t& specificity) {
+bool logicalList(std::string_view arg, bool forgiving, Logical& l, uint32_t& specificity, bool initial) {
     specificity = 0;
     for (std::string_view item : selectorList(arg)) {
         Selector one;
-        bool ok = parseSelector(item, one);
-        if (ok)
+        bool ok = parseSelector(item, one, initial);
+        if (ok && initial)
             initialState(one.parts.back());
         for (const Compound& c : one.parts) ok = ok && !c.states && c.pseudo == Pseudo::None;
         if (!ok) {
@@ -387,7 +387,7 @@ uint32_t addSpecificity(uint32_t a, uint32_t b) {
 }
 
 // One compound selector at i: a type or *, then #id, .class, [attr] and pseudo-classes in any order
-bool parseCompound(std::string_view s, size_t& i, Compound& c) {
+bool parseCompound(std::string_view s, size_t& i, Compound& c, bool initial) {
     const size_t start = i;
     const size_t n = s.size();
     if (i < n && s[i] == '*') {
@@ -456,7 +456,9 @@ bool parseCompound(std::string_view s, size_t& i, Compound& c) {
                 Logical l;
                 l.negate = equalsNoCase(pc, "not");
                 uint32_t spec = 0;
-                if (close == std::string_view::npos || !logicalList(s.substr(j + 1, close - j - 1), !l.negate, l, spec)) {
+                const bool valid = close != std::string_view::npos &&
+                                   logicalList(s.substr(j + 1, close - j - 1), !l.negate, l, spec, initial);
+                if (!valid) {
                     return false;
                 }
                 CssDetail::CompoundExtra& x = extraOf(c);
@@ -480,7 +482,7 @@ bool parseCompound(std::string_view s, size_t& i, Compound& c) {
 
 // One complex selector (no commas): compounds joined by ' ' (descendant), '>' (child), '+' (the
 // next sibling) and '~' (a later sibling). false for anything not supported: :not(), ::before.
-bool parseSelector(std::string_view s, Selector& out) {
+bool parseSelector(std::string_view s, Selector& out, bool initial) {
     size_t i = 0;
     const size_t n = s.size();
     auto skip = [&] {
@@ -492,7 +494,8 @@ bool parseSelector(std::string_view s, Selector& out) {
     if (i >= n) return false;
     while (true) {
         Compound c;
-        if (!parseCompound(s, i, c)) return false;
+        if (!parseCompound(s, i, c, initial))
+            return false;
         out.parts.push_back(std::move(c));
         const bool space = skip();
         if (i >= n) break;
@@ -508,7 +511,8 @@ bool parseSelector(std::string_view s, Selector& out) {
         out.combinators += comb;
     }
     for (size_t k = 0; k + 1 < out.parts.size(); ++k) {
-        initialState(out.parts[k]);
+        if (initial)
+            initialState(out.parts[k]);
         if (out.parts[k].states) return false;  // button:active label: an ancestor's state is not an LVGL style
         if (out.parts[k].pseudo != Pseudo::None) return false;  // a pseudo-element ends the selector
     }
@@ -1248,7 +1252,7 @@ void Css::parse(std::string_view css) {
                 const bool selectorQuery = query.size() > 10 && equalsNoCase(query.substr(0, 9), "selector(") &&
                                            query.back() == ')';
                 Selector test;
-                const bool supported = selectorQuery && parseSelector(query.substr(9, query.size() - 10), test);
+                const bool supported = selectorQuery && parseSelector(query.substr(9, query.size() - 10), test, g_core.app().isHtmlDocument());
                 if (supported)
                     parse(css.substr(propsStart, blockLen));
             }
@@ -1261,7 +1265,10 @@ void Css::parse(std::string_view css) {
         // h1, h2: a list; a selector this engine cannot read is left out, the others stay
         for (std::string_view item : selectorList(selector)) {
             Selector one;
-            if (parseSelector(item, one)) {
+            // Only a static HTML sheet may substitute a checked attribute.
+            // DOM queries must not confuse it with a live checkbox state.
+            const bool valid = parseSelector(item, one, g_core.app().isHtmlDocument());
+            if (valid) {
                 if (one.parts.back().pseudo == Pseudo::Placeholder) m_hasPlaceholder = true;
                 rule.selectors.push_back(std::move(one));
             } else {
