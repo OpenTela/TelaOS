@@ -1,5 +1,6 @@
 """Capture static HTML once, replay identical pages in Chromium and a real TelaOS WebView."""
 import argparse
+from collections import Counter
 import concurrent.futures
 import hashlib
 import html
@@ -48,6 +49,14 @@ class Snapshot(HTMLParser):
         self.parts = []
         self.script = False
 
+    def asset(self, ref):
+        url = urldefrag(urljoin(self.base, ref))[0]
+        if urlsplit(url)[:2] != urlsplit(self.base)[:2]:
+            return None
+        if url not in self.links and len(self.links) >= 96:
+            return None
+        return self.links.setdefault(url, f"r{len(self.links)}")
+
     def handle_decl(self, decl):
         if decl.lower().startswith("doctype html"):
             self.parts.append("<!doctype html>")
@@ -55,21 +64,33 @@ class Snapshot(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag == "script":
             self.script = True
-        if self.script or tag in ("base", "meta", "iframe", "embed", "object", "source"):
+        if self.script or tag in ("base", "meta", "iframe", "embed", "object"):
             return
         attrs = dict(attrs)
         if tag == "link" and (attrs.get("rel") or "").lower() != "stylesheet":
             return
         key = {"img": "src", "link": "href"}.get(tag)
         if key and attrs.get(key):
-            url = urldefrag(urljoin(self.base, attrs[key]))[0]
-            if urlsplit(url)[:2] == urlsplit(self.base)[:2] and (url in self.links or len(self.links) < 32):
-                attrs[key] = self.links.setdefault(url, f"r{len(self.links)}")
+            route = self.asset(attrs[key])
+            if route:
+                attrs[key] = route
             else:
                 attrs.pop(key)
+        if tag in ("img", "source") and attrs.get("srcset"):
+            candidates = []
+            for part in attrs["srcset"].split(","):
+                fields = part.split()
+                if not fields or len(fields) > 2:
+                    continue
+                route = self.asset(fields[0])
+                if route:
+                    candidates.append(" ".join([route] + fields[1:]))
+            attrs["srcset"] = ", ".join(candidates)
+        if tag == "source":
+            attrs.pop("src", None)
         self.parts.append("<" + tag)
         for k, v in attrs.items():
-            if k.startswith("on") or k in ("srcset", "srcdoc", "ping", "action", "poster", "loading"):
+            if k.startswith("on") or k in ("srcdoc", "ping", "action", "poster"):
                 continue
             self.parts.append(" " + k + ("" if v is None else '="' + html.escape(v, quote=True) + '"'))
         self.parts.append(">")
@@ -115,13 +136,14 @@ def capture(item):
             raise ValueError("snapshot size limit")
         (folder / "index.html").write_bytes(page)
         record["sha256"] = hashlib.sha256(page).hexdigest()
-        remaining = LIMIT
+        remaining = 2 * LIMIT
         for address, name in parser.links.items():
             if not remaining:
                 break
             try:
-                _, mime, _, body = fetch(address, remaining)
+                _, mime, _, body = fetch(address, min(remaining, LIMIT))
                 if mime not in ("text/css", "image/jpeg", "image/svg+xml", "image/png"):
+                    record.setdefault("skipped", {})[name] = mime
                     continue
                 (folder / name).write_bytes(body)
                 remaining -= len(body)
@@ -209,12 +231,13 @@ def run_site(opts, folder, site, server, profile):
     try:
         with (out/"sim.log").open("wb") as log:
             proc = subprocess.run([opts.exe, "--ephemeral", "--open", app, "--screen", f"{SIZE}x{SIZE}",
-                               "--run", "waitfor @status load 6500; wait 80; shot tela; tree tela; quit",
+                               "--run", "waitfor @status load 6500; wait 600; shot tela; tree tela; quit",
                                "--out", out], env=env, stdout=log, stderr=subprocess.STDOUT, timeout=16)
     except subprocess.TimeoutExpired:
         proc = None
     row["wall_ms"] = round((time.monotonic()-start)*1000)
-    row["loaded"] = len(set(server.hits)-{"/index.html"})
+    row["served"] = sorted(path[1:] for path in set(server.hits) if path != "/index.html")
+    row["loaded"] = len(row["served"])
     if proc is None:
         row["error"] = "load timeout"
     elif proc.returncode:
@@ -265,6 +288,14 @@ def report(out, rows):
             notes.append(f'Пропущено разных символов — {row["glyphs"]}')
         if row.get("images"):
             notes.append(f'Ошибок открытия изображений — {row["images"]}')
+        if row.get("image_states"):
+            counts = Counter(row["image_states"].values())
+            notes.append("Файлы изображений — " + ", ".join(
+                f"{html.escape(reason)} {n}" for reason, n in sorted(counts.items())))
+        if row.get("no_source"):
+            notes.append(f'Без источника в снимке — {row["no_source"]}')
+        if row.get("not_saved"):
+            notes.append(f'Нет файла в снимке — {row["not_saved"]}')
         warnings = " · ".join(notes)
         cards.append(f"""<article id="p{key}">
           <header><b>{name}</b><strong>{row["diff_pct"]:.2f} %</strong></header>
@@ -291,18 +322,49 @@ def report(out, rows):
     <p>Получено пар кадров — <b>{len(good)}</b> · С одноцветным кадром — {uniform} · Ошибок — {len(failed)} · Пропущено — {len(skipped)}</p>
     <p>Статические страницы без JavaScript. Процент показывает долю пикселей с разницей
     более 32 из 255 хотя бы по одному каналу RGB. На разницу влияют шрифты и тема.
-    Ресурсы посчитаны по ответам сервера. Одноцветные кадры требуют отдельной проверки.
+    Ресурсы посчитаны по ответам сервера. Для картинок ready означает, что создан виджет,
+    deferred — загрузка отложена до прокрутки. Видимость и положение проверяйте по кадру.
+    Для отдельных файлов смотрите image_states в JSON. Одноцветные кадры требуют отдельной проверки.
     Время включает запуск симулятора и сохранение кадра. Нажмите на кадр для просмотра в полном размере.</p>
     <details><summary>Пропуски и ошибки</summary><ul>{other}</ul></details>"""
     (out/"index.html").write_text(page + "".join(cards) + "</html>", encoding="utf-8")
     (out/"report.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
 
 
-def warnings(row, out):
+class ImageRefs(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.refs = set()
+        self.absent = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in ("img", "source"):
+            return
+        attrs = dict(attrs)
+        if attrs.get("src"):
+            self.refs.add(attrs["src"])
+        if attrs.get("srcset"):
+            self.refs.update(s.split()[0] for s in attrs["srcset"].split(",") if s.strip())
+        elif tag == "img" and not attrs.get("src"):
+            self.absent += 1
+
+
+def warnings(row, out, folder, site):
     if "diff_pct" in row:
         log = (out/row["id"]/"sim.log").read_text("utf-8", errors="replace")
         row["glyphs"] = len(set(re.findall(r"glyph dsc. not found for (U\+[0-9A-Fa-f]+)", log)))
         row["images"] = log.count("Failed to open image")
+        refs = ImageRefs()
+        refs.feed((folder/"index.html").read_text("utf-8"))
+        states = dict(re.findall(r"image\[(r\d+)\] ([a-z-]+)", log))
+        row["no_source"] = refs.absent
+        row["not_saved"] = len(refs.refs - set(site["resources"]))
+        for key in sorted(refs.refs):
+            if key not in site["resources"]:
+                states[key] = "snapshot-missing"
+            elif key not in states:
+                states[key] = "unused" if key in row["served"] else "not-requested"
+        row["image_states"] = states
 
 
 def main():
@@ -340,7 +402,7 @@ def main():
                     row = run_site(opts, folder, site, server, profile)
                 except (ValueError, KeyError, OSError, subprocess.SubprocessError) as e:
                     row["error"] = str(e)
-            warnings(row, opts.out)
+            warnings(row, opts.out, folder, site)
             results.append(row)
             dest = opts.out/folder.name
             dest.mkdir(exist_ok=True)
