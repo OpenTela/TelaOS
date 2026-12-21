@@ -13,7 +13,7 @@ using Text = std::string_view;
 // One ARGB surface per live drawing. Scratch storage lasts only until rasterisation.
 constexpr int maxSide = 512;
 constexpr int maxPixels = 65536;
-constexpr int maxEdges = 512;
+constexpr int maxEdges = 2048;
 constexpr float tau = 6.28318530718f;
 int livePixels = 0;
 
@@ -28,9 +28,10 @@ struct Bitmap {
         }
     }
 
-    bool allocate() {
+    bool allocate(bool external) {
         const int size = width * height;
-        if (size > maxPixels || livePixels + size > 2 * maxPixels)
+        const int limit = external ? 2 * maxPixels : maxPixels;
+        if (size > limit || livePixels + size > 2 * maxPixels)
             return false;
         data = static_cast<uint32_t*>(heap_caps_malloc(size * sizeof(uint32_t), MALLOC_CAP_SPIRAM));
         if (!data)
@@ -74,7 +75,26 @@ struct Numbers {
 
 bool length(Text value, float& x) {
     Numbers n{value};
-    return n.read(x) && (n.i == value.size() || value.substr(n.i) == "px");
+    if (!n.read(x))
+        return false;
+    const auto unit = value.substr(n.i);
+    if (unit.empty() || unit == "px")
+        return true;
+    if (unit == "mm")
+        x *= 96.f / 25.4f;
+    else if (unit == "cm")
+        x *= 96.f / 2.54f;
+    else if (unit == "in")
+        x *= 96;
+    else if (unit == "pt")
+        x *= 96.f / 72;
+    else if (unit == "pc")
+        x *= 16;
+    else if (unit == "Q" || unit == "q")
+        x *= 96.f / 101.6f;
+    else
+        return false;
+    return std::abs(x) <= 1000000;
 }
 
 Text valueOf(const Attrs& attrs, Text name) {
@@ -194,16 +214,17 @@ struct Gradient {
     Stop stops[12];
     int count = 0;
 
-    bool read(const StartTag& tag, Text body, Point viewport) {
+    bool read(const StartTag& tag, Text body, Point viewport, const Gradient* base) {
         const auto& a = tag.attrs;
         id = valueOf(a, "id");
         const auto units = valueOf(a, "gradientUnits");
         const auto spread = valueOf(a, "spreadMethod");
-        const bool linked = a.has("href") || a.has("xlink:href");
-        if (linked || (!spread.empty() && spread != "pad"))
+        if (!spread.empty() && spread != "pad")
             return false;
-        relative = units.empty() || units == "objectBoundingBox";
-        if (!relative && units != "userSpaceOnUse")
+        if (base && !a.has("gradientTransform"))
+            transform = base->transform;
+        relative = units.empty() ? !base || base->relative : units == "objectBoundingBox";
+        if (!units.empty() && !relative && units != "userSpaceOnUse")
             return false;
         if (!transform.parse(valueOf(a, "gradientTransform")))
             return false;
@@ -246,6 +267,10 @@ struct Gradient {
                 return false;
             ++count;
         }
+        if (!count && base) {
+            count = base->count;
+            std::copy_n(base->stops, count, stops);
+        }
         return count != 0;
     }
 
@@ -279,7 +304,7 @@ bool gradientTag(Text name) {
 
 // Resolve local references in either order. Views stay valid during this render only.
 struct Gradients {
-    Gradient entries[8];
+    Gradient entries[24];
     int count = 0;
 
     bool collect(Text source, Point viewport) {
@@ -292,9 +317,16 @@ struct Gradients {
                 continue;
             if (!gradientTag(tag.name))
                 continue;
-            if (count == 8)
+            if (count == 24)
                 return false;
-            if (entries[count].read(tag, reader.content(tag), viewport))
+            auto href = valueOf(tag.attrs, "href");
+            if (href.empty())
+                href = valueOf(tag.attrs, "xlink:href");
+            const auto body = reader.content(tag);
+            const auto* base = href.substr(0, 1) == "#" ? find(href.substr(1)) : nullptr;
+            if (!href.empty() && !base)
+                continue;
+            if (entries[count].read(tag, body, viewport, base))
                 ++count;
             else
                 entries[count] = {};
@@ -318,6 +350,8 @@ struct Paint {
     CssColor fill, stroke{0, 0}, color;
     float width = 1;
     bool evenOdd = false;
+    Text clipId;
+    Transform clipTransform;
 
     bool property(Text name, Text value) {
         if (name == "stroke-width")
@@ -366,6 +400,8 @@ struct Paint {
         size_t pos = 0;
         Text name, value;
         while (a.next(pos, name, value)) {
+            if (name == "clip-path")
+                continue;
             if (name == "transform") {
                 if (!transform.parse(value))
                     return false;
@@ -373,6 +409,14 @@ struct Paint {
             }
             if (name != "color" && !property(name, value))
                 return false;
+        }
+        const auto clip = valueOf(a, "clip-path");
+        if (!clip.empty() && clip != "none") {
+            const bool local = clip.size() > 6 && clip.substr(0, 5) == "url(#" && clip.back() == ')';
+            if (!local || !clipId.empty())
+                return false;
+            clipId = clip.substr(5, clip.size() - 6);
+            clipTransform = transform;
         }
         for (const auto& d : style) {
             if (!property(d.name, d.value))
@@ -386,7 +430,7 @@ struct Viewport {
     Point origin, units;
     float scale = 1;
 
-    bool init(const Attrs& attrs, Bitmap& bitmap, Point target) {
+    bool init(const Attrs& attrs, Bitmap& bitmap, Point target, bool external) {
         Point size, min, box;
         const auto viewBox = valueOf(attrs, "viewBox");
         if (!viewBox.empty()) {
@@ -408,6 +452,10 @@ struct Viewport {
             if (!attrs.has("height"))
                 size.y = size.x * box.y / box.x;
         }
+        // Preserve the coordinate system of a large external SVG without viewBox.
+        const bool fitNatural = external && viewBox.empty() && size.span() > maxSide;
+        if (fitNatural)
+            box = size;
         if (target.x > 0 || target.y > 0) {
             const Point ratio = size.x > 0 && size.y > 0 ? size : box;
             if (target.x <= 0 || target.y <= 0) {
@@ -420,16 +468,28 @@ struct Viewport {
             }
             size = target;
         }
+        const bool fit = external && (!viewBox.empty() || fitNatural) && size.x > 0 && size.y > 0;
+        if (fit) {
+            const int available = 2*maxPixels - livePixels;
+            if (available < 1)
+                return false;
+            const float edge = maxSide / size.span();
+            const float share = std::min<float>(maxPixels, std::max(1024, available/2));
+            const float area = std::sqrt(share / (size.x * size.y));
+            size = size * std::min({1.f, edge, area});
+        }
         if (size.x < 1 || size.y < 1 || size.span() > maxSide)
             return false;
         units = viewBox.empty() ? size : box;
         bitmap.width = int(size.x + 0.5f);
         bitmap.height = int(size.y + 0.5f);
-        if (!viewBox.empty()) {
+        if (!viewBox.empty() || fitNatural) {
+            if (box.x <= 0 || box.y <= 0)
+                return false;
             scale = std::min(size.x / box.x, size.y / box.y);
             origin = (size - box * scale) * 0.5f - min * scale;
         }
-        return bitmap.allocate();
+        return bitmap.allocate(external);
     }
 };
 
@@ -694,18 +754,64 @@ void blend(uint32_t& dst, CssColor paint, unsigned coverage) {
 struct Raster {
     Gradients palette;
     Path path;
-    Paint paints[5];
+    Paint paints[9];
+    P::Ptr<Path> clip;
+    uint8_t mask[maxSide * 2];
+
+    // A clipPath in user space, inherited from the group that references it.
+    bool prepareClip(Text source, const Paint& paint) {
+        if (paint.clipId.empty())
+            return true;
+        budget -= int(source.size());
+        if (budget < 0)
+            return false;
+        if (!clip)
+            clip = P::create<Path>();
+        if (!clip)
+            return false;
+        TagReader reader(source);
+        StartTag def;
+        while (!reader.done()) {
+            if (reader.next(def) != TagReader::Step::Tag)
+                continue;
+            const auto& attrs = def.attrs;
+            const bool found = def.name == "clippath" && valueOf(attrs, "id") == paint.clipId;
+            if (!found)
+                continue;
+            const auto units = valueOf(attrs, "clipPathUnits");
+            if (!units.empty() && units != "userSpaceOnUse")
+                return false;
+            clip->transform = paint.clipTransform;
+            if (!clip->transform.parse(valueOf(attrs, "transform")))
+                return false;
+            TagReader children(reader.content(def));
+            StartTag child;
+            bool seen = false;
+            while (!children.done()) {
+                if (children.next(child) != TagReader::Step::Tag)
+                    continue;
+                const auto transform = valueOf(child.attrs, "transform");
+                if (seen || !clip->transform.parse(transform))
+                    return false;
+                if (!clip->shape(child))
+                    return false;
+                seen = true;
+            }
+            return seen;
+        }
+        return false;
+    }
     struct Crossing { float x; int winding; };
     Crossing hits[maxEdges];
     uint8_t samples[maxSide * 2];
     uint8_t coverage[maxSide];
-    int budget = 2000000;
+    int budget = 4000000;
 
     // Sample at the centres of four subpixels. Fill by crossing count or winding.
-    void fillRow(float y, int width, bool evenOdd) {
+    void fillRow(const Path& shape, uint8_t* row, float y, int width, bool evenOdd) {
         int n = 0;
-        for (int i = 0; i < path.count; ++i) {
-            const auto& e = path.edges[i];
+        for (int i = 0; i < shape.count; ++i) {
+            const auto& e = shape.edges[i];
             if ((e.a.y > y) == (e.b.y > y))
                 continue;
             const float t = (y - e.a.y) / (e.b.y - e.a.y);
@@ -717,7 +823,7 @@ struct Raster {
         for (int i = 0; i < n; ++i) {
             const int right = std::clamp(int(std::ceil(hits[i].x * 2 - 0.5f)), 0, width * 2);
             if (evenOdd ? (winding & 1) : winding)
-                std::fill(samples + left, samples + right, 1);
+                std::fill(row + left, row + right, 1);
             winding += hits[i].winding;
             left = right;
         }
@@ -796,18 +902,34 @@ struct Raster {
             margin.y = std::min(radius * std::sqrt(dy.dot(dy)), 2000000.f);
         }
         const int w = bitmap.width;
-        budget -= bitmap.height * (w + path.count) * 2;
+        float top = float(bitmap.height), bottom = 0;
+        for (int i = 0; i < path.count; ++i) {
+            top = std::min({top, path.edges[i].a.y, path.edges[i].b.y});
+            bottom = std::max({bottom, path.edges[i].a.y, path.edges[i].b.y});
+        }
+        const int first = std::max(0, int(std::floor(top - margin.y)));
+        const int end = std::min(bitmap.height, int(std::ceil(bottom + margin.y)));
+        if (first >= end)
+            return true;
+        const int clipping = paint.clipId.empty() ? 0 : clip->count + w;
+        budget -= (end - first) * (w + path.count + clipping) * 2;
         if (budget < 0)
             return false;
-        for (int y = 0; y < bitmap.height; ++y) {
+        for (int y = first; y < end; ++y) {
             std::fill_n(coverage, w, 0);
             for (int row = 0; row < 2; ++row) {
                 std::fill_n(samples, 2 * w, 0);
                 const float sy = y + row * 0.5f + 0.25f;
                 if (!stroke)
-                    fillRow(sy, w, paint.evenOdd);
+                    fillRow(path, samples, sy, w, paint.evenOdd);
                 else if (!strokeRow(sy, w, radius, margin, inverse))
                     return false;
+                if (clipping) {
+                    std::fill_n(mask, 2 * w, 0);
+                    fillRow(*clip, mask, sy, w, false);
+                    for (int x = 0; x < 2*w; ++x)
+                        samples[x] &= mask[x];
+                }
                 for (int x = 0; x < w; ++x)
                     coverage[x] += samples[2*x] + samples[2*x+1];
             }
@@ -841,7 +963,9 @@ struct Raster {
                 }
                 continue;
             }
-            const bool definition = tag.name == "defs" || gradientTag(tag.name);
+            const bool definition = tag.name == "defs" || gradientTag(tag.name) ||
+                                    tag.name == "metadata" || tag.name == "clippath" || tag.name == "filter" ||
+                                    tag.name == "sodipodi:namedview" || tag.name == "style";
             if (definition || tag.name == "title" || tag.name == "desc") {
                 reader.content(tag);
                 continue;
@@ -852,19 +976,19 @@ struct Raster {
             if (tag.name == "g") {
                 if (tag.attrs.selfClosing())
                     continue;
-                if (depth == 4)
+                if (depth == 8)
                     return false;
                 paints[++depth] = paint;
                 continue;
             }
             path.transform = paint.transform;
-            if (++shapes > 64)
+            if (++shapes > 128)
                 return false;
             // A singular transform suppresses this shape, not its siblings.
             if (std::abs(path.transform.determinant()) < 1e-20f)
                 continue;
             path.bounds = paint.fillGradient || paint.strokeGradient;
-            if (!path.shape(tag))
+            if (!path.shape(tag) || !prepareClip(source, paint))
                 return false;
             if (!draw(bitmap, paint, false) || !draw(bitmap, paint, true))
                 return false;
@@ -878,7 +1002,7 @@ void release(lv_event_t* event) {
 }
 
 lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, bool external) {
-    if (source.empty() || source.size() > 32768)
+    if (source.empty() || source.size() > maxDocumentBytes)
         return nullptr;
     auto bitmap = P::create<Bitmap>();
     auto raster = P::create<Raster>();
@@ -887,7 +1011,7 @@ lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, b
     if (!external)
         base.color.rgb = lv_color_to_u32(lv_obj_get_style_text_color(parent, LV_PART_MAIN)) & 0xffffff;
     Viewport view;
-    if (!bitmap || !raster || !view.init(attrs, *bitmap, target))
+    if (!bitmap || !raster || !view.init(attrs, *bitmap, target, external))
         return nullptr;
     if (!raster->palette.collect(source, view.units))
         return nullptr;
@@ -913,7 +1037,7 @@ lv_obj_t* create(lv_obj_t* parent, Text attributes, Text source) {
 
 // Image documents use only the SVG rasteriser. Never enter the HTML or script engine.
 lv_obj_t* document(lv_obj_t* parent, Text xml, int width, int height) {
-    if (xml.size() > 32768 || xml.find('\0') != xml.npos)
+    if (xml.size() > maxDocumentBytes || xml.find('\0') != xml.npos)
         return nullptr;
     TagReader reader(xml);
     StartTag tag;

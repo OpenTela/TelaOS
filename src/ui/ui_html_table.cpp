@@ -204,7 +204,11 @@ void measureCell(const Cell& cell, Column* columns, int32_t gap) {
 
 int32_t autoWidth(lv_obj_t* table, int32_t preferred) {
     const int32_t parent = lv_obj_get_content_width(lv_obj_get_parent(table));
-    const int32_t available = parent - margins(table);
+    // Auto margins are the result of centering after layout, not a constraint
+    // on the next pass. Subtracting them again can make the columns oscillate.
+    const int32_t left = lv_obj_has_flag(table, kAutoLeft) ? 0 : lv_obj_get_style_margin_left(table, 0);
+    const int32_t right = lv_obj_has_flag(table, kAutoRight) ? 0 : lv_obj_get_style_margin_right(table, 0);
+    const int32_t available = parent - left - right;
     const int32_t limit = lv_obj_get_style_max_width(table, 0);
     const int32_t maximum = LV_COORD_IS_PCT(limit)
                                 ? static_cast<int64_t>(parent) * LV_COORD_GET_PCT(limit) / 100

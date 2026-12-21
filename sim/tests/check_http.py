@@ -58,13 +58,14 @@ PNGS = {
 BAD_SVG = b'<svg width="20" height="20"><script src="/never.js"/></svg>'
 ART = b"""<?xml version="1.0"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="24" viewBox="0 0 48 24">
-  <rect width="24" height="24" fill="url(#sun)"/>
+  <rect width="24" height="24" fill="url(#sunCopy)"/>
   <rect x="24" width="24" height="24" style="fill:url(#moon)"/>
   <defs>
     <linearGradient id="sun">
       <stop stop-color="#f00"/><stop offset="50%" style="stop-color:lime"/>
       <stop offset="1" stop-color="#00f"/>
     </linearGradient>
+    <linearGradient id="sunCopy" href="#sun"/>
     <radialGradient id="moon">
       <stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
     </radialGradient>
@@ -75,7 +76,7 @@ PICTURES = """<body style="margin:0;background:#0000ff">
 <img id="png" src="stripes.png" width="72" height="48" alt="missing"><img
 id="narrow" src="stripes.png" width="12"><img id="art" src="art.svg?v=2" width="96" alt="absent"><img
 src="rgb.png" width="24" height="16"><img src="gray.png"><img src="gray-alpha.png"><img src="palette.png"><img
-src="palette-alpha.png"><img id="photo" alt="JPEG" width="32" src="photo.JPEG"><img
+src="palette-alpha.png"><img id="photo" loading="eager" alt="JPEG" width="32" src="photo.JPEG"><img
 src="short.jpg" id="short" alt="invalid"><img id="broken" src="bad.svg" alt="fallback"><p id="done">Ready</p></body>"""
 
 
@@ -164,8 +165,27 @@ class Site(BaseHTTPRequestHandler):
             self.send(BAD_SVG, mime="image/svg+xml")
         elif self.path in ("/photo.JPEG", "/short.jpg"):
             self.send(JPEG if self.path == "/photo.JPEG" else JPEG[:60], mime="image/jpeg")
+        elif self.path == "/centered":
+            self.send(b'<body style="margin:16px auto;padding:32px;border:1px solid;width:90%">'
+                      b'<table id="center" style="margin:30px auto"><tr><td><span>Some text above</span>'
+                      b'<p><a href="/"><img id="inside" src="gray.png" width="120"></a></table></body>')
+        elif self.path == "/lazy":
+            self.send(b'<body style="margin:0"><p id="start">Ready</p><div style="height:850px">Gap</div>'
+                      b'<img id="bottom" loading="lazy" src="/later.png" width="100" height="100">'
+                      b'<p id="tail">End</p></body>')
+        elif self.path == "/later.png":
+            self.send(PNGS["rgb.png"], mime="image/png")
+        elif self.path == "/responsive":
+            self.send(b'<style>.logo{width:48px;height:32px}</style><body style="margin:0">'
+                      b'<picture><source media="(min-width:800px)" srcset="not-wide.png">'
+                      b'<source type="image/webp" srcset="no.webp">'
+                      b'<source srcset="gray.png 2x, palette.png 1x">'
+                      b'<img id="icon" class="logo" src="not-fallback.png"></picture>'
+                      b'<img id="orange" sizes="(max-width:500px) 25vw, 480px" '
+                      b'srcset="not-small.png 60w, rgb.png 128w, not-large.png 400w" width="32">'
+                      b'<p id="end">Ready</p></body>')
         elif self.path == "/pictures":
-            images = "".join(f'<img src="/extra{i}">' for i in range(18))
+            images = '<div style="height:600px">Gap</div>' + "".join(f'<img src="/extra{i}">' for i in range(18))
             aliases = '<img src="/photo.JPEG#same"><img src="photo.JPEG">'
             style = '<link rel="stylesheet" href="/late.css">'
             self.send(PICTURES.replace("</body>", aliases + images + style + "</body>").encode())
@@ -225,6 +245,27 @@ if __name__ == "__main__":
         folder = Path(tmp)
         for name, data in PNGS.items():
             (folder / name).write_bytes(data)
+        (folder / "wide.png").write_bytes(png(6, b"\xff\0\0\xff"*525 + b"\0\xff\0\xff"*525,
+                                                width=1050, height=350))
+        check(folder / "wide.html", '<body style="margin:0"><img id="wide" width="120" src="wide.png"></body>',
+              "expect @wide :h 40")
+        check_pixels(folder / "wide/page.png", [(5, 15, "ff0000"), (98, 15, "00ff00")])
+        (folder / "units.svg").write_bytes(b'<svg width="25.4mm" height="36pt" viewBox="0 0 96 48">'
+            b'<!--' + b' ' * 33000 + b'--><defs><clipPath id="cut"><path d="M0 0H44V48H0Z"/>'
+            b'</clipPath></defs><g transform="translate(4 0)" clip-path="url(#cut)">'
+            b'<rect width="92" height="48" fill="red"/></g></svg>')
+        check(folder / "units.html", '<body style="margin:0;background:#0000ff">'
+              '<img id="u" alt="missing" src="units.svg"></body>', "expect @u :w 96; expect @u :h 48")
+        check_pixels(folder / "units/page.png", [(1, 24, "0000ff"), (46, 24, "ff0000"), (50, 24, "0000ff")])
+        if jpeg and sys.argv[4:5] != ["OFF"]:
+            for name in ("progressive.jpg", "large.jpg"):
+                path = Path(__file__).parent / "fixtures" / "web" / name
+                (folder / name).write_bytes(path.read_bytes())
+            check(folder / "photos.html", '<body style="margin:0"><img id="p" src="progressive.jpg" '
+                  'width="64" alt="progressive"><img id="l" src="large.jpg" width="162" alt="big"></body>',
+                  "expect @p :h 32; expect @l :h 100")
+            check_pixels(folder / "photos/page.png", [(8, 84, "ff0000"), (50, 84, "00ff00"),
+                                                      (80, 84, "ff0000"), (210, 84, "00ff00")])
         (folder / "photo.JPEG").write_bytes(JPEG)
         (folder / "short.jpg").write_bytes(JPEG[:60])
         (folder / "art.svg").write_bytes(ART)
@@ -232,6 +273,31 @@ if __name__ == "__main__":
         check(folder / "local.html", PICTURES, "waitfor @done Ready 5000; expect @png :w 72; expect @narrow :h 8; "
               f"expect @art :h 48; expect @broken fallback; expect @photo {photo_check}; expect @short invalid",
               ("--color-depth", "16"))
+        lazy = """<app title="Scroll"><ui default="/main"><page id="main">
+            <webview id="a" w="100%" h="100%" network="true" src="ORIGIN/lazy"/>
+          </page></ui></app>"""
+        check(folder / "centered.bax", lazy.replace("ORIGIN/lazy", "ORIGIN/centered"),
+              "wait 1200; expect @a::inside :w 120")
+        ready = "waitfor @a::start Ready 5000; wait 150"
+        check(folder / "above.bax", lazy, ready)
+        if "/later.png" in requests:
+            raise AssertionError("Offscreen image was fetched before scrolling")
+        check(folder / "below.bax", lazy, ready + "; scroll @a::bottom; wait 800")
+        if requests.count("/later.png") != 1:
+            raise AssertionError(requests)
+        check_pixels(folder / "below/page.png", [(5, 385, "ff8000"), (94, 470, "ff8000")])
+        check(folder / "again.bax", lazy, ready + "; scroll @a::bottom; wait 400; scroll @a::start; "
+              "wait 250; scroll @a::bottom; wait 500")
+        if requests.count("/later.png") != 3:
+            raise AssertionError("Offscreen image was not released and loaded again")
+        check_pixels(folder / "again/page.png", [(35, 430, "ff8000")])
+        check(folder / "responsive.bax", """
+          <app title="Sources"><ui default="/main"><page id="main">
+            <webview id="a" w="100%" h="100%" network="true" src="ORIGIN/responsive"/>
+          </page></ui></app>""", "waitfor @a::end Ready 5000; expect @a::icon :w 48; expect @a::orange :h 32")
+        if requests[requests.index("/responsive")+1:] != ["/palette.png", "/rgb.png"]:
+            raise AssertionError(requests)
+        check_pixels(folder / "responsive/page.png", [(12, 12, "00ff00"), (60, 12, "ff8000")])
         check(folder / "pictures.bax", """
           <app title="Pictures"><ui default="/main"><page id="main">
             <webview id="a" w="100%" h="100%" network="true" src="ORIGIN/pictures"/>

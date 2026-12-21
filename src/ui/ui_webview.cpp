@@ -1,10 +1,15 @@
 #include "ui/ui_webview.h"
+#include "ui/ui_jpeg.h"
+#include "ui/ui_svg.h"
+#include "utils/log_config.h"
 
 #include "core/core.h"
 #include "core/http.h"
 #include "core/script_features.h"
 #include "hal/display_hal.h"
 #include "ui/css_parser.h"
+#include "ui/css_values.h"
+#include "ui/css_media.h"
 #include "ui/dom.h"
 #include "ui/ui_html_flow.h"
 #include "ui/ui_html_internal.h"
@@ -19,8 +24,109 @@
 
 namespace UI::WebView {
 namespace {
+constexpr std::string_view spaces = " \t\r\n\f";
+
+std::string_view trimCandidate(std::string_view text) {
+    const auto first = text.find_first_not_of(spaces);
+    if (first == text.npos)
+        return {};
+    return text.substr(first, text.find_last_not_of(spaces) - first + 1);
+}
+
+std::string_view candidate(std::string_view& text) {
+    const auto comma = text.find(',');
+    const auto value = trimCandidate(text.substr(0, comma));
+    text.remove_prefix(comma == text.npos ? text.size() : comma + 1);
+    return value;
+}
+
+int slotWidth(std::string_view sizes) {
+    while (!sizes.empty()) {
+        auto slot = candidate(sizes);
+        const auto split = slot.find_last_of(spaces);
+        if (split != slot.npos) {
+            if (!cssMediaMatches(slot.substr(0, split)))
+                continue;
+            slot.remove_prefix(split + 1);
+        }
+        int32_t px;
+        if (cssLength(slot, 16, px) && px > 0)
+            return px;
+    }
+    return std::max(1, width());
+}
+} // namespace
+
+// Both discovery and rendering select for one physical pixel per CSS pixel.
+P::String imageSource(const Attrs& attrs) {
+    const auto set = attrs.get("srcset");
+    auto fallback = attrs.get("src");
+    if (set.empty())
+        return fallback;
+    const int slot = slotWidth(attrs.get("sizes"));
+    std::string_view rest(set), chosen;
+    float best = 0;
+    bool widths = false;
+    while (!rest.empty()) {
+        auto item = candidate(rest);
+        if (item.empty())
+            continue;
+        const auto split = item.find_first_of(spaces);
+        float density = 1;
+        if (split != item.npos) {
+            auto desc = trimCandidate(item.substr(split));
+            size_t pos = 0;
+            const bool valid = cssNumber(desc, pos, density) && pos + 1 == desc.size() && density > 0;
+            if (!valid)
+                continue;
+            if (desc.back() == 'w') {
+                widths = true;
+                density /= slot;
+            } else if (desc.back() != 'x')
+                continue;
+        }
+        const bool closer = best < 1 ? density > best : density >= 1 && density < best;
+        if (closer) {
+            chosen = item.substr(0, split);
+            best = density;
+        }
+    }
+    if (!widths && best != 1 && !fallback.empty())
+        return fallback;
+    return chosen.empty() ? fallback : P::String(chosen);
+}
+
+P::String pictureSource(std::string_view content) {
+    TagReader reader(content);
+    StartTag tag;
+    while (!reader.done()) {
+        if (reader.next(tag) != TagReader::Step::Tag)
+            continue;
+        if (tag.name == "img")
+            return imageSource(tag.attrs);
+        if (tag.name != "source")
+            continue;
+        const auto type = StringUtils::toLowerCopy(tag.attrs.get("type"));
+        const bool supported = type.empty() || type == "image/png" || type == "image/svg+xml" ||
+                               (type == "image/jpeg" && Jpeg::enabled());
+        const auto media = tag.attrs.get("media");
+        const bool matches = media.empty() || cssMediaMatches(media);
+        if (!supported || !matches)
+            continue;
+        auto src = imageSource(tag.attrs);
+        if (!src.empty())
+            return src;
+    }
+    return {};
+}
+
+namespace {
 constexpr size_t maxHistory = 16;
 constexpr size_t maxResources = 24;
+constexpr size_t maxReferences = 96;
+#ifdef TELAOS_SIM
+static const char* TAG = "WebView";
+#endif
 constexpr size_t maxHtml = 256 * 1024;
 constexpr size_t maxUrl = 1024;
 constexpr size_t maxMessage = 4096;
@@ -52,6 +158,8 @@ struct Resource {
     P::String url, bytes;
     Kind kind;
     lv_image_dsc_t image{};
+    bool deferred = false, visible = false;
+    const char* failure = nullptr;
 
     bool png() const {
         const auto* p = reinterpret_cast<const uint8_t*>(bytes.data());
@@ -62,7 +170,7 @@ struct Resource {
             return (uint32_t(p[i]) << 24) | (p[i + 1] << 16) | (p[i + 2] << 8) | p[i + 3];
         };
         const auto w = dimension(16), h = dimension(20);
-        return w && h && w <= 1024 && h <= 1024 && w * h <= 256 * 1024;
+        return w && h && w <= 2048 && h <= 2048 && w * h <= 768 * 1024;
     }
 };
 
@@ -73,23 +181,27 @@ struct Download {
     size_t cursor = 0, bytes = 0;
 
     bool scripts = false, local = false, localNetwork = false;
+    size_t eager = 0;
 
     // Keep source order within each pass. Images must not displace styles or scripts.
     void discover(bool images) {
         TagReader reader(source);
         StartTag tag;
-        while (!reader.done() && resources.size() < maxResources) {
+        const size_t limit = images ? maxReferences : maxResources;
+        while (!reader.done() && resources.size() < limit) {
             if (reader.next(tag) != TagReader::Step::Tag)
                 continue;
             const bool js = tag.name == "script";
             const bool css = tag.name == "link" && tag.attrs.get("rel") == "stylesheet";
             if (js || tag.name == "style" || tag.name == "svg")
                 reader.content(tag);
-            const bool wanted = images ? tag.name == "img" : css || (js && scripts);
+            const bool picture = tag.name == "picture";
+            const bool wanted = images ? tag.name == "img" || picture : css || (js && scripts);
             if (!wanted)
                 continue;
             const auto kind = js ? Kind::Script : css ? Kind::Style : Kind::Image;
-            auto href = tag.attrs.get(css ? "href" : "src");
+            auto href = picture ? pictureSource(reader.content(tag)) :
+                        images ? imageSource(tag.attrs) : tag.attrs.get(css ? "href" : "src");
             if (href.empty())
                 continue;
             auto target = resourceUrl(url, href);
@@ -99,8 +211,15 @@ struct Download {
                 continue;
             const auto matching = [&](const Resource& r) { return r.url == target && r.kind == kind; };
             const bool duplicate = std::any_of(resources.begin(), resources.end(), matching);
-            if (!duplicate)
-                resources.push_back({std::move(target), {}, kind});
+            if (duplicate)
+                continue;
+            const auto loading = StringUtils::toLowerCopy(tag.attrs.get("loading"));
+            const bool sized = tag.attrs.has("width") || tag.attrs.has("height");
+            const bool later = loading == "lazy" || (sized && eager >= 8 && loading != "eager");
+            const bool defer = images && (later || eager >= maxResources);
+            resources.push_back({std::move(target), {}, kind, {}, defer});
+            if (!defer)
+                ++eager;
         }
     }
 
@@ -122,9 +241,20 @@ struct Download {
             if (ok) {
                 bytes += request->body.size();
                 item.bytes = std::move(request->body);
+            } else if (item.kind == Kind::Image && request->status == 200) {
+                item.deferred = true;
+            } else {
+                item.failure = "http";
             }
         }
-        while (cursor < resources.size() && bytes < maxHtml) {
+        while (cursor < resources.size()) {
+            auto& current = resources[cursor];
+            if (current.kind == Kind::Image && bytes == maxHtml)
+                current.deferred = true;
+            if (current.deferred || bytes == maxHtml) {
+                ++cursor;
+                continue;
+            }
             request = P::create<Http::Request>();
             const auto& path = resources[cursor].url;
             const bool lan = localNetwork || (local && Http::sameOrigin(url, path));
@@ -132,14 +262,42 @@ struct Download {
             const bool ok = allowed && request->start(path, "GET", nullptr, false, nullptr, {}, false);
             if (ok)
                 return false;
+            current.failure = "blocked";
             ++cursor;
         }
         return true;
     }
 };
 
+struct ImageSlot {
+    Resource* resource;
+    lv_obj_t* box;
+    int32_t w, h;
+    P::String alt;
+    bool drawn = false;
+
+    static void removed(lv_event_t* event) {
+        static_cast<ImageSlot*>(lv_event_get_user_data(event))->box = nullptr;
+    }
+};
+
 struct Document {
+    // Resources never move after discovery. Slots die with the document, after LVGL.
     P::Array<Resource> resources;
+    P::Array<P::Ptr<ImageSlot>> slots;
+    P::Ptr<Http::Request> transfer;
+    Resource* active = nullptr;
+    uint32_t checked = 0;
+    bool stopped = false;
+
+    void updateImages(const Page& page);
+    bool imagesDue() const {
+#ifndef LVGL_MOCK_ENABLED
+        return !stopped && !slots.empty() && (transfer || lv_tick_elaps(checked) >= 50);
+#else
+        return false;
+#endif
+    }
     ~Document() {
 #ifndef LVGL_MOCK_ENABLED
         for (auto& item : resources) {
@@ -323,6 +481,11 @@ bool View::queue(Command action, std::string_view value) {
             break;
     }
     download.reset();
+    if (document) {
+        document->transfer.reset();
+        document->active = nullptr;
+        document->stopped = action == Command::Stop;
+    }
     next = {};
     if (action == Command::Html) {
         next.inlineHtml = true;
@@ -441,20 +604,156 @@ static const P::String* resource(std::string_view href, Kind kind) {
 const P::String* stylesheet(std::string_view href) { return resource(href, Kind::Style); }
 const P::String* script(std::string_view href) { return resource(href, Kind::Script); }
 
-const P::String* imageBytes(std::string_view href) { return resource(href, Kind::Image); }
+static void traceImage(const Resource& resource, const char* state) {
+#ifdef TELAOS_SIM
+    // Log the terminal path only, without credentials, query strings or fragments.
+    const std::string_view url(resource.url);
+    const auto path = url.substr(0, url.find_first_of("?#"));
+    const auto name = path.substr(path.rfind('/') + 1, 96);
+    LOG_I(Log::UI, "image[%.*s] %s", int(name.size()), name.data(), state);
+#endif
+}
 
-const lv_image_dsc_t* image(std::string_view href) {
 #ifndef LVGL_MOCK_ENABLED
-    auto* item = findResource(href, Kind::Image);
-    if (item && item->png()) {
-        item->image.header.magic = LV_IMAGE_HEADER_MAGIC;
-        item->image.header.cf = LV_COLOR_FORMAT_RAW_ALPHA;
-        item->image.data = reinterpret_cast<const uint8_t*>(item->bytes.data());
-        item->image.data_size = item->bytes.size();
-        return &item->image;
+static lv_obj_t* decodeImage(Resource& item, lv_obj_t* parent, int32_t& w, int32_t& h) {
+    auto& data = item.bytes;
+    lv_obj_t* img = nullptr;
+    const char* reason = item.failure ? item.failure : "empty";
+    if (item.png()) {
+        item.image.header.magic = LV_IMAGE_HEADER_MAGIC;
+        item.image.header.cf = LV_COLOR_FORMAT_RAW_ALPHA;
+        item.image.data = reinterpret_cast<const uint8_t*>(data.data());
+        item.image.data_size = data.size();
+        img = lv_image_create(parent);
+        lv_image_set_src(img, &item.image);
+        reason = "png-decode";
+    } else if (!data.empty() && !data.compare(0, 2, "\xff\xd8")) {
+        img = Jpeg::create(parent, data, w, h);
+        reason = "jpeg-decode";
+    } else if (!data.empty() && data.find("<svg") != data.npos) {
+        img = Svg::document(parent, data, w, h);
+        reason = data.size() > Svg::maxDocumentBytes ? "svg-size" : "svg-render";
+    } else if (!data.empty()) {
+        reason = data[0] == '\x89' ? "png-header" : "format";
+    }
+    const bool bitmap = img && lv_obj_check_type(img, &lv_image_class);
+    if (bitmap && !prepareHtmlImage(img, w, h)) {
+        lv_obj_delete(img);
+        img = nullptr;
+    }
+    traceImage(item, img ? "ready" : reason);
+    return img;
+}
+#endif
+
+lv_obj_t* webImage(lv_obj_t* parent, const P::String& src, const P::String& alt, int32_t& w, int32_t& h) {
+#ifndef LVGL_MOCK_ENABLED
+    auto* item = findResource(src, Kind::Image);
+    if (!item) {
+#ifdef TELAOS_SIM
+        LOG_I(Log::UI, "image[?] unavailable");
+#endif
+        return nullptr;
+    }
+    if (!item->deferred)
+        return decodeImage(*item, parent, w, h);
+    auto& slots = byFrame(g_core.app().viewport)->document->slots;
+    if (slots.size() >= maxReferences)
+        return nullptr;
+    auto slot = P::create<ImageSlot>();
+    if (!slot)
+        return nullptr;
+    auto* box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(box, w > 0 ? w : 32, h > 0 ? h : 32);
+    *slot = {item, box, w, h, alt};
+    lv_obj_add_event_cb(box, ImageSlot::removed, LV_EVENT_DELETE, slot.get());
+    slots.push_back(std::move(slot));
+    traceImage(*item, "deferred");
+    return box;
+#else
+    return nullptr;
+#endif
+}
+
+void Document::updateImages(const Page& page) {
+#ifndef LVGL_MOCK_ENABLED
+    checked = lv_tick_get();
+    if (transfer) {
+        if (!transfer->poll())
+            return;
+        if (transfer->status == 200 && !transfer->body.empty()) {
+            size_t total = transfer->body.size();
+            for (const auto& item : resources) {
+                if (item.deferred)
+                    total += item.bytes.size();
+            }
+            if (total <= maxHtml)
+                active->bytes = std::move(transfer->body);
+            else
+                active->failure = "byte-limit";
+        } else
+            active->failure = "http";
+        transfer.reset();
+        active = nullptr;
+    }
+    for (auto& item : resources)
+        item.visible = false;
+    for (auto& slot : slots) {
+        if (!slot->box)
+            continue;
+        if (lv_obj_is_visible(slot->box)) {
+            slot->resource->visible = true;
+        } else if (slot->drawn) {
+            lv_obj_clean(slot->box);
+            slot->drawn = false;
+        }
+    }
+    size_t retained = 0;
+    for (auto& item : resources) {
+        if (!item.deferred)
+            continue;
+        if (!item.visible && !item.bytes.empty()) {
+            if (item.image.data)
+                lv_image_cache_drop(&item.image);
+            item.image = {};
+            P::String{}.swap(item.bytes);
+        }
+        retained += item.bytes.size();
+    }
+    for (auto& slot : slots) {
+        auto* box = slot->box;
+        auto& item = *slot->resource;
+        if (!box || slot->drawn || !lv_obj_is_visible(box))
+            continue;
+        if (!item.failure && item.bytes.empty()) {
+            if (transfer || retained >= maxHtml)
+                continue;
+            transfer = P::create<Http::Request>();
+            const bool allowed = transfer && transfer->fromDocument(page.url, item.url, page.local);
+            const bool ok = allowed && transfer->start(item.url, "GET", nullptr, false, nullptr, {}, false);
+            if (ok) {
+                active = &item;
+                continue;
+            }
+            item.failure = "blocked";
+            transfer.reset();
+        }
+        int32_t w = slot->w, h = slot->h;
+        auto* child = decodeImage(item, box, w, h);
+        if (!child) {
+            child = lv_label_create(box);
+            lv_label_set_text(child, slot->alt.c_str());
+        }
+        lv_obj_remove_flag(child, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_update_layout(child);
+        if (slot->w <= 0 || slot->h <= 0)
+            lv_obj_set_size(box, lv_obj_get_width(child), lv_obj_get_height(child));
+        slot->drawn = true;
     }
 #endif
-    return nullptr;
 }
 
 bool follow(std::string_view href) {
@@ -742,6 +1041,9 @@ void View::process() {
         incoming.erase(incoming.begin());
     }
 #endif
+    const bool idle = pending == Command::Stop && document && !history.empty();
+    if (idle && document->imagesDue())
+        document->updateImages(history[index]);
     // A listener can issue another navigation. Process it on the next loop.
     if (!notices.empty()) {
         auto event = std::move(notices.front());
@@ -768,7 +1070,8 @@ void process() {
             views->erase(views->begin() + i);
             continue;
         }
-        bool busy = view.pending != Command::Stop || !view.incoming.empty() || !view.notices.empty();
+        const bool images = view.document && view.document->imagesDue();
+        bool busy = images || view.pending != Command::Stop || !view.incoming.empty() || !view.notices.empty();
 #if TELA_SUPPORT_JS
         busy |= view.running && view.document->engine->due();
 #endif

@@ -217,7 +217,7 @@ bool isRawText(std::string_view n) {
 
 // Inline-level replaced elements and form controls: sit inside a line of text
 bool isAtomName(std::string_view n) {
-    static constexpr const char* kAtom[] = {"img", "input", "button", "select", "textarea", "label",
+    static constexpr const char* kAtom[] = {"img", "picture", "input", "button", "select", "textarea", "label",
                                                  "progress", "meter", "image", "switch", "slider", "canvas"};
     return oneOf(n, kAtom);
 }
@@ -2640,8 +2640,9 @@ struct ListEntry {
     applyGlobal(t, hr);
 }
 
-[[gnu::noinline]] void imgElement(const TagRef& t, lv_obj_t* parent) {
-    P::String src = attr(t, "src");
+[[gnu::noinline]] void imgElement(const TagRef& t, lv_obj_t* parent, P::String src = {}) {
+    if (src.empty())
+        src = UI::WebView::imageSource(UI::Attrs(rawAttrs(t)));
     if (src.empty()) {
         P::String alt = attr(t, "alt");
         if (!alt.empty()) {
@@ -2657,6 +2658,18 @@ struct ListEntry {
     P::String w = attr(t, "width"), h = attr(t, "height"), oc = attr(t, "onclick"), id = attr(t, "id");
     if (w.empty()) w = attr(t, "w");
     if (h.empty()) h = attr(t, "h");
+    for (const auto& decl : textDecls(t)) {
+        const bool width = decl.name == "width";
+        if (!width && decl.name != "height")
+            continue;
+        auto& value = width ? w : h;
+        const int basis = width ? UI::WebView::width() : UI::WebView::height();
+        int32_t px = 0;
+        if (decl.value == "auto")
+            value.clear();
+        else if (UI::cssCoord(decl.value, 16, basis, px) && px > 0)
+            value = std::to_string(std::min<int32_t>(px, 4096)).c_str();
+    }
     if (!w.empty()) a += " w=\"" + w + "\"";
     if (!h.empty()) a += " h=\"" + h + "\"";
     if (!oc.empty()) a += " onclick=\"" + oc + "\"";
@@ -3337,10 +3350,21 @@ void thElement(const TagRef& t, lv_obj_t* parent) {
 
 // ============ Dispatch ============
 
+[[gnu::noinline]] void pictureElement(const TagRef& t, lv_obj_t* box) {
+    TagRef img;
+    if (findChild(t, "img", img)) {
+        const std::string_view body(t.cstart, static_cast<size_t>(t.cend - t.cstart));
+        imgElement(img, box, UI::WebView::pictureSource(body));
+    }
+}
+
 void renderAtom(const TagRef& t, lv_obj_t* parent) {
     const char* n = t.name.c_str();
     BrowserSized sized;
-    if (is(n, "img")) imgElement(t, parent);
+    if (is(n, "img"))
+        imgElement(t, parent);
+    else if (is(n, "picture"))
+        pictureElement(t, parent);
     else if (is(n, "input") && isHtmlInput(t.astart, t.aend)) inputElement(t, parent);
     else if (is(n, "textarea")) textareaElement(t, parent);
     else if (is(n, "progress")) barElement(t, parent, false);
@@ -3360,12 +3384,6 @@ void renderAtom(const TagRef& t, lv_obj_t* parent) {
     Seg seg(box, ctx);
     seg.atom(t);
     seg.flush();
-}
-
-[[gnu::noinline]] void pictureElement(const TagRef& t, lv_obj_t* box) {
-    TagRef img;
-    if (findChild(t, "img", img))
-        imgElement(img, box);
 }
 
 void renderBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
@@ -3398,7 +3416,7 @@ void renderBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     else if (is(n, "dialog")) dialogElement(t, box, ctx);
     else if (is(n, "marquee")) marqueeElement(t, box);
     else if (is(n, "picture")) {
-        pictureElement(t, box);
+        atomAlone(t, box, ctx);
     } else if (is(n, "html")) {
         applyDir(box, attr(t, "dir").c_str());  // <html dir="rtl">: the whole document
         renderInto(t, box, ctx);
@@ -3772,7 +3790,7 @@ bool inlineLevelAt(const char* p, const char* end, TagRef& t) {
     const TagInfo* ti = info(name);
     const bool unknown = !ti && !isTelaTag(name);  // <my-widget>, <blink>: inline, content shown
     const bool candidate = (ti && ti->kind == Kind::Inline) || unknown || is(name, "br") || is(name, "wbr") ||
-                           is(name, "img") || is(name, "textarea") || is(name, "progress") ||
+                           is(name, "img") || is(name, "picture") || is(name, "textarea") || is(name, "progress") ||
                            is(name, "meter") || is(name, "input");
     if (!candidate || !readTag(p, end, t)) return false;
     return !is(name, "input") || isHtmlInput(t.astart, t.aend);
@@ -4043,7 +4061,7 @@ bool hasMarkup(const char* s, const char* e, bool controls) {
         if (step != UI::TagReader::Step::Tag) continue;
         const char* n = tag.name.c_str();
         const TagInfo* ti = info(n);
-        const bool phrasing = (ti && ti->kind == Kind::Inline) || is(n, "br") || is(n, "wbr") || is(n, "img");
+        const bool phrasing = (ti && ti->kind == Kind::Inline) || is(n, "br") || is(n, "wbr") || is(n, "img") || is(n, "picture");
         const bool control = controls && (is(n, "input") || is(n, "textarea") || is(n, "meter") || is(n, "progress"));
         if (!phrasing && !control) return false;
         any = true;

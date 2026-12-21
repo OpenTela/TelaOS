@@ -1534,26 +1534,65 @@ static bool image_exists(const char* lvglPath) {
 
 #ifndef LVGL_MOCK_ENABLED
 // A decoded PNG larger than the LVGL cache cannot be inserted, even after eviction.
-// Keep that decoder open for the lifetime of the image, without copying its pixels.
+// Keep its buffer only when it fits. Otherwise retain a reduced raster.
 struct LargePng {
     lv_image_decoder_dsc_t session{};
+    lv_draw_buf_t* scaled = nullptr;
     static inline size_t livePixels = 0;
 
     static void release(lv_event_t* event) {
         P::Ptr<LargePng> png(static_cast<LargePng*>(lv_event_get_user_data(event)));
         auto& decoder = png->session;
-        livePixels -= size_t(decoder.header.w) * decoder.header.h;
-        lv_image_cache_drop(decoder.decoded);
-        lv_image_decoder_close(&decoder);
+        const auto* buf = png->scaled ? png->scaled : decoder.decoded;
+        livePixels -= size_t(buf->header.w) * buf->header.h;
+        lv_image_cache_drop(buf);
+        if (png->scaled)
+            lv_draw_buf_destroy(png->scaled);
+        else
+            lv_image_decoder_close(&decoder);
     }
 
-    static bool prepare(lv_obj_t* img, const void* src, const lv_image_header_t& info) {
+    bool reduce(unsigned step) {
+        const auto* original = session.decoded;
+        const auto& header = original->header;
+        const unsigned width = (header.w + step - 1)/step;
+        const unsigned height = (header.h + step - 1)/step;
+        scaled = lv_draw_buf_create(width, height, LV_COLOR_FORMAT_ARGB8888, 0);
+        if (!scaled)
+            return false;
+        for (unsigned y = 0; y < height; ++y) {
+            const auto* row = original->data + y * step * header.stride;
+            auto* dst = scaled->data + y * scaled->header.stride;
+            for (unsigned x = 0; x < width; ++x)
+                std::copy_n(row + 4*x*step, 4, dst + 4*x);
+        }
+        return true;
+    }
+
+    static bool prepare(lv_obj_t* img, const void* src, const lv_image_header_t& info, int32_t& w, int32_t& h) {
         constexpr size_t limit = 256 * 1024;
         const size_t pixels = size_t(info.w) * info.h;
         const bool fits = pixels <= LV_CACHE_DEF_SIZE / 4;
         if (info.cf != LV_COLOR_FORMAT_ARGB8888 || fits)
             return true;
-        if (pixels > limit || pixels + livePixels > 2 * limit)
+        if (pixels > 3 * limit || info.w > 2048 || info.h > 2048)
+            return false;
+        // The LVGL PNG path temporarily holds scanlines and a full draw buffer.
+        // Leave headroom for the document instead of triggering LVGL's OOM assert.
+        const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+        const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        if (largest < pixels * 4 || free < pixels * 10 + 32768)
+            return false;
+        unsigned step = 1;
+        for (; step <= 16; step *= 2) {
+            const unsigned x = (info.w + step - 1)/step, y = (info.h + step - 1)/step;
+            const bool fitsBudget = x*y <= limit && livePixels + x*y <= 2 * limit;
+            const bool oversized = (w > 0 || h > 0) && (w <= 0 || x/2 >= unsigned(w)) &&
+                                   (h <= 0 || y/2 >= unsigned(h));
+            if (fitsBudget && !oversized)
+                break;
+        }
+        if (step > 16)
             return false;
         auto png = P::create<LargePng>();
         if (!png)
@@ -1569,21 +1608,30 @@ struct LargePng {
             lv_image_decoder_close(&decoder);
             return false;
         }
-        livePixels += pixels;
-        lv_image_set_src(img, decoder.decoded);
+        if (step > 1) {
+            const bool reduced = png->reduce(step);
+            lv_image_decoder_close(&decoder);
+            if (!reduced)
+                return false;
+            if (w <= 0 && h <= 0)
+                w = info.w;
+        }
+        const auto* buf = png->scaled ? png->scaled : decoder.decoded;
+        livePixels += size_t(buf->header.w) * buf->header.h;
+        lv_image_set_src(img, buf);
         lv_obj_add_event_cb(img, release, LV_EVENT_DELETE, png.release());
         return true;
     }
 };
 
 // HTML sizes the pixels as well as the box. Keep native <image> alignment unchanged.
-static bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h) {
+bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h) {
     const auto* src = lv_image_get_src(img);
     lv_image_header_t info{};
     const bool decoded = src && lv_image_decoder_get_info(src, &info) == LV_RESULT_OK;
     if (!decoded || !info.w || !info.h)
         return false;
-    if (!LargePng::prepare(img, src, info))
+    if (!LargePng::prepare(img, src, info, w, h))
         return false;
     if ((w <= 0 && h <= 0) || w > 4096 || h > 4096)
         return true;
@@ -1592,7 +1640,8 @@ static bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h) {
     if (h <= 0)
         h = std::clamp<int32_t>((w * info.h + info.w / 2) / info.w, 1, 4096);
     lv_obj_set_size(img, w, h);
-    if (w != info.w || h != info.h) {
+    const bool changed = src != lv_image_get_src(img);
+    if (w != info.w || h != info.h || changed) {
         lv_obj_update_layout(img);
         lv_image_set_inner_align(img, LV_IMAGE_ALIGN_STRETCH);
     }
@@ -1600,8 +1649,8 @@ static bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h) {
 }
 #endif
 
-static lv_obj_t* imageFile(lv_obj_t* parent, const P::String& path, int w, int h, bool jpeg) {
-    const size_t limit = jpeg ? 256 * 1024 : 32768;
+static lv_obj_t* imageFile(lv_obj_t* parent, const P::String& path, int32_t& w, int32_t& h, bool jpeg) {
+    const size_t limit = jpeg ? 256 * 1024 : UI::Svg::maxDocumentBytes;
     File file = LittleFS.open(path.c_str(), "r");
     if (!file || file.isDirectory() || file.size() > limit)
         return nullptr;
@@ -1610,7 +1659,7 @@ static lv_obj_t* imageFile(lv_obj_t* parent, const P::String& path, int w, int h
     const auto count = file.readBytes(bytes.data(), bytes.size());
     if (count != bytes.size())
         return nullptr;
-    return jpeg ? UI::Jpeg::create(parent, bytes) : UI::Svg::document(parent, bytes, w, h);
+    return jpeg ? UI::Jpeg::create(parent, bytes, w, h) : UI::Svg::document(parent, bytes, w, h);
 }
 
 void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool html) {
@@ -1624,7 +1673,6 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
     int32_t w = getAttrSize(astart, aend, "w");
     int32_t h = getAttrSize(astart, aend, "h");
     
-    const auto* remoteImage = UI::WebView::image(src);
     P::String imgPath = resolve_resource_path(src);
     
     // Using global g_core.app().imagePaths (cleared on ui_clear)
@@ -1639,14 +1687,8 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
     const auto ext = html && dot != imgPath.npos ? toLowerCopy(imgPath.substr(dot)) : P::String{};
     const bool jpeg = ext == ".jpg" || ext == ".jpeg";
     const bool customFile = jpeg || ext == ".svg";
-    if (remoteImage) {
-        img = lv_image_create(parent);
-        lv_image_set_src(img, remoteImage);
-    } else if (remote) {
-        if (const auto* data = UI::WebView::imageBytes(src)) {
-            const bool photo = data->size() >= 2 && !data->compare(0, 2, "\xff\xd8");
-            img = photo ? UI::Jpeg::create(parent, *data) : UI::Svg::document(parent, *data, w, h);
-        }
+    if (remote) {
+        img = UI::WebView::webImage(parent, src, alt, w, h);
     } else if (customFile) {
         img = imageFile(parent, imgPath, w, h, jpeg);
     }
@@ -1658,7 +1700,7 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
     }
     
 #ifndef LVGL_MOCK_ENABLED
-    const bool htmlImage = html && img && lv_obj_check_type(img, &lv_image_class);
+    const bool htmlImage = html && !remote && img && lv_obj_check_type(img, &lv_image_class);
     if (htmlImage && !prepareHtmlImage(img, w, h)) {
         lv_obj_delete(img);
         img = nullptr;
