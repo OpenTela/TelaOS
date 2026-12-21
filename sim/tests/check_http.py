@@ -380,6 +380,10 @@ if __name__ == "__main__":
               '<span class="box"><img id="logo" src="logo.svg"><img id="small" src="tile.svg"></span></body>',
               "expect @logo :w 70; expect @logo :h 70; expect @small :w 12")
         check_pixels(folder / "logo/page.png", [(12, 12, "0000ff"), (96, 12, "ffffff")])
+        check(folder / "auto-wrapper.html", '<style>img{width:75%;height:75%}</style>'
+              '<body style="margin:0"><header><div><div style="float:left">'
+              '<a href="/"><img id="relative" src="logo.svg"></a></div></div></header></body>',
+              "expect @relative :w 360; expect @relative :h 360")
         check(folder / "bounded.html", '<style>img{max-height:100%}</style><body style="margin:0">'
               '<div style="height:100px"></div><div style="position:relative;height:90px">'
               '<div style="position:absolute;top:-80px;left:0;height:60px">'

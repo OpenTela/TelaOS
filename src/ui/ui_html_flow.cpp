@@ -2924,7 +2924,13 @@ bool imageLength(std::string_view value, int basis, int32_t& result, int depth =
     const int screen = vertical ? UI::WebView::height() : UI::WebView::width();
     int basis = screen;
     for (auto* p = box; p; p = lv_obj_get_parent(p)) {
-        const auto size = vertical ? lv_obj_get_style_height(p, 0) : lv_obj_get_style_width(p, 0);
+        // An unfinished wrapper still has the LVGL class default size.
+        // Only a size set by layout can define a percentage basis.
+        lv_style_value_t sizeProp{};
+        const auto prop = vertical ? LV_STYLE_HEIGHT : LV_STYLE_WIDTH;
+        if (lv_obj_get_local_style_prop(p, prop, &sizeProp, LV_PART_MAIN) != LV_STYLE_RES_FOUND)
+            continue;
+        const auto size = sizeProp.num;
         if (size > 0 && size <= 4096) {
             basis = size;
             break;
