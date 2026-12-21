@@ -31,6 +31,19 @@ file(WRITE "${dir}/percent.html" [=[
 ]=])
 check_document(percent "${dir}/percent.html" "expect @auto :h 25; expect @fixed :h 50")
 
+file(WRITE "${dir}/leading.html" [=[
+<html style="padding:0 10%;padding-left:5%"><body style="margin:0;font:16px/1.5 sans-serif">
+<div></div><p id="first">First</p>
+<p id="later" style="line-height:20px;font:16px / 2 sans-serif">Second</p>
+<p id="last" style="font:16px/2 sans-serif;line-height:25px">Third</p></body></html>
+]=])
+check_document(leading "${dir}/leading.html"
+  "expect @first :w 408; expect @first :y 0; expect @first :h 24; expect @later :h 32; expect @last :h 25")
+file(WRITE "${dir}/standard.html" "<!DOCTYPE html><body style='margin:0;padding:1px'><p id='p'>Standard</p></body>")
+check_document(standard "${dir}/standard.html" "expect @p :y 16")
+file(WRITE "${dir}/explicit.html" "<body style='margin:0;padding:1px'><p id='p' style='margin-top:7px'>Custom</p></body>")
+check_document(explicit "${dir}/explicit.html" "expect @p :y 7")
+
 file(WRITE "${dir}/center.html" [=[
 <body style="margin:0"><hr id="rule" style="width:118px">
 <p id="half" style="width:50%;margin:0 auto">Centered</p>

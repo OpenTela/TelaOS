@@ -1659,12 +1659,17 @@ struct LargePng {
 };
 
 // HTML sizes the pixels as well as the box. Keep native <image> alignment unchanged.
-bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h) {
+bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h, int maxHeight) {
     const auto* src = lv_image_get_src(img);
     lv_image_header_t info{};
     const bool decoded = src && lv_image_decoder_get_info(src, &info) == LV_RESULT_OK;
     if (!decoded || !info.w || !info.h)
         return false;
+    if (maxHeight > 0) {
+        const auto height = h > 0 ? h : w > 0 ? (int64_t(w) * info.h + info.w / 2) / info.w : info.h;
+        if (height > maxHeight)
+            h = maxHeight;
+    }
     if (!LargePng::prepare(img, src, info, w, h))
         return false;
     if ((w <= 0 && h <= 0) || w > 4096 || h > 4096)
@@ -1683,7 +1688,7 @@ bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h) {
 }
 #endif
 
-static lv_obj_t* imageFile(lv_obj_t* parent, const P::String& path, int32_t& w, int32_t& h, bool jpeg, UI::Svg::Fit fit) {
+static lv_obj_t* imageFile(lv_obj_t* parent, const P::String& path, int32_t& w, int32_t& h, bool jpeg, UI::Svg::ImageStyle fit) {
     const size_t limit = jpeg ? 256 * 1024 : UI::Svg::maxDocumentBytes;
     File file = LittleFS.open(path.c_str(), "r");
     if (!file || file.isDirectory() || file.size() > limit)
@@ -1723,7 +1728,11 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
     const bool customFile = jpeg || ext == ".svg";
     using UI::Svg::Fit;
     const auto fitMode = html ? getAttr(astart, aend, "fit") : P::String{};
-    const auto fit = fitMode == "cover-top" ? Fit::CoverTop : fitMode == "cover" ? Fit::Cover : Fit::Contain;
+    const auto mode = fitMode == "cover-top" ? Fit::CoverTop : fitMode == "cover" ? Fit::Cover : Fit::Contain;
+    const int limit = html ? getAttrSize(astart, aend, "max-h") : 0;
+    const UI::Svg::ImageStyle fit{mode, limit};
+    if (limit > 0 && h > limit)
+        h = limit;
     if (remote) {
         img = UI::WebView::webImage(parent, src, alt, w, h, fit);
     } else if (customFile) {
@@ -1738,7 +1747,7 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
     
 #ifndef LVGL_MOCK_ENABLED
     const bool htmlImage = html && !remote && img && lv_obj_check_type(img, &lv_image_class);
-    if (htmlImage && !prepareHtmlImage(img, w, h)) {
+    if (htmlImage && !prepareHtmlImage(img, w, h, fit.maxHeight)) {
         lv_obj_delete(img);
         img = nullptr;
     }

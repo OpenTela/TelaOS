@@ -114,7 +114,7 @@ void create_button(const char* astart, const char* aend, const char* content, lv
 void create_switch(const char* astart, const char* aend, lv_obj_t* parent);
 void create_slider(const char* astart, const char* aend, lv_obj_t* parent);
 void create_input(const char* astart, const char* aend, const char* content, lv_obj_t* parent);
-bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h);
+bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h, int maxHeight);
 void create_image(const char* astart, const char* aend, lv_obj_t* parent, bool html = false);
 void create_canvas(const char* astart, const char* aend, lv_obj_t* parent);
 void create_markdown(const char* astart, const char* aend, const char* content, lv_obj_t* parent);

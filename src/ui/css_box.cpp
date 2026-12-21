@@ -137,6 +137,18 @@ constexpr std::array<lv_border_side_t, 4> kSideBits{LV_BORDER_SIDE_TOP, LV_BORDE
 bool sideOf(std::string_view name, std::string_view prefix, size_t& side, std::string_view& rest) {
     if (!startsNoCase(name, prefix)) return false;
     name.remove_prefix(prefix.size());
+    // Both supported text directions use horizontal writing.
+    for (const auto edge : {std::string_view("block-start"), std::string_view("block-end")}) {
+        if (name.substr(0, edge.size()) != edge)
+            continue;
+        rest = name.substr(edge.size());
+        if (!rest.empty() && rest.front() != '-')
+            return false;
+        if (!rest.empty())
+            rest.remove_prefix(1);
+        side = edge == "block-start" ? 0 : 2;
+        return true;
+    }
     for (size_t k = 0; k < kSides.size(); ++k) {
         if (name.substr(0, kSides[k].size()) != kSides[k]) continue;
         rest = name.substr(kSides[k].size());

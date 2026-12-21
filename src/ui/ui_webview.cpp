@@ -267,7 +267,7 @@ struct ImageSlot {
     lv_obj_t* box;
     int32_t w, h;
     P::String alt;
-    Svg::Fit fit;
+    Svg::ImageStyle fit;
     bool drawn = false;
 
     static void removed(lv_event_t* event) {
@@ -609,7 +609,7 @@ static void traceImage(const Resource& resource, const char* state) {
 }
 
 #ifndef LVGL_MOCK_ENABLED
-static lv_obj_t* decodeImage(Resource& item, lv_obj_t* parent, int32_t& w, int32_t& h, Svg::Fit fit) {
+static lv_obj_t* decodeImage(Resource& item, lv_obj_t* parent, int32_t& w, int32_t& h, Svg::ImageStyle fit) {
     auto& data = item.bytes;
     lv_obj_t* img = nullptr;
     const char* reason = item.failure ? item.failure : "empty";
@@ -631,7 +631,7 @@ static lv_obj_t* decodeImage(Resource& item, lv_obj_t* parent, int32_t& w, int32
         reason = data[0] == '\x89' ? "png-header" : "format";
     }
     const bool bitmap = img && lv_obj_check_type(img, &lv_image_class);
-    if (bitmap && !prepareHtmlImage(img, w, h)) {
+    if (bitmap && !prepareHtmlImage(img, w, h, fit.maxHeight)) {
         lv_obj_delete(img);
         img = nullptr;
     }
@@ -640,7 +640,7 @@ static lv_obj_t* decodeImage(Resource& item, lv_obj_t* parent, int32_t& w, int32
 }
 #endif
 
-lv_obj_t* webImage(lv_obj_t* parent, const P::String& src, const P::String& alt, int32_t& w, int32_t& h, Svg::Fit fit) {
+lv_obj_t* webImage(lv_obj_t* parent, const P::String& src, const P::String& alt, int32_t& w, int32_t& h, Svg::ImageStyle fit) {
 #ifndef LVGL_MOCK_ENABLED
     auto* item = findResource(src, Kind::Image);
     if (!item) {

@@ -463,7 +463,7 @@ struct Viewport {
     Point origin, units, layout;
     Point scale{1, 1};
 
-    bool init(const Attrs& attrs, Bitmap& bitmap, Point target, bool external, Fit mode = Fit::Contain) {
+    bool init(const Attrs& attrs, Bitmap& bitmap, Point target, bool external, ImageStyle style = {}) {
         Point size, min, box;
         const auto viewBox = valueOf(attrs, "viewBox");
         if (!viewBox.empty()) {
@@ -488,6 +488,7 @@ struct Viewport {
         }
         // A replaced image without viewBox scales from its natural dimensions.
         const Point natural = size;
+        const bool autoWidth = target.x <= 0;
         if (target.x > 0 || target.y > 0) {
             const Point ratio = size.x > 0 && size.y > 0 ? size : box;
             if (target.x <= 0 || target.y <= 0) {
@@ -499,6 +500,11 @@ struct Viewport {
                     target.y = target.x * ratio.y / ratio.x;
             }
             size = target;
+        }
+        if (style.maxHeight > 0 && size.y > style.maxHeight) {
+            if (autoWidth)
+                size.x *= style.maxHeight / size.y;
+            size.y = style.maxHeight;
         }
         const bool scalable = external || (!viewBox.empty() && size.span() <= 4096);
         const bool fit = scalable && size.x > 0 && size.y > 0;
@@ -526,11 +532,11 @@ struct Viewport {
                 return false;
             scale = {size.x / box.x, size.y / box.y};
             if (!viewBox.empty()) {
-                const bool cover = mode != Fit::Contain;
+                const bool cover = style.mode != Fit::Contain;
                 const float k = cover ? std::max(scale.x, scale.y) : std::min(scale.x, scale.y);
                 scale = {k, k};
                 origin = (size - box * k) * 0.5f - min * k;
-                if (mode == Fit::CoverTop)
+                if (style.mode == Fit::CoverTop)
                     origin.y = -min.y * k;
             }
         }
@@ -1315,7 +1321,7 @@ void release(lv_event_t* event) {
     P::Ptr<Bitmap> bitmap(static_cast<Bitmap*>(lv_event_get_user_data(event)));
 }
 
-lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, bool external, Fit mode = Fit::Contain) {
+lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, bool external, ImageStyle style = {}) {
     if (source.empty() || source.size() > maxDocumentBytes)
         return nullptr;
     auto bitmap = P::create<Bitmap>();
@@ -1325,7 +1331,7 @@ lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, b
     if (!external)
         base.color.rgb = lv_color_to_u32(lv_obj_get_style_text_color(parent, LV_PART_MAIN)) & 0xffffff;
     Viewport view;
-    const bool ready = bitmap && raster && view.init(attrs, *bitmap, target, external, mode);
+    const bool ready = bitmap && raster && view.init(attrs, *bitmap, target, external, style);
     if (!ready)
         return nullptr;
     if (!raster->palette.collect(source, view.units))
@@ -1362,7 +1368,7 @@ lv_obj_t* create(lv_obj_t* parent, Text attributes, Text source, int width) {
 }
 
 // Image documents use only the SVG rasteriser. Never enter the HTML or script engine.
-lv_obj_t* document(lv_obj_t* parent, Text xml, int width, int height, Fit mode) {
+lv_obj_t* document(lv_obj_t* parent, Text xml, int width, int height, ImageStyle style) {
     if (xml.size() > maxDocumentBytes || xml.find('\0') != xml.npos)
         return nullptr;
     TagReader reader(xml);
@@ -1375,7 +1381,7 @@ lv_obj_t* document(lv_obj_t* parent, Text xml, int width, int height, Fit mode) 
         if (tag.name != "svg")
             return nullptr;
         const Point target{float(width), float(height)};
-        return render(parent, tag.attrs.text(), reader.content(tag), target, true, mode);
+        return render(parent, tag.attrs.text(), reader.content(tag), target, true, style);
     }
     return nullptr;
 }

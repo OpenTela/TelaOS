@@ -19,6 +19,7 @@
 #include "ui/ui_html_flow.h"
 #include "ui/ui_html_internal.h"
 #include "ui/ui_tag_reader.h"
+#include "ui/ui_webview.h"
 #include "core/core.h"
 
 #include "widgets/widget_common.h"
@@ -357,11 +358,22 @@ void initialState(Compound& c) {
 
 bool logicalList(std::string_view arg, bool forgiving, Logical& l, uint32_t& specificity, bool initial) {
     specificity = 0;
+    bool inactive = false;
     for (std::string_view item : selectorList(arg)) {
         Selector one;
         bool ok = parseSelector(item, one, initial);
         if (ok && initial)
             initialState(one.parts.back());
+        // A newly parsed HTML document has no pressed or focused element.
+        // Keep specificity even if that branch cannot match at first paint.
+        if (ok && initial && l.negate && one.parts.size() == 1) {
+            const auto state = one.parts.back().states;
+            if (state == LV_STATE_PRESSED || state == LV_STATE_FOCUSED) {
+                specificity = std::max(specificity, one.specificity);
+                inactive = true;
+                continue;
+            }
+        }
         for (const Compound& c : one.parts) ok = ok && !c.states && c.pseudo == Pseudo::None;
         if (!ok) {
             if (!forgiving) return false;  // :not() is not forgiving: one that does not read, and it is out
@@ -370,7 +382,7 @@ bool logicalList(std::string_view arg, bool forgiving, Logical& l, uint32_t& spe
         specificity = std::max(specificity, one.specificity);
         l.list.push_back(std::move(one));
     }
-    return forgiving || !l.list.empty();
+    return forgiving || inactive || !l.list.empty();
 }
 
 // The compound's rare parts, made when the first one is parsed
@@ -902,7 +914,7 @@ int fontShorthandStyle(std::string_view value) {
 
 int fontShorthandSize(std::string_view value, float parentPx) {
     const P::Array<std::string_view> parts = cssParts(value);
-    if (parts.size() == 1) return cssFontSize(parts[0], parentPx);
+    if (parts.size() == 1) return cssFontSize(parts[0].substr(0, parts[0].find('/')), parentPx);
     for (std::string_view p : parts) {
         p = p.substr(0, p.find('/'));  // 12px/1.5: the size, then the line height
         if (p.empty() || std::isdigit(static_cast<unsigned char>(p.back())) || p.back() == '.') continue;
@@ -911,21 +923,45 @@ int fontShorthandSize(std::string_view value, float parentPx) {
     return 0;
 }
 
+// Read the slash next to the size, never one inside a quoted family name.
+std::string_view fontLeading(std::string_view value) {
+    if (value.find('/') == value.npos)
+        return {};
+    const auto parts = cssParts(value);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const auto token = parts[i];
+        const auto slash = token.find('/');
+        if (slash == token.npos)
+            continue;
+        const auto size = slash ? token.substr(0, slash) : (i ? parts[i - 1] : std::string_view{});
+        if (!cssFontSize(size, 16))
+            return {};
+        if (slash + 1 < token.size())
+            return token.substr(slash + 1);
+        if (i + 1 < parts.size())
+            return parts[i + 1];
+    }
+    return {};
+}
+
 // 1 to maxCount lengths, none negative: padding: 4px 8px. false if one does not read.
-bool lengthList(std::string_view value, float em, size_t maxCount, std::array<int32_t, 4>& v, size_t& count) {
+bool lengthList(std::string_view value, float em, size_t maxCount, std::array<int32_t, 4>& v, size_t& count,
+                bool viewport = false) {
     const P::Array<std::string_view> parts = cssParts(value);
     if (parts.empty() || parts.size() > maxCount) return false;
     for (size_t k = 0; k < parts.size(); ++k) {
-        if (!cssLength(parts[k], em, v[k]) || v[k] < 0) return false;
+        const bool ok = viewport ? cssCoord(parts[k], em, WebView::width(), v[k]) : cssLength(parts[k], em, v[k]);
+        if (!ok || v[k] < 0)
+            return false;
     }
     count = parts.size();
     return true;
 }
 
-bool oneLength(std::string_view value, float em, int32_t& px) {
+bool oneLength(std::string_view value, float em, int32_t& px, bool viewport = false) {
     std::array<int32_t, 4> v{};
     size_t n = 0;
-    if (!lengthList(value, em, 1, v, n)) return false;
+    if (!lengthList(value, em, 1, v, n, viewport)) return false;
     px = v[0];
     return true;
 }
@@ -1503,7 +1539,13 @@ P::Array<CssStateDecls> Css::cascadeIn(const CssElement& el, std::string_view in
         }
     }
     for (auto& group : groups) {
+        // After var() substitution, preserve cascade order for both runs and blocks.
+        const CssDecl* font = nullptr;
         for (auto& d : group.decls) {
+            if (d.name == "font")
+                font = &d;
+            else if (d.name == "line-height")
+                font = nullptr;
             const std::string_view v = d.value;
             const bool pair = v.size() > 12 && v.back() == ')' && equalsNoCase(v.substr(0, 11), "light-dark(");
             if (!pair || isCustom(d.name))
@@ -1511,6 +1553,11 @@ P::Array<CssStateDecls> Css::cascadeIn(const CssElement& el, std::string_view in
             const auto choices = cssList(v.substr(11, v.size() - 12));
             if (choices.size() == 2)
                 d.value = P::String(choices[m_dark ? 1 : 0]);
+        }
+        if (font) {
+            const auto height = fontLeading(font->value);
+            if (!height.empty())
+                group.decls.push_back(CssDecl{"line-height", P::String(height), font->important});
         }
     }
     return groups;
@@ -1656,7 +1703,7 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
         } else if (name == "box-sizing") {
             boxSizing = value;
         } else if (name == "padding") {  // top right bottom left; a missing side takes the opposite one
-            if (lengthList(value, em, 4, list, n)) {
+            if (lengthList(value, em, 4, list, n, el.tag == "html")) {
                 if (n == 1) {
                     lv_obj_set_style_pad_all(o, list[0], 0);
                 } else {
@@ -1666,14 +1713,26 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
                     lv_obj_set_style_pad_left(o, n > 3 ? list[3] : list[1], 0);
                 }
             }
+        } else if (name == "padding-inline" || name == "padding-block") {
+            if (!lengthList(value, em, 2, list, n, el.tag == "html"))
+                continue;
+            const auto end = list[n - 1];
+            if (name == "padding-inline") {
+                const bool rtl = lv_obj_get_style_base_dir(o, 0) == LV_BASE_DIR_RTL;
+                lv_obj_set_style_pad_left(o, rtl ? end : list[0], 0);
+                lv_obj_set_style_pad_right(o, rtl ? list[0] : end, 0);
+            } else {
+                lv_obj_set_style_pad_top(o, list[0], 0);
+                lv_obj_set_style_pad_bottom(o, end, 0);
+            }
         } else if (name == "padding-left") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_left(o, v, 0);
+            if (oneLength(value, em, v, el.tag == "html")) lv_obj_set_style_pad_left(o, v, 0);
         } else if (name == "padding-right") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_right(o, v, 0);
+            if (oneLength(value, em, v, el.tag == "html")) lv_obj_set_style_pad_right(o, v, 0);
         } else if (name == "padding-top") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_top(o, v, 0);
+            if (oneLength(value, em, v, el.tag == "html")) lv_obj_set_style_pad_top(o, v, 0);
         } else if (name == "padding-bottom") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_bottom(o, v, 0);
+            if (oneLength(value, em, v, el.tag == "html")) lv_obj_set_style_pad_bottom(o, v, 0);
         } else if (name == "gap" || name == "border-spacing") {
             // gap: rows, then columns; border-spacing: horizontal, then vertical
             const bool gap = name == "gap";

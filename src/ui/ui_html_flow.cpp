@@ -727,9 +727,13 @@ struct InlineLayout {
             if (const int px = UI::cssFontSize(d.value, parentPx); px > 0) s.font = px, sized = true;
         } else if (d.name == "line-height") {
             height = d.value;
+        } else if (d.name == "clip-path" && sameNoCase(d.value, "inset(50%)")) {
+            // An empty clip on inline helper text must not leak into its link.
+            layout.hidden = true;
+            return s;
         } else if (d.name == "display") {
             layout.hidden = sameNoCase(d.value, "none");
-            layout.block = sameNoCase(d.value, "block");
+            layout.block = sameNoCase(d.value, "block") || sameNoCase(d.value, "flex");
             layout.inlineBox = sameNoCase(d.value, "inline-block") || sameNoCase(d.value, "inline-flex");
         } else if (d.name == "background" || d.name == "background-color") {
             layout.decorated = true;
@@ -858,6 +862,7 @@ struct Margin {
     float em = 0;             // a heading's computed size, 0 for the object's font
     bool text = false;
     bool adjustedSpace = false;
+    bool defaultTop = false;
     bool keep = false;        // not a block: a line of text, a TelaOS widget (not a <div> of text: a
                               // flow box). Its margins stay as CSS gave them, flex adds them up;
                               // margins around it do not join
@@ -868,6 +873,7 @@ struct BoxMargins {
     int16_t in[2] = {0, 0};        // its first child's margin above, its last child's below...
     bool out[2] = {false, false};  // ...come out of it: no padding or border in their way
     bool list = false;             // a list's box: a list in it has no margins
+    bool quirksBody = false;
 };
 
 // flow box → its children's margins (onFlowDelete). Never destroyed, as UI::Dom's tree: the
@@ -1099,6 +1105,8 @@ void ownMargins(lv_obj_t* o, Margin& m) {
     for (int s : {kAbove, kBelow}) {
         lv_style_value_t v;
         const bool css = lv_obj_get_local_style_prop(o, kMarginProp[s], &v, LV_PART_MAIN) == LV_STYLE_RES_FOUND;
+        if (s == kAbove)
+            m.defaultTop = !css && m.ua[s] != 0;
         m.own[s] = static_cast<int16_t>(css ? v.num : static_cast<int>(m.ua[s] * font / 100 + 0.5f));
     }
 }
@@ -1275,6 +1283,12 @@ void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
             lv_obj_has_flag(c, LV_OBJ_FLAG_FLOATING)) {
             continue;
         }
+        // An empty wrapper at the body edge adds no line in quirks mode.
+        if (first && block && bm.quirksBody && !m.own[kAbove] && !m.own[kBelow]) {
+            const bool empty = !lv_obj_get_child_count(c) && lv_obj_get_style_height(c, 0) == LV_SIZE_CONTENT;
+            if ((laidOut || empty) && !lv_obj_get_height(c))
+                continue;
+        }
         // flex items in a row, a grid, a TelaOS widget: each keeps its own. One that grows too: flex
         // leaves the margins of a growing item out of the room it shares, so a margin put on it would
         // make a content-sized box taller each time it is laid out
@@ -1290,6 +1304,8 @@ void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
         if (laidOut)
             distributeMargins(box, c);
         int above = marginOf(bm, c, kAbove);
+        if (first && bm.quirksBody && m.defaultTop)
+            above = 0;
         int reserve = 0;
         // A narrow block following a stack of right floats can sit to
         // their left. Only overlap when the whole box fits beside them.
@@ -2229,6 +2245,8 @@ P::String reversedText(const P::String& text) {
     return true;
 }
 
+void shrinkLine(lv_obj_t* box);
+
 // A block-level inline tag (or a link around widgets) splits the surrounding
 // text. Its children inherit line-height from the newly created box.
 [[gnu::noinline]] void inlineBox(const TagRef& t, Seg& seg, Style& s) {
@@ -2241,6 +2259,9 @@ P::String reversedText(const P::String& text) {
     Seg inner(b, seg.ctx());
     walk(t.cstart, t.cend, inner, s, false);
     inner.flush();
+    const auto flow = lv_obj_get_style_flex_flow(b, 0);
+    if (flow == LV_FLEX_FLOW_ROW && lv_obj_get_child_count(b) > 1)
+        shrinkLine(b);
     collapse(b);
     noteObj(seg.box(), b, 0, 0);
 }
@@ -2759,18 +2780,26 @@ void shrinkLine(lv_obj_t* box) {
 }
 
 [[gnu::noinline]] bool inlineItem(const TagRef& li, lv_obj_t* lb, const Ctx& ctx) {
-    bool floated = false, right = false, line = false, hidden = false;
+    bool floated = false, right = false, line = false, hidden = false, block = false;
     for (const auto& d : textDecls(li)) {
         if (d.name == "float") {
             right = sameNoCase(d.value, "right");
             floated = right || sameNoCase(d.value, "left");
         } else if (d.name == "display") {
+            block = sameNoCase(d.value, "block");
             line = sameNoCase(d.value, "inline") || sameNoCase(d.value, "inline-block");
             hidden = sameNoCase(d.value, "none");
         }
     }
     const auto flow = lv_obj_get_style_flex_flow(lb, 0);
     const bool row = flow == LV_FLEX_FLOW_ROW || flow == LV_FLEX_FLOW_ROW_WRAP;
+    if (block && !floated && !row) {
+        auto* item = newBox(lb);
+        applyGlobal(li, item);
+        renderInto(li, item, ctx);
+        noteObj(lb, item, 0, 0);
+        return true;
+    }
     if (hidden || (!floated && !line && !row))
         return false;
     if (!row)
@@ -2779,7 +2808,8 @@ void shrinkLine(lv_obj_t* box) {
     lv_obj_set_width(item, LV_SIZE_CONTENT);
     applyGlobal(li, item);
     renderInto(li, item, ctx);
-    shrinkLine(item);
+    if (lv_obj_get_style_width(item, 0) == LV_SIZE_CONTENT)
+        shrinkLine(item);
     if (right) {
         lv_obj_set_flex_grow(item, 1);
         lv_obj_set_flex_align(item, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START);
@@ -2887,23 +2917,35 @@ bool imageLength(std::string_view value, int basis, int32_t& result, int depth =
     return true;
 }
 
-[[gnu::noinline]] int imageBasis() {
+// Percentages use the containing block, not the full viewport. An inline
+// wrapper may describe its size in CSS before LVGL has laid out its box.
+[[gnu::noinline]] int imageBasis(lv_obj_t* box = nullptr, bool vertical = false) {
     const auto& ancestors = UI::CssScope::ancestors();
-    const int screen = UI::WebView::width();
+    const int screen = vertical ? UI::WebView::height() : UI::WebView::width();
+    int basis = screen;
+    for (auto* p = box; p; p = lv_obj_get_parent(p)) {
+        const auto size = vertical ? lv_obj_get_style_height(p, 0) : lv_obj_get_style_width(p, 0);
+        if (size > 0 && size <= 4096) {
+            basis = size;
+            break;
+        }
+    }
     if (ancestors.empty())
-        return screen;
+        return basis;
     const auto& parent = ancestors.back();
     std::string_view style;
     UI::Css::findAttr(parent.attrs, "style", style);
-    int32_t width = screen;
+    int result = basis;
     for (const auto& decl : UI::Css::instance().cascade(parent, style)) {
-        if (decl.name != "width" && decl.name != "inline-size")
+        const bool horizontal = decl.name == "width" || decl.name == "inline-size";
+        const bool block = decl.name == "height" || decl.name == "block-size";
+        if (vertical ? !block : !horizontal)
             continue;
         int32_t px = 0;
         if (imageLength(decl.value, screen, px) && px > 0)
-            width = std::min<int32_t>(px, 4096);
+            result = std::min<int32_t>(px, 4096);
     }
-    return width;
+    return result;
 }
 
 [[gnu::noinline]] void imgElement(const TagRef& t, lv_obj_t* parent, P::String src = {}) {
@@ -2924,9 +2966,9 @@ bool imageLength(std::string_view value, int basis, int32_t& result, int depth =
     P::String w = attr(t, "width"), h = attr(t, "height"), oc = attr(t, "onclick"), id = attr(t, "id");
     if (w.empty()) w = attr(t, "w");
     if (h.empty()) h = attr(t, "h");
-    int32_t maxWidth = 0;
+    int32_t maxWidth = 0, maxHeight = 0;
     bool cover = false, top = false;
-    int container = 0;
+    int containerWidth = 0, containerHeight = 0;
     for (const auto& decl : textDecls(t)) {
         if (decl.name == "object-fit")
             cover = decl.value == "cover";
@@ -2934,20 +2976,22 @@ bool imageLength(std::string_view value, int basis, int32_t& result, int depth =
             const auto parts = UI::cssParts(decl.value);
             top = !parts.empty() && (parts.back() == "0" || parts.back() == "0%" || parts.back() == "top");
         }
-        const bool limit = decl.name == "max-width" || decl.name == "max-inline-size";
-        const bool width = decl.name == "width" || decl.name == "inline-size" || limit;
-        const bool height = decl.name == "height" || decl.name == "block-size";
+        const bool maxX = decl.name == "max-width" || decl.name == "max-inline-size";
+        const bool maxY = decl.name == "max-height" || decl.name == "max-block-size";
+        const bool width = decl.name == "width" || decl.name == "inline-size" || maxX;
+        const bool height = decl.name == "height" || decl.name == "block-size" || maxY;
         if (!width && !height)
             continue;
         auto& value = width ? w : h;
-        const bool relative = width && decl.value.find('%') != P::String::npos;
+        auto& container = width ? containerWidth : containerHeight;
+        const bool relative = decl.value.find('%') != P::String::npos;
         if (relative && !container)
-            container = imageBasis();
+            container = imageBasis(parent, height);
         const int basis = relative ? container : width ? UI::WebView::width() : UI::WebView::height();
         int32_t px = 0;
-        if (limit) {
+        if (maxX || maxY) {
             if (imageLength(decl.value, basis, px) && px > 0)
-                maxWidth = std::min<int32_t>(px, 4096);
+                (maxX ? maxWidth : maxHeight) = std::min<int32_t>(px, 4096);
             continue;
         }
         if (decl.value == "auto")
@@ -2961,6 +3005,8 @@ bool imageLength(std::string_view value, int basis, int32_t& result, int depth =
     const bool cap = maxWidth > 0 && !h.empty() && UI::cssLength(w, 16, pixels) && pixels > maxWidth;
     if (cap)
         w = std::to_string(maxWidth).c_str();
+    if (maxHeight)
+        a += " max-h=\"" + decimal(maxHeight) + "\"";
     if (cover)
         a += top ? " fit=\"cover-top\"" : " fit=\"cover\"";
     if (!w.empty()) a += " w=\"" + w + "\"";
@@ -3967,6 +4013,7 @@ void documentAttrs(P::String& out, std::string_view attrs) {
 // apply to the body, even when html/head/body tags or their end tags are omitted.
 struct Document {
     P::String htmlAttrs, bodyAttrs, content;
+    bool doctype = false;
 };
 
 // Do not dispatch non-HTML elements to the application's widget builders.
@@ -4002,6 +4049,9 @@ bool documentWrapper(std::string_view name) {
             const auto* gt = static_cast<const char*>(memchr(p, '>', end - p));
             if (!gt)
                 break;
+            const bool doctype = declaration && gt - p > 9 && sameNoCase({p, 9}, "<!doctype");
+            if (doctype && isspace(static_cast<unsigned char>(p[9])))
+                doc.doctype = true;
             if (closing) {
                 const std::string_view name(p + 2, gt - p - 2);
                 const auto tag = name.substr(0, name.find_first_of(" \t\r\n"));
@@ -4117,6 +4167,7 @@ void renderDocument(const char* source, lv_obj_t* page) {
     lv_obj_set_style_margin_right(body, kBodyPad, 0);
     const auto content = tag("body", doc.bodyAttrs);
     applyGlobal(content, body);
+    s_margins[body].quirksBody = !doc.doctype;
     renderInto(content, body, Ctx{});
     noteObj(root, body, 0, 0);
     collapse(root);

@@ -6,6 +6,7 @@
  * and place it by its parent's edges.
  */
 #include "ui/css_layout.h"
+#include "ui/css_box.h"
 #include "ui/css_values.h"
 #include "ui/ui_webview.h"
 #include "hal/display_hal.h"
@@ -328,6 +329,22 @@ void fixedRoom(lv_event_t* e) {
     lv_event_set_ext_draw_size(e, std::min(std::max(x, y), std::max(display_get_width(), display_get_height())));
 }
 
+// Every intermediate visible-overflow box must let a positioned descendant
+// paint above it. Stop at a clipping or scrolling boundary.
+void positionedRoom(lv_event_t* e) {
+    lv_event_set_ext_draw_size(e, std::max(display_get_width(), display_get_height()));
+}
+
+void allowOffset(lv_obj_t* o) {
+    for (auto* p = lv_obj_get_parent(o); p; p = lv_obj_get_parent(p)) {
+        if (!lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE))
+            break;
+        lv_obj_remove_event_cb(p, positionedRoom);
+        lv_obj_add_event_cb(p, positionedRoom, LV_EVENT_REFR_EXT_DRAW_SIZE, nullptr);
+        lv_obj_refresh_ext_draw_size(p);
+    }
+}
+
 enum Edge { kLeft, kTop, kRight, kBottom };
 constexpr std::array<std::string_view, 4> kEdges{"left", "top", "right", "bottom"};
 
@@ -346,6 +363,7 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
     std::array<int32_t, 4> edge{};
     std::array<bool, 4> hasEdge{};
     bool hidden = false, clipped = false;
+    std::string_view basis;
     for (const CssDecl& d : decls) {
         const std::string_view name = d.name, value = d.value;
         lv_flex_align_t a = LV_FLEX_ALIGN_START;
@@ -373,7 +391,11 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
             if (itemsPlace(value, a)) crossPlace = a, hasCross = true;
         } else if (name == "align-content") {
             if (contentPlace(value, a)) trackPlace = a, hasTrack = true;
+        } else if (name == "flex-basis") {
+            basis = value;
         } else if (name == "flex-grow" || name == "flex") {
+            if (name == "flex")
+                basis = {};
             if (growValue(name, value, grow)) hasGrow = true;
         } else if (name == "position") {
             positionValue(value, position);
@@ -415,13 +437,24 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
 
     // A flex item grows into the room its container has along the main axis. A container sized by
     // its content has none, as in CSS, and LVGL would loop on it (grow is measured from it).
-    if (hasGrow) {
+    if (hasGrow || !basis.empty()) {
         lv_obj_t* parent = lv_obj_get_parent(o);
         if (parent && lv_obj_get_style_layout(parent, LV_PART_MAIN) == LV_LAYOUT_FLEX) {
             const bool column = flowOf(lv_obj_get_style_flex_flow(parent, LV_PART_MAIN)).column;
             const int32_t size = column ? lv_obj_get_style_height(parent, LV_PART_MAIN)
                                         : lv_obj_get_style_width(parent, LV_PART_MAIN);
-            if (grow == 0 || size != LV_SIZE_CONTENT) lv_obj_set_flex_grow(o, static_cast<uint8_t>(grow));
+            if (hasGrow && (grow == 0 || size != LV_SIZE_CONTENT))
+                lv_obj_set_flex_grow(o, static_cast<uint8_t>(grow));
+            // LVGL grows from zero. A non-growing item in a wrapping row
+            // can instead use its CSS basis directly as the starting width.
+            if (!column && !grow && !basis.empty() && size != LV_SIZE_CONTENT) {
+                float percent = 0;
+                int32_t px = 0;
+                if (cssPercent(basis, percent) && percent >= 0 && percent <= 100)
+                    lv_obj_set_width(o, lv_pct(static_cast<int32_t>(std::lround(percent))));
+                else if (cssLength(basis, em, px) && px >= 0)
+                    lv_obj_set_width(o, px);
+            }
         }
     }
 
@@ -476,6 +509,9 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
                     edge[kTop] -= lv_obj_get_style_margin_top(parent, 0) + lv_obj_get_style_space_top(parent, 0);
             }
             const bool fromRight = hasEdge[kRight] && !hasEdge[kLeft];
+            const bool outside = edge[kTop] < -kOverflowRoom || edge[kLeft] < -kOverflowRoom;
+            if (position == Position::Absolute && outside)
+                allowOffset(o);
             const bool fromBottom = hasEdge[kBottom] && !hasEdge[kTop];
             const lv_align_t align = fromBottom ? (fromRight ? LV_ALIGN_BOTTOM_RIGHT : LV_ALIGN_BOTTOM_LEFT)
                                                 : (fromRight ? LV_ALIGN_TOP_RIGHT : LV_ALIGN_TOP_LEFT);

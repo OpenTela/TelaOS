@@ -380,6 +380,22 @@ if __name__ == "__main__":
               '<span class="box"><img id="logo" src="logo.svg"><img id="small" src="tile.svg"></span></body>',
               "expect @logo :w 70; expect @logo :h 70; expect @small :w 12")
         check_pixels(folder / "logo/page.png", [(12, 12, "0000ff"), (96, 12, "ffffff")])
+        check(folder / "bounded.html", '<style>img{max-height:100%}</style><body style="margin:0">'
+              '<div style="height:100px"></div><div style="position:relative;height:90px">'
+              '<div style="position:absolute;top:-80px;left:0;height:60px">'
+              '<a href="/"><img id="tall" src="logo.svg"></a><img id="tiny" src="tile.svg">'
+              '</div></div></body>', "expect @tall :h 60; expect @tall :w 60; expect @tiny :h 12")
+        check_pixels(folder / "bounded/page.png", [(12, 32, "0000ff"), (12, 90, "ffffff")])
+        check(folder / "nav.html", '<style>body,ul{margin:0;padding:0}ul{display:flex;flex-wrap:wrap;'
+              'padding-inline:20px}li{flex-basis:100%;height:44px;border-block-end:solid 2px red}'
+              '.hint:not(:focus):not(:active){clip-path:inset(50%)}'
+              '.avatar{inline-size:32px;block-size:32px}.avatar img{block-size:100%;inline-size:100%}'
+              '</style><body><ul><li id="row"><a href="/">Menu<span class="hint">Hidden</span></a></li>'
+              '<li id="next"><span class="avatar"><img id="icon" src="logo.svg"></span></li></ul></body>',
+              "expect @row :w 440; expect @next :y 46; expect @icon :h 32; expect @icon :w 32; tree nav")
+        check_pixels(folder / "nav/page.png", [(32, 45, "ff0000"), (472, 45, "ffffff")])
+        if 'Hidden' in (folder / "nav/nav.json").read_text(encoding="utf-8"):
+            raise AssertionError("Clipped helper text leaked into menu")
         encoded = base64.b64encode(png(6, bytes.fromhex("00ff00ff") * 24)).decode()
         (folder / "badge.svg").write_text(
             '<svg width="96" height="48" viewBox="0 0 96 48" preserveAspectRatio="xMidYMid">'
