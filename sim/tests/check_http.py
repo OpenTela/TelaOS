@@ -285,6 +285,11 @@ if __name__ == "__main__":
               'transform:translateX(calc(-100% - 10px))"></div>'
               '</body></html>', "expect @head :y 0; expect @article :w 384; expect @article :x 0")
         check_pixels(folder / "columns/page.png", [(20, 10, "ffffff"), (55, 10, "ff0000"), (60, 42, "00ff00")])
+        # A fixed bar can sit entirely outside the body's normal 24px paint allowance.
+        check(folder / "fixed.html", '<style>body{margin:48px 36px}</style>'
+              '<body><div style="position:fixed;top:0;inset-inline-start:0;'
+              'height:40px;width:100%;background:red"></div></body>', "")
+        check_pixels(folder / "fixed/page.png", [(1, 1, "ff0000"), (478, 35, "ff0000"), (50, 42, "ffffff")])
         check(folder / "menu.html", '<style>body,ul,p{margin:0;padding:0}'
               'li{display:inline}li a{display:inline-block;width:90px;height:30px;background:red}'
               'li+li a{background:lime}p a{position:fixed;top:-200px}'

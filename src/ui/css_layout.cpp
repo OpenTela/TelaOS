@@ -7,6 +7,7 @@
  */
 #include "ui/css_layout.h"
 #include "ui/css_values.h"
+#include "ui/ui_webview.h"
 #include "hal/display_hal.h"
 
 #include <algorithm>
@@ -318,6 +319,15 @@ void grid(lv_obj_t* o, const P::Array<CssDecl>& decls, float em) {
 }
 #endif
 
+// A fixed header can land outside the body's normal overflow allowance.
+// Keep the extra paint area local to its parent, bounded by the viewport.
+void fixedRoom(lv_event_t* e) {
+    auto* p = static_cast<lv_obj_t*>(lv_event_get_user_data(e));
+    const int32_t x = lv_obj_get_style_margin_left(p, 0) + lv_obj_get_style_space_left(p, 0);
+    const int32_t y = lv_obj_get_style_margin_top(p, 0) + lv_obj_get_style_space_top(p, 0);
+    lv_event_set_ext_draw_size(e, std::min(std::max(x, y), std::max(display_get_width(), display_get_height())));
+}
+
 enum Edge { kLeft, kTop, kRight, kBottom };
 constexpr std::array<std::string_view, 4> kEdges{"left", "top", "right", "bottom"};
 
@@ -446,6 +456,18 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
             const bool body = position == Position::Fixed && !ancestors.empty() && ancestors.back().tag == "body";
             if (body) {
                 auto* parent = lv_obj_get_parent(o);
+                if (lv_obj_has_flag(parent, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) {
+                    lv_obj_remove_event_cb(parent, fixedRoom);
+                    lv_obj_add_event_cb(parent, fixedRoom, LV_EVENT_REFR_EXT_DRAW_SIZE, parent);
+                    lv_obj_refresh_ext_draw_size(parent);
+                }
+                for (const CssDecl& d : decls) {
+                    if (d.name != "width") continue;
+                    const auto value = trimmed(d.value);
+                    int32_t width;
+                    if (!value.empty() && value.back() == '%' && cssCoord(value, em, WebView::width(), width))
+                        lv_obj_set_width(o, width);
+                }
                 if (hasEdge[kLeft])
                     edge[kLeft] -= lv_obj_get_style_margin_left(parent, 0) + lv_obj_get_style_space_left(parent, 0);
                 if (hasEdge[kTop])
