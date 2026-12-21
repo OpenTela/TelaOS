@@ -779,8 +779,17 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
             // Navigation can replace the whole DOM between two passes.
             auto* object = findById(id);
             if (object) {
-                actual = expected == ":visible" ? (lv_obj_is_visible(object) ? ":visible" : ":hidden")
-                                                : displayedValue(object);
+                if (expected == ":image") {
+                    // A lazy image starts as a visible slot without decoded pixels.
+                    auto* child = lv_obj_get_child(object, 0);
+                    const bool loaded = lv_obj_has_class(object, &lv_image_class) ||
+                                        (child && lv_obj_has_class(child, &lv_image_class));
+                    actual = loaded && lv_obj_is_visible(object) ? ":image" : "no visible image";
+                } else if (expected == ":visible") {
+                    actual = lv_obj_is_visible(object) ? ":visible" : ":hidden";
+                } else {
+                    actual = displayedValue(object);
+                }
                 if (valueMatches(actual, expected, false)) {
                     ++passed_;
                     return true;

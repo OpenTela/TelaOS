@@ -321,12 +321,12 @@ if __name__ == "__main__":
         check(folder / "above.bax", lazy, ready)
         if "/later.png" in requests:
             raise AssertionError("Offscreen image was fetched before scrolling")
-        check(folder / "below.bax", lazy, ready + "; scroll @a::bottom; wait 800")
+        show = "; scroll @a::bottom; waitfor @a::bottom :image 5000; wait 50"
+        check(folder / "below.bax", lazy, ready + show)
         if requests.count("/later.png") != 1:
             raise AssertionError(requests)
         check_pixels(folder / "below/page.png", [(5, 385, "ff8000"), (94, 470, "ff8000")])
-        check(folder / "again.bax", lazy, ready + "; scroll @a::bottom; wait 400; scroll @a::start; "
-              "wait 250; scroll @a::bottom; wait 500")
+        check(folder / "again.bax", lazy, ready + show + "; scroll @a::start; wait 250" + show)
         if requests.count("/later.png") != 3:
             raise AssertionError("Offscreen image was not released and loaded again")
         check_pixels(folder / "again/page.png", [(35, 430, "ff8000")])
