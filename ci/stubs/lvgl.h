@@ -127,6 +127,7 @@ extern const lv_font_t lv_font_montserrat_16;
 #define LV_OBJ_FLAG_FLOATING         (1 << 21)
 #define LV_OBJ_FLAG_USER_2 (1 << 28)
 #define LV_OBJ_FLAG_USER_3 (1 << 29)
+#define LV_OBJ_FLAG_USER_4 (1 << 30)
 #define LV_OBJ_FLAG_USER_1           (1 << 27)
 typedef uint32_t lv_obj_flag_t;
 
@@ -434,6 +435,8 @@ inline bool lv_obj_has_flag(lv_obj_t* obj, int flag) {
         case LV_OBJ_FLAG_USER_1: return w->user1;
         case LV_OBJ_FLAG_USER_2: return w->user2;
         case LV_OBJ_FLAG_USER_3: return w->user3;
+        case LV_OBJ_FLAG_USER_4:
+            return w->user4;
         case LV_OBJ_FLAG_CLICKABLE: return w->clickable;
         default: return false;
     }
@@ -469,6 +472,8 @@ inline void lv_obj_add_flag(lv_obj_t* obj, int flag) {
         obj->mock_widget->user2 = true;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_3)
         obj->mock_widget->user3 = true;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_4)
+        obj->mock_widget->user4 = true;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_CLICKABLE) obj->mock_widget->clickable = true;
 }
 inline void lv_obj_clear_flag(lv_obj_t* obj, int flag) {
@@ -483,6 +488,8 @@ inline void lv_obj_clear_flag(lv_obj_t* obj, int flag) {
         obj->mock_widget->user2 = false;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_3)
         obj->mock_widget->user3 = false;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_4)
+        obj->mock_widget->user4 = false;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_CLICKABLE) obj->mock_widget->clickable = false;
 }
 inline void lv_obj_remove_flag(lv_obj_t* obj, int flag) {

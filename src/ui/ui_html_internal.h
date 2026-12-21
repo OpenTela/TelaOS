@@ -125,7 +125,7 @@ void create_list    (const char* astart, const char* aend, const char* content, 
 void list_rebuild_from_array(lv_obj_t* list, int elementIdx, const P::String& arrayName);
 
 // Layout: table/tr/td (recursive child parsing)
-void parse_children(const char *html, int len, lv_obj_t *parent);
+void parse_children(const char *html, int len, lv_obj_t *parent, bool tableRow = false);
 
 // Shared by pointer focus, keyboard navigation and the script focus() command.
 bool showInputKeyboard(lv_obj_t* field);

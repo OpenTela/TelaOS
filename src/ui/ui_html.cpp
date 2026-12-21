@@ -1675,7 +1675,7 @@ struct DivBox {
 // A <div> without its content: the container, its attributes, CSS and element. Not inlined into
 // build_div: its strings are gone before the content builds, as the content's own will be. A page
 // nests, and every level of it would hold them on the stack (sim_stack.h)
-__attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* host, bool block, bool flow) {
+__attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* host, bool block, bool flow, bool empty) {
     const UI::Attrs& a = tag.attrs;
     lv_obj_t *container = lv_obj_create(host);
     lv_obj_remove_style_all(container);
@@ -1699,7 +1699,12 @@ __attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* hos
     auto visAttr = a.get("visible");
     auto disAttr = a.get("disabled");
 
-    lv_obj_set_width(container, block ? lv_pct(100) : LV_SIZE_CONTENT);
+    // An empty clearing element in a flex row has no intrinsic width.
+    // Giving it 100% leaves a growing sibling with zero pixels.
+    const bool emptyItem = block && g_core.app().isHtmlDocument() && empty &&
+                           lv_obj_get_style_layout(host, 0) == LV_LAYOUT_FLEX &&
+                           lv_obj_get_style_flex_flow(host, 0) == LV_FLEX_FLOW_ROW;
+    lv_obj_set_width(container, block && !emptyItem ? lv_pct(100) : LV_SIZE_CONTENT);
     lv_obj_set_height(container, LV_SIZE_CONTENT);
     // As on other HTML blocks, a child's margins can pass through an open edge.
     const bool htmlBlock = flow && flexAttr.empty();
@@ -1793,6 +1798,8 @@ __attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* hos
         lv_obj_set_flex_grow(container, atoi(growAttr.c_str()));
 
     Widget{container}.applyCss("div", idAttr.c_str(), classAttr.c_str(), a.text());
+    if (g_core.app().isHtmlDocument() && a.has("hidden"))
+        lv_obj_add_flag(container, LV_OBJ_FLAG_HIDDEN);
     // LVGL implements block flow with a flex column. Install it after CSS so
     // flex-direction alone cannot turn a block into a flex container.
     const bool flex = lv_obj_get_style_layout(container, LV_PART_MAIN) == LV_LAYOUT_FLEX;
@@ -1834,7 +1841,7 @@ void build_div(const UI::StartTag& tag, const P::String& content, lv_obj_t* host
     // Only mixed BAX markup needs to detect whether its children start a flow.
     const bool flow = html ? g_core.app().isHtmlDocument() || HtmlFlow::hasHtml(content.c_str(), content.length())
                            : HtmlFlow::hasFlowContent(content.c_str(), content.length());
-    const DivBox box = make_div(tag, host, block, flow);
+    const DivBox box = make_div(tag, host, block, flow, content.empty());
     lv_obj_t* const container = box.container;
     const bool stretchChildren = box.stretchChildren;
     const bool stretchIsWidth = box.stretchIsWidth;
@@ -1923,6 +1930,7 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
         if (s_table.html) {
             lv_obj_set_width(container, orphan ? lv_pct(100) : 0);  // CSS can supply a preferred column width
             lv_obj_set_style_pad_all(container, 1, LV_PART_MAIN);
+            lv_obj_set_style_flex_main_place(container, LV_FLEX_ALIGN_CENTER, LV_PART_MAIN);
         }
         if (s_table.fixedHeight && hAttr.empty()) {
             lv_obj_set_height(container, lv_pct(100));
@@ -2023,14 +2031,16 @@ void build_table_part(const UI::StartTag& tag, const P::String& content, lv_obj_
     // Recursive parse children; direct cell text (<td>Moscow</td>) renders as HTML flow
     if (!content.empty()) {
         UI::CssScope inside(tag.name, a.text(), std::string_view(content.c_str(), content.length()));  // tr > td {}
-        if (tag.id == TagId::Td &&
-            HtmlFlow::hasFlowContent(content.c_str(), content.length())) {
+        // A cell containing only blocks still inherits the table text
+        // style. It must not get a second body with native text defaults.
+        const bool pageCell = s_table.html && g_core.app().isHtmlDocument();
+        const bool flowCell = tag.id == TagId::Td &&
+                              (pageCell || HtmlFlow::hasFlowContent(content.c_str(), content.length()));
+        if (flowCell) {
             HtmlFlow::makeFlow(container);
-            if (s_table.html)
-                lv_obj_set_style_flex_main_place(container, LV_FLEX_ALIGN_CENTER, LV_PART_MAIN);
             HtmlFlow::renderContent(content.c_str(), content.length(), container, s_table.html);
         } else {
-            parse_children(content.c_str(), content.length(), container);
+            parse_children(content.c_str(), content.length(), container, s_table.html && tag.id == TagId::Tr);
         }
     }
     if (tag.id == TagId::Table && s_table.html) {
@@ -2084,7 +2094,7 @@ void build_element(const UI::StartTag& tag, const P::String& content, lv_obj_t* 
 }  // namespace
 
 // Build the widgets of a page, or of a container's content, from its markup
-void parse_children(const char *html, int len, lv_obj_t *parent) {
+void parse_children(const char *html, int len, lv_obj_t *parent, bool tableRow) {
     using UI::TagId;
     using UI::TagReader;
     std::string_view page(html, static_cast<size_t>(len));
@@ -2098,7 +2108,7 @@ void parse_children(const char *html, int len, lv_obj_t *parent) {
 
     // HTML here (text, <p>, <ul>...): the container flows like a browser page, and its
     // TelaOS widgets without x/y/align take their place in that flow (see ui_html_flow.h)
-    const bool flowHere = HtmlFlow::hasHtml(page.data(), page.size());
+    const bool flowHere = !tableRow && HtmlFlow::hasHtml(page.data(), page.size());
 
     TagReader reader(page);
     UI::StartTag tag;
@@ -2123,6 +2133,9 @@ void parse_children(const char *html, int len, lv_obj_t *parent) {
         // Nested pages and tabs: the engine builds pages, <tabs> builds its tabs
         if (tag.id == TagId::Page || tag.id == TagId::Tab) continue;
 
+        // A stray break between cells must not turn the row into a single flow box.
+        if (tableRow && tag.name == "br")
+            continue;
         const P::String content(reader.content(tag));
         lv_obj_t *const host =
             (flowHere && !HtmlFlow::isPositioned(tag.name.c_str(), tag.attrs.begin(), tag.attrs.end()))

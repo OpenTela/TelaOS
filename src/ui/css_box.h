@@ -13,7 +13,7 @@ namespace UI {
 // The box properties among an element's winning declarations (cascade order); em is its font size.
 // For a state (:active is LV_STATE_PRESSED...) the border, outline, shadow and gradient go on that
 // state; margin and overflow belong to the element itself (state 0).
-void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t state = 0, bool tableCell = false);
+void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t state = 0, bool tableCell = false, bool body = false);
 
 // transform: translate(), scale(), rotate() — LVGL draws them, about the middle of the element
 void applyCssTransform(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t state = 0);

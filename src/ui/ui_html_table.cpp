@@ -27,14 +27,13 @@ int32_t margins(lv_obj_t* o) {
 }
 
 #ifndef LVGL_MOCK_ENABLED
-Width labelWidth(lv_obj_t* label) {
+Width textWidth(lv_obj_t* label, std::string_view text) {
     const lv_font_t* font = lv_obj_get_style_text_font(label, 0);
     const int32_t spacing = lv_obj_get_style_text_letter_space(label, 0);
     const auto pixels = [&](std::string_view s) {
         return lv_text_get_width(s.data(), static_cast<uint32_t>(s.size()), font, spacing);
     };
     Width result;
-    std::string_view text(lv_label_get_text(label));
     while (!text.empty()) {
         const auto end = text.find('\n');
         auto line = text.substr(0, end);
@@ -59,11 +58,14 @@ Width labelWidth(lv_obj_t* label) {
 Width intrinsic(lv_obj_t* obj) {
 #ifndef LVGL_MOCK_ENABLED
     if (lv_obj_check_type(obj, &lv_label_class))
-        return labelWidth(obj);
+        return textWidth(obj, lv_label_get_text(obj));
 #if LV_USE_SPAN
     if (lv_obj_check_type(obj, &lv_spangroup_class)) {
         const int32_t w = lv_spangroup_get_expand_width(obj, LV_COORD_MAX);
-        return {0, w};
+        // A link or bold word in a cell is just as unbreakable as plain text.
+        const auto text = getText(obj);
+        const int32_t minimum = textWidth(obj, text).minimum;
+        return {std::min(minimum, w), w};
     }
 #endif
 #endif

@@ -84,6 +84,7 @@ public:
 
 // ---- What a script does with them ----
 
+void targetFragment(std::string_view id);
 Node getElementById(std::string_view id);  // the first one in the page order; 0: none
 P::String tagName(Node n);                 // upper case, as in HTML: "LABEL"
 P::String textContent(Node n);             // the text it shows, as one string

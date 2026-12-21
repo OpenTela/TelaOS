@@ -463,7 +463,7 @@ struct Viewport {
     Point origin, units, layout;
     Point scale{1, 1};
 
-    bool init(const Attrs& attrs, Bitmap& bitmap, Point target, bool external) {
+    bool init(const Attrs& attrs, Bitmap& bitmap, Point target, bool external, Fit mode = Fit::Contain) {
         Point size, min, box;
         const auto viewBox = valueOf(attrs, "viewBox");
         if (!viewBox.empty()) {
@@ -526,9 +526,12 @@ struct Viewport {
                 return false;
             scale = {size.x / box.x, size.y / box.y};
             if (!viewBox.empty()) {
-                const float k = std::min(scale.x, scale.y);
+                const bool cover = mode != Fit::Contain;
+                const float k = cover ? std::max(scale.x, scale.y) : std::min(scale.x, scale.y);
                 scale = {k, k};
                 origin = (size - box * k) * 0.5f - min * k;
+                if (mode == Fit::CoverTop)
+                    origin.y = -min.y * k;
             }
         }
         return bitmap.allocate(external);
@@ -1312,7 +1315,7 @@ void release(lv_event_t* event) {
     P::Ptr<Bitmap> bitmap(static_cast<Bitmap*>(lv_event_get_user_data(event)));
 }
 
-lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, bool external) {
+lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, bool external, Fit mode = Fit::Contain) {
     if (source.empty() || source.size() > maxDocumentBytes)
         return nullptr;
     auto bitmap = P::create<Bitmap>();
@@ -1322,7 +1325,7 @@ lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, b
     if (!external)
         base.color.rgb = lv_color_to_u32(lv_obj_get_style_text_color(parent, LV_PART_MAIN)) & 0xffffff;
     Viewport view;
-    const bool ready = bitmap && raster && view.init(attrs, *bitmap, target, external);
+    const bool ready = bitmap && raster && view.init(attrs, *bitmap, target, external, mode);
     if (!ready)
         return nullptr;
     if (!raster->palette.collect(source, view.units))
@@ -1354,12 +1357,12 @@ lv_obj_t* render(lv_obj_t* parent, Text attributes, Text source, Point target, b
 
 } // namespace
 
-lv_obj_t* create(lv_obj_t* parent, Text attributes, Text source) {
-    return render(parent, attributes, source, {}, false);
+lv_obj_t* create(lv_obj_t* parent, Text attributes, Text source, int width) {
+    return render(parent, attributes, source, {float(width), 0}, false);
 }
 
 // Image documents use only the SVG rasteriser. Never enter the HTML or script engine.
-lv_obj_t* document(lv_obj_t* parent, Text xml, int width, int height) {
+lv_obj_t* document(lv_obj_t* parent, Text xml, int width, int height, Fit mode) {
     if (xml.size() > maxDocumentBytes || xml.find('\0') != xml.npos)
         return nullptr;
     TagReader reader(xml);
@@ -1372,7 +1375,7 @@ lv_obj_t* document(lv_obj_t* parent, Text xml, int width, int height) {
         if (tag.name != "svg")
             return nullptr;
         const Point target{float(width), float(height)};
-        return render(parent, tag.attrs.text(), reader.content(tag), target, true);
+        return render(parent, tag.attrs.text(), reader.content(tag), target, true, mode);
     }
     return nullptr;
 }

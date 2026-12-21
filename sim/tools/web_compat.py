@@ -201,7 +201,7 @@ def compare(a, b):
         raise ValueError(f"size mismatch {w}x{h} / {x}x{y}")
     delta = bytes(abs(i-j) for i, j in zip(first, second))
     changed = sum(max(rgb) > 32 for rgb in zip(delta[::3], delta[1::3], delta[2::3]))
-    return {"mae": round(sum(delta)/len(delta), 3), "diff_pct": round(changed*100/(w*h), 2),
+    return {"diff_pixels": changed, "mae": round(sum(delta)/len(delta), 3), "diff_pct": round(changed*100/(w*h), 2),
             "uniform_tela": first == first[:3]*(w*h), "uniform_chrome": second == second[:3]*(w*h)}
 
 
@@ -264,14 +264,18 @@ def run_site(opts, folder, site, server, profile):
     return row
 
 
-def report(out, rows):
+def report(out, rows, threshold=15.0):
     """Keep the report local. Only links to captured pixels, never the source markup."""
     good = [row for row in rows if "diff_pct" in row]
     skipped = [row for row in rows if "skipped" in row]
     failed = [row for row in rows if "error" in row]
     uniform = sum(bool(r.get("uniform_tela") or r.get("uniform_chrome")) for r in good)
+    for row in good:
+        row["threshold_pct"] = threshold
+        row["above_threshold"] = row["diff_pixels"] * 100 > threshold * SIZE * SIZE
+    major = sum(r["above_threshold"] for r in good)
     cards = []
-    for row in sorted(good, key=lambda x: -x["diff_pct"]):
+    for row in sorted(good, key=lambda x: -x["diff_pixels"]):
         key = html.escape(row["id"], quote=True)
         name = html.escape(row["url"])
         mem = row["memory"]
@@ -301,7 +305,8 @@ def report(out, rows):
                 html.escape(source) + (" ×" if row["image_states"].get(key) != "ready" else "")
                 for key, source in row["sources"].items()))
         warnings = " · ".join(notes)
-        cards.append(f"""<article id="p{key}">
+        status = "major" if row["above_threshold"] else "minor"
+        cards.append(f"""<article class="{status}" id="p{key}">
           <header><b>{name}</b><strong>{row["diff_pct"]:.2f} %</strong></header>
           <div class="shots"><a href="{key}/tela.png">TelaOS<img loading="lazy" src="{key}/tela.png" alt="TelaOS"></a>
           <a href="{key}/chrome.png">Chromium<img loading="lazy" src="{key}/chrome.png" alt="Chromium"></a></div>
@@ -316,6 +321,8 @@ def report(out, rows):
     <title>TelaOS Web · Проверка страниц</title><style>
     body{margin:0 auto;padding:32px 18px;font:16px/1.5 system-ui;color:#17233c;background:#eef2f8;max-width:1000px}
     article{padding:18px;border-radius:16px;background:white;margin:20px auto}
+    .major strong{color:#ae3d10}.major{border-left:4px solid #d35120}
+    body:has(#major:checked) .minor{display:none}
     header,.shots{display:flex;justify-content:space-between;gap:12px}
     b{overflow-wrap:anywhere}strong{color:#394ee2;white-space:nowrap}h1{margin:0}
     .shots a{width:49%;margin:12px 0}img{display:block;width:100%;aspect-ratio:1;border:1px solid #e6eaf0}
@@ -323,6 +330,7 @@ def report(out, rows):
     aside{color:#983f10;font-size:14px}aside:not(:empty){margin-top:8px}summary{cursor:pointer}
     </style>"""
     page += f"""<h1>TelaOS Web · 480 × 480</h1>
+    <label><input id="major" type="checkbox"> Показать только страницы с расхождением выше {threshold:g}% ({major} из {len(good)})</label>
     <p>Получено пар кадров — <b>{len(good)}</b> · С одноцветным кадром — {uniform} · Ошибок — {len(failed)} · Пропущено — {len(skipped)}</p>
     <p>Статические страницы без JavaScript. Процент показывает долю пикселей с разницей
     более 32 из 255 хотя бы по одному каналу RGB. На разницу влияют шрифты и тема.
@@ -436,7 +444,10 @@ def main():
     parser.add_argument("--chrome", type=Path)
     parser.add_argument("--base", type=Path)
     parser.add_argument("--only", nargs="+")
+    parser.add_argument("--threshold", type=float, default=15, help="Highlight pages above this percentage")
     opts = parser.parse_args()
+    if not 0 <= opts.threshold <= 100:
+        parser.error("--threshold must be between 0 and 100")
     if opts.capture:
         collect(opts.sites)
     if not opts.out and opts.capture:
@@ -475,7 +486,7 @@ def main():
             (dest/"result.json").write_text(json.dumps(row, indent=2), encoding="utf-8")
             print(folder.name, site["url"], row.get("error", row.get("skipped", row.get("diff_pct"))), flush=True)
         server.shutdown()
-    report(opts.out, results)
+    report(opts.out, results, opts.threshold)
     if not any("diff_pct" in row for row in results) or any("error" in row for row in results):
         raise SystemExit(1)
 

@@ -34,6 +34,7 @@ bool isHtmlInput(const char* astart, const char* aend);
 bool isHtmlTable(std::string_view attrs);
 // Inline blocks inside an anonymous table cell keep their own natural height.
 constexpr auto kInlineCell = LV_OBJ_FLAG_USER_1;
+constexpr auto kFloatRight = LV_OBJ_FLAG_USER_4;
 constexpr auto kAutoLeft = LV_OBJ_FLAG_USER_2;
 constexpr auto kAutoRight = LV_OBJ_FLAG_USER_3;
 // End tag may be omitted: li, dt, dd, p, td, th, tr, thead, tbody, tfoot, option, rt, rp
@@ -51,6 +52,7 @@ void create(const char* tag, const char* astart, const char* aend, const char* c
 // With media, only if the screen fits it (media="(prefers-color-scheme: dark)"). rel="alternate
 // stylesheet", disabled, an address of the network and a file that is not there are left out, as
 // a browser leaves out what it does not load
+bool linksStylesheet(std::string_view rel);
 void linkStylesheet(std::string_view rel, std::string_view href, std::string_view media, bool disabled);
 
 // The color the text of host's HTML inherits: what html {} and body {} say (Css::canvas()), in

@@ -112,7 +112,7 @@ class Site(BaseHTTPRequestHandler):
             self.send_header("Location", "/dir/home")
             self.end_headers()
         elif self.path == "/dir/home":
-            self.send(b'<link rel="stylesheet" href="style.css"><body>'
+            self.send(b'<link rel="StyleSheet" href="style.css"><body>'
                       b'<p id="title">Remote</p><p id="link"><a href="second">More</a></p>'
                       b'<img src="/image.png" width="12" height="12">'
                       b'<script>window.first="inline"</script><script src="client.js"></script>'
@@ -271,6 +271,47 @@ if __name__ == "__main__":
               "expect @large :w 600; expect @large :h 160")
         check_pixels(folder / "mask/page.png", [(8, 60, "0505ff"), (200, 60, "8080ff"),
                                                 (435, 60, "ffffff")])
+        # Empty clearing divs must not consume a growing column. A sticky
+        # header stays before it even with a positive stacking order.
+        check(folder / "columns.html", '<html lang="en-US"><style>body:lang(en){margin:0 10%}'
+              'header{height:30px;background:red;position:sticky;z-index:5}'
+              'input:not(:checked) ~ .drawer{left:-160px}</style><body>'
+              '<header id="head"></header><div style="display:flex">'
+              '<div id="article" style="flex:1;background:lime;height:40px"></div>'
+              '<div hidden style="width:80px"></div><div></div></div>'
+              '<input type="checkbox" style="display:none">'
+              '<div class="drawer" style="position:fixed;top:0;width:80px;height:80px;background:blue"></div>'
+              '</body></html>', "expect @head :y 0; expect @article :w 384; expect @article :x 0")
+        check_pixels(folder / "columns/page.png", [(20, 10, "ffffff"), (55, 10, "ff0000"), (60, 42, "00ff00")])
+        check(folder / "menu.html", '<style>body,ul,p{margin:0;padding:0}'
+              'li{display:inline}li a{display:inline-block;width:90px;height:30px;background:red}'
+              'li+li a{background:lime}p a{position:fixed;top:-200px}'
+              '@supports selector(:target){#nav{background:blue}}#nav:target{background:red}</style>'
+              '<body><p><a href="#nav">Skip</a></p><ul id="nav">'
+              '<li><a href="#nav">One</a></li><li><a href="#nav">Two</a></li></ul></body>',
+              "expect @nav :y 0; expect @nav :h 30")
+        check_pixels(folder / "menu/page.png", [(75, 12, "ff0000"), (160, 12, "00ff00"),
+                                                (260, 12, "0000ff")])
+        check(folder / "cells.html", '<body style="margin:0"><table style="border-spacing:0">'
+              '<tr><td style="background:red"><p>one<td style="background:lime"><b>Second</b></td>'
+              '<br><td style="background:blue">Third</td></tr></table></body>', 'wait 30')
+        check_pixels(folder / "cells/page.png", [(5, 3, "ff0000"), (62, 3, "00ff00"), (122, 3, "0000ff")])
+        check(folder / "tracks.html", '<body style="margin:0"><div style="display:grid;'
+              'grid-template-columns:3fr minmax(100px, 1fr);column-gap:16px">'
+              '<div id="left" style="grid-column:1/2;height:60px;background:red"></div>'
+              '<div id="wide" style="grid-column:1/3;height:20px;background:blue"></div>'
+              '<div id="right" style="grid-column:2/3;grid-row:1/2;height:40px;background:lime"></div>'
+              '</div></body>', 'expect @left :w 348; expect @right :w 116; expect @wide :y 60')
+        check_pixels(folder / "tracks/page.png", [(310, 5, "ff0000"), (435, 10, "00ff00"), (400, 70, "0000ff")])
+        (folder / "tall.svg").write_text('<svg width="20" height="100" viewBox="0 0 20 100">'
+                                         '<rect width="20" height="20" fill="red"/></svg>', encoding="utf-8")
+        check(folder / "cover.html", '<body style="margin:0"><a href="#icon">\n<img src="tall.svg" '
+              'style="width:100%;max-width:80px;height:80px;object-fit:cover;object-position:50% 0">\n</a>'
+              '<svg id="icon" width="600" height="300" viewBox="0 0 600 300" '
+              'style="width:min(100%,calc(clamp(80px,25vw,140px) * 2/1));height:auto">'
+              '<rect width="600" height="300" fill="blue"/></svg></body>',
+              'expect @icon :w 240; expect @icon :h 120')
+        check_pixels(folder / "cover/page.png", [(6, 12, "ff0000"), (68, 66, "ff0000"), (218, 130, "0000ff")])
         check(folder / "empty.html", '<body><label id="menu"><span class="icon"></span></label></body>',
               'expect @menu ""')
         check(folder / "hidden.html", '<style>.box span{display:none}.skip{position:absolute;left:-1000px}'

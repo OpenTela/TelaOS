@@ -354,7 +354,7 @@ bool closesP(std::string_view n) {  // a start tag that ends an open <p>
     static constexpr const char* kClose[] = {
         "address", "article", "aside", "blockquote", "details", "dialog", "div", "dl", "fieldset", "figcaption",
         "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "main", "menu",
-        "nav", "ol", "p", "pre", "search", "section", "table", "ul"};
+        "nav", "ol", "p", "pre", "search", "section", "table", "td", "th", "tr", "ul"};
     return oneOf(n, kClose);
 }
 
@@ -662,6 +662,9 @@ P::Array<UI::CssDecl> textDecls(const TagRef& t) {
 struct InlineLayout {
     bool block = false;
     bool positioned = false;
+    bool floated = false;
+    bool decorated = false;
+    bool inlineBox = false;
     bool hidden = false;
 };
 
@@ -712,7 +715,10 @@ struct InlineLayout {
     for (const UI::CssDecl& d : decls) {
         if (d.name == "color") {
             UI::CssColor c;
-            if (UI::cssColor(d.value, c)) {  // an invalid color is ignored
+            if (sameNoCase(d.value, "inherit")) {
+                s.color = base.color;
+                s.opa = base.opa;
+            } else if (UI::cssColor(d.value, c)) {  // an invalid color is ignored
                 s.color = c.rgb;
                 s.opa = c.alpha;
             }
@@ -721,10 +727,17 @@ struct InlineLayout {
         } else if (d.name == "line-height") {
             height = d.value;
         } else if (d.name == "display") {
-            layout.block = sameNoCase(d.value, "block");
             layout.hidden = sameNoCase(d.value, "none");
+            layout.block = sameNoCase(d.value, "block");
+            layout.inlineBox = sameNoCase(d.value, "inline-block") || sameNoCase(d.value, "inline-flex");
+        } else if (d.name == "background" || d.name == "background-color") {
+            layout.decorated = true;
+        } else if (d.name == "border") {
+            layout.decorated = layout.decorated || d.value != "none";
         } else if (d.name == "position") {
             layout.positioned = sameNoCase(d.value, "absolute") || sameNoCase(d.value, "fixed");
+        } else if (d.name == "float") {
+            layout.floated = sameNoCase(d.value, "right");
         } else if (d.name == "font-weight") {
             if (const int w = UI::cssFontWeight(d.value)) s.weight = w >= 600 ? kWeightBold : kWeightNormal;
         } else if (d.name == "font-style") {
@@ -1007,6 +1020,15 @@ bool rtlIn(const TagRef& t, lv_obj_t* parent) {
     P::String cls = attr(t, "class");
     P::String style = attr(t, "style");
     P::String vis = attr(t, "visible");
+    if (g_core.app().isHtmlDocument() && has(t, "align")) {
+        const auto align = lower(attr(t, "align"));
+        if (align == "center")
+            lv_obj_set_style_text_align(o, LV_TEXT_ALIGN_CENTER, 0);
+        else if (align == "right")
+            lv_obj_set_style_text_align(o, LV_TEXT_ALIGN_RIGHT, 0);
+        else if (align == "left")
+            lv_obj_set_style_text_align(o, LV_TEXT_ALIGN_LEFT, 0);
+    }
     if (t.name[0] != '#') {  // a run of text ("#text") is not an element: no selector reaches it, not even *
         Widget{o}.applyCss(t.name.c_str(), id.c_str(), cls.c_str(), rawAttrs(t), style);  // style sheets, then style=""
     }
@@ -1188,19 +1210,20 @@ void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
     // margins. Feeding spare space back as margins would shrink it again.
     const auto width = lv_obj_get_style_width(child, LV_PART_MAIN);
     const bool relative = LV_COORD_IS_PCT(width);
-    if (relative && !(left && right))
+    const bool floated = lv_obj_has_flag(child, HtmlFlow::kFloatRight);
+    if (relative && !(left && (right || floated)))
         return;
     const auto before = lv_obj_get_style_margin_left(child, LV_PART_MAIN);
     const auto after = lv_obj_get_style_margin_right(child, LV_PART_MAIN);
     const int space = lv_obj_get_content_width(box) - lv_obj_get_width(child);
-    const int room = std::max(0, space - (left ? 0 : before) - (right ? 0 : after));
+    const int room = relative ? std::max(0, space) : std::max(0, space - (left ? 0 : before) - (right ? 0 : after));
     const int x = left ? (right ? room / 2 : room) : 0;
     if (left && before != x)
         lv_obj_set_style_margin_left(child, x, LV_PART_MAIN);
     // Keep the sum zero for a percentage width. Only the leading margin
     // positions a child in a column, the trailing one restores its basis.
     const int trailing = relative ? -x : room - x;
-    if (right && after != trailing)
+    if ((right || relative) && after != trailing)
         lv_obj_set_style_margin_right(child, trailing, LV_PART_MAIN);
 }
 
@@ -1225,6 +1248,7 @@ void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
     lv_obj_t* last = nullptr;  // the block laid out last so far, its margin below not written yet
     bool first = true;
     int below = 0;             // that margin: it joins the next one's above
+    int floatHeight = 0, floatWidth = 0;
     for (uint32_t i = 0; i < n; ++i) {
         lv_obj_t* const c = lv_obj_get_child(box, static_cast<int32_t>(i));
         const auto r = bm.kids.emplace(c, Margin{});
@@ -1253,11 +1277,25 @@ void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
         }
         if (laidOut)
             distributeMargins(box, c);
-        const int above = marginOf(bm, c, kAbove);
+        int above = marginOf(bm, c, kAbove);
+        int reserve = 0;
+        // A narrow block following a stack of right floats can sit to
+        // their left. Only overlap when the whole box fits beside them.
+        if (laidOut && lv_obj_has_flag(c, kFloatRight)) {
+            floatHeight += lv_obj_get_height(c) + (first ? 0 : collapsed(below, above));
+            floatWidth = std::max<int>(floatWidth, lv_obj_get_width(c));
+        } else if (floatHeight) {
+            const bool fits = floatWidth + lv_obj_get_width(c) <= lv_obj_get_content_width(box);
+            if (fits) {
+                above -= floatHeight + below;
+                reserve = std::max<int>(0, floatHeight - lv_obj_get_height(c));
+            }
+            floatHeight = floatWidth = 0;
+        }
         if (last) setPx(last, LV_STYLE_MARGIN_BOTTOM, 0);  // the one before: its margin is in c's
         if (first) in[kAbove] = static_cast<int16_t>(above);
         setPx(c, LV_STYLE_MARGIN_TOP, !first ? collapsed(below, above) : (out[kAbove] || root) ? 0 : above);
-        below = marginOf(bm, c, kBelow);
+        below = marginOf(bm, c, kBelow) + reserve;
         last = c;
         first = false;
     }
@@ -1329,7 +1367,9 @@ void onFlowLayout(lv_event_t* e) {
 class Seg;
 void walk(const char* p, const char* end, Seg& seg, const Style& st, bool inlineOnly);
 void renderBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx);
+bool isImageOnly(const TagRef& t, const char* name);
 void renderAtom(const TagRef& t, lv_obj_t* parent);
+void linkAtom(const TagRef& t, const Style& s, lv_obj_t* parent, const Ctx& ctx);
 
 class Seg {
 public:
@@ -1987,24 +2027,45 @@ void alignWordsRow(lv_obj_t* row) {
 // Text with widgets, several links or sup/sub: a row that wraps word by word, like an HTML line box
 void Seg::asWords() {
     lv_obj_t* row = plainObj(box_);
-    lv_obj_set_width(row, lv_pct(100));
+    // Anonymous controls in a horizontal flex container share the line
+    // with headings and other items. Their intrinsic width is not 100%.
+    const bool controls = !owner_ && g_core.app().isHtmlDocument() &&
+                          lv_obj_get_style_flex_flow(box_, 0) == LV_FLEX_FLOW_ROW &&
+                          std::all_of(items_.begin(), items_.end(), [](const Item& i) {
+                              if (i.type != Item::ATOM)
+                                  return i.text.find_first_not_of(' ') == P::String::npos;
+                              return !is(i.atom.name, "a") || isImageOnly(i.atom, "img");
+                          });
+    lv_obj_set_width(row, controls ? LV_SIZE_CONTENT : lv_pct(100));
+    const bool flexLine = !owner_ && g_core.app().isHtmlDocument() &&
+                          lv_obj_get_style_flex_flow(box_, 0) == LV_FLEX_FLOW_ROW;
     lv_obj_set_height(row, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_flow(row, flexLine ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_ROW_WRAP);
     // each item at the top of its line, and the lines touch, as a browser's; then lineUpRow puts
     // each line on its baseline
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     UI::letOverflow(row);  // a line box clips nothing either; before the element's CSS (overflow: hidden)
     decorate(row);
-    alignWordsRow(row);
+    if (flexLine)
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    else
+        alignWordsRow(row);
     lv_obj_t* atom = nullptr;  // the widget made last, while only spaces came after it
     int32_t space = 0;         // those spaces: the gap to the next widget
     for (size_t k = 0; k < items_.size(); ++k) {
         const Item& it = items_[k];
         if (it.type == Item::ATOM) {
             const uint32_t before = lv_obj_get_child_count(row);
-            renderAtom(it.atom, row);
+            const auto* meta = info(it.atom.name);
+            if (meta && meta->kind == Kind::Inline)
+                linkAtom(it.atom, it.st, row, ctx_);
+            else
+                renderAtom(it.atom, row);
             if (lv_obj_get_child_count(row) == before + 1) {  // one made of nothing (type="hidden"):
                 lv_obj_t* made = lv_obj_get_child(row, -1);   // the spaces around it are one
+                const bool share = flexLine && lv_obj_get_style_width(made, 0) == lv_pct(100);
+                if (share)
+                    lv_obj_set_flex_grow(made, 1);
                 gapBetween(atom, made, space);
                 atom = made;
                 space = 0;
@@ -2167,6 +2228,20 @@ P::String reversedText(const P::String& text) {
     noteObj(seg.box(), b, 0, 0);
 }
 
+bool isImageOnly(const TagRef& t, const char* name) {
+    const char* p = t.cstart;
+    while (p < t.cend && isspace(static_cast<unsigned char>(*p)))
+        ++p;
+    TagRef img;
+    const bool match = p < t.cend && *p == '<' && readTag(p, t.cend, img) && is(img.name, name);
+    if (!match)
+        return false;
+    p = img.next;
+    while (p < t.cend && isspace(static_cast<unsigned char>(*p)))
+        ++p;
+    return p == t.cend;
+}
+
 void inlineTag(const TagRef& t, const TagInfo* ti, Seg& seg, const Style& st, bool inlineOnly = false) {
     const uint8_t look = ti ? ti->look : L_PLAIN;
     if (look == L_SKIP) return;
@@ -2175,6 +2250,26 @@ void inlineTag(const TagRef& t, const TagInfo* ti, Seg& seg, const Style& st, bo
     Style s = derive(st, t, look, seg.runSize(), 0, layout);
     if (layout.hidden)
         return;
+    // Preserve the link as a single clickable box, including its padding.
+    // An image link participates in the surrounding line just like an image.
+    const bool web = seg.box() && g_core.app().isHtmlDocument();
+    const bool picture = web && look == L_LINK && (isImageOnly(t, "img") || isImageOnly(t, "picture"));
+    const bool control = look == L_LINK && (layout.inlineBox || layout.decorated || picture);
+    const bool atomic = web && (inlineOnly || !layout.positioned) && (control || layout.positioned);
+    const bool simple = atomic && (picture || !hasBlockOrAtom(t.cstart, t.cend));
+    if (simple && layout.floated && !inlineOnly) {
+        seg.flush();
+        linkAtom(t, s, seg.box(), seg.ctx());
+        auto* box = lv_obj_get_child(seg.box(), -1);
+        lv_obj_add_flag(box, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_align(box, LV_ALIGN_TOP_RIGHT, 0, 0);
+        return;
+    }
+    if (simple) {
+        seg.atom(t);
+        seg.items().back().st = s;
+        return;
+    }
     const bool canSplit = !inlineOnly && seg.box();
     const bool box = canSplit && (layout.block || layout.positioned || hasBlockOrAtom(t.cstart, t.cend));
     if (box) {
@@ -2200,7 +2295,7 @@ void inlineTag(const TagRef& t, const TagInfo* ti, Seg& seg, const Style& st, bo
 
 // rel="stylesheet": one of the words of rel. "alternate stylesheet" is off until chosen, as in a
 // browser
-bool linksStylesheet(std::string_view rel) {
+bool stylesheetTokens(std::string_view rel) {
     bool sheet = false;
     bool alternate = false;
     size_t i = 0;
@@ -2455,7 +2550,9 @@ void legendOnBorder(lv_obj_t* fs, lv_obj_t* legend) {
     if (is(n, "blockquote") || is(n, "figure")) {
         lv_obj_set_style_margin_left(b, kBlockIndent, LV_PART_MAIN);
         lv_obj_set_style_margin_right(b, kBlockIndent, LV_PART_MAIN);
-        if (is(n, "blockquote")) lv_obj_set_style_text_color(b, lv_color_hex(kH2), LV_PART_MAIN);
+        const bool dim = is(n, "blockquote") && !g_core.app().isHtmlDocument();
+        if (dim)
+            lv_obj_set_style_text_color(b, lv_color_hex(kH2), LV_PART_MAIN);
     } else if (is(n, "dd")) {  // on the side its lines start
         if (rtlIn(t, box)) lv_obj_set_style_margin_right(b, kBlockIndent, LV_PART_MAIN);
         else lv_obj_set_style_margin_left(b, kBlockIndent, LV_PART_MAIN);
@@ -2627,6 +2724,52 @@ struct ListEntry {
     return entries;
 }
 
+// Inline and floated list items form a line without list markers.
+// The normal full-width anonymous line inside each item would otherwise
+// take the whole row. Size it from the words and controls it contains.
+void shrinkLine(lv_obj_t* box) {
+    for (uint32_t i = 0; i < lv_obj_get_child_count(box); ++i) {
+        auto* child = lv_obj_get_child(box, i);
+        if (lv_obj_get_style_width(child, 0) != lv_pct(100))
+            continue;
+        lv_obj_set_width(child, LV_SIZE_CONTENT);
+#if LV_USE_SPAN
+        if (lv_obj_check_type(child, &lv_spangroup_class))
+            lv_spangroup_set_mode(child, LV_SPAN_MODE_EXPAND);
+#endif
+        shrinkLine(child);
+    }
+}
+
+[[gnu::noinline]] bool inlineItem(const TagRef& li, lv_obj_t* lb, const Ctx& ctx) {
+    bool floated = false, right = false, line = false, hidden = false;
+    for (const auto& d : textDecls(li)) {
+        if (d.name == "float") {
+            right = sameNoCase(d.value, "right");
+            floated = right || sameNoCase(d.value, "left");
+        } else if (d.name == "display") {
+            line = sameNoCase(d.value, "inline") || sameNoCase(d.value, "inline-block");
+            hidden = sameNoCase(d.value, "none");
+        }
+    }
+    const auto flow = lv_obj_get_style_flex_flow(lb, 0);
+    const bool row = flow == LV_FLEX_FLOW_ROW || flow == LV_FLEX_FLOW_ROW_WRAP;
+    if (hidden || (!floated && !line && !row))
+        return false;
+    if (!row)
+        lv_obj_set_flex_flow(lb, LV_FLEX_FLOW_ROW_WRAP);
+    auto* item = newBox(lb);
+    lv_obj_set_width(item, LV_SIZE_CONTENT);
+    applyGlobal(li, item);
+    renderInto(li, item, ctx);
+    shrinkLine(item);
+    if (right) {
+        lv_obj_set_flex_grow(item, 1);
+        lv_obj_set_flex_align(item, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START);
+    }
+    return true;
+}
+
 [[gnu::noinline]] void listElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     lv_obj_t* lb = listBox(t, box);
     const P::Array<ListEntry> entries = listEntries(t, ctx);
@@ -2640,7 +2783,9 @@ struct ListEntry {
             noteBlock(e.tag, lb, from, inside);
             continue;
         }
-        listItem(e.tag, lb, ctx, e.marker);
+        const bool horizontal = g_core.app().isHtmlDocument() && inlineItem(e.tag, lb, inside);
+        if (!horizontal)
+            listItem(e.tag, lb, ctx, e.marker);
     }
     collapse(lb);
 }
@@ -2660,7 +2805,47 @@ struct ListEntry {
 
 // Resolve an image's containing width before the inline row has a layout.
 // A fluid clamp may combine a constant and a viewport-relative term.
-bool imageLength(std::string_view value, int basis, int32_t& result) {
+bool imageLength(std::string_view value, int basis, int32_t& result, int depth = 0) {
+    if (depth > 4)
+        return false;
+    if (value.substr(0, 4) == "min(" && value.back() == ')') {
+        int32_t limit = INT32_MAX;
+        const auto parts = UI::cssList(value.substr(4, value.size() - 5));
+        for (const auto& part : parts) {
+            int32_t px = 0;
+            if (!imageLength(part, basis, px, depth + 1))
+                return false;
+            limit = std::min(limit, px);
+        }
+        result = limit;
+        return !parts.empty();
+    }
+    // A responsive length scaled by a unitless aspect ratio.
+    const bool calc = value.substr(0, 5) == "calc(" && value.back() == ')';
+    if (calc) {
+        const auto parts = UI::cssParts(value.substr(5, value.size() - 6));
+        int32_t px = 0;
+        const bool product = parts.size() == 3 && parts[1] == "*" &&
+                             imageLength(parts[0], basis, px, depth + 1);
+        if (!product)
+            return false;
+        size_t i = 0;
+        float a = 0, b = 1;
+        const auto ratio = parts[2];
+        if (!UI::cssNumber(ratio, i, a))
+            return false;
+        const bool divisor = i < ratio.size() && ratio[i] == '/';
+        if (divisor) {
+            ++i;
+            if (!UI::cssNumber(ratio, i, b) || b == 0)
+                return false;
+        }
+        const float width = px * a / b;
+        const bool valid = i == ratio.size() && width >= 0 && width <= 4096;
+        if (valid)
+            result = static_cast<int32_t>(width + 0.5f);
+        return valid;
+    }
     if (UI::cssCoord(value, 16, basis, result))
         return true;
     if (value.substr(0, 6) != "clamp(" || value.back() != ')')
@@ -2723,8 +2908,15 @@ bool imageLength(std::string_view value, int basis, int32_t& result) {
     if (w.empty()) w = attr(t, "w");
     if (h.empty()) h = attr(t, "h");
     int32_t maxWidth = 0;
+    bool cover = false, top = false;
     int container = 0;
     for (const auto& decl : textDecls(t)) {
+        if (decl.name == "object-fit")
+            cover = decl.value == "cover";
+        if (decl.name == "object-position") {
+            const auto parts = UI::cssParts(decl.value);
+            top = !parts.empty() && (parts.back() == "0" || parts.back() == "0%" || parts.back() == "top");
+        }
         const bool limit = decl.name == "max-width" || decl.name == "max-inline-size";
         const bool width = decl.name == "width" || decl.name == "inline-size" || limit;
         const bool height = decl.name == "height" || decl.name == "block-size";
@@ -2746,6 +2938,14 @@ bool imageLength(std::string_view value, int basis, int32_t& result) {
         else if (imageLength(decl.value, basis, px) && px > 0)
             value = std::to_string(std::min<int32_t>(px, 4096)).c_str();
     }
+    // Resolve the constrained viewport before SVG rasterisation. Shrinking
+    // an already letterboxed canvas squashes its contents.
+    int32_t pixels = 0;
+    const bool cap = maxWidth > 0 && !h.empty() && UI::cssLength(w, 16, pixels) && pixels > maxWidth;
+    if (cap)
+        w = std::to_string(maxWidth).c_str();
+    if (cover)
+        a += top ? " fit=\"cover-top\"" : " fit=\"cover\"";
     if (!w.empty()) a += " w=\"" + w + "\"";
     if (!h.empty()) a += " h=\"" + h + "\"";
     if (!oc.empty()) a += " onclick=\"" + oc + "\"";
@@ -3389,7 +3589,16 @@ void placeholder(const TagRef& t, lv_obj_t* box) {
 [[gnu::noinline]] void fallbackElement(const TagRef& t, lv_obj_t* box, const Ctx& ctx) {
     if (is(t.name, "svg") && t.cstart && t.cend > t.cstart) {
         const std::string_view content(t.cstart, size_t(t.cend - t.cstart));
-        if (auto* image = UI::Svg::create(box, rawAttrs(t), content)) {
+        int32_t width = 0;
+        for (const auto& d : textDecls(t)) {
+            const bool responsive = d.name == "width" && d.value.find('%') != P::String::npos;
+            int32_t px = 0;
+            const bool valid = responsive && imageLength(d.value, imageBasis(), px) && px > 0 && px <= 4096;
+            if (valid)
+                width = px;
+        }
+        auto* image = UI::Svg::create(box, rawAttrs(t), content, width);
+        if (image) {
             applyGlobal(t, image);
             return;
         }
@@ -3459,9 +3668,45 @@ void thElement(const TagRef& t, lv_obj_t* parent) {
     }
 }
 
+// Render the contents once. An image is already a box, a text link
+// gets a content-sized label so CSS sizes and backgrounds apply to it.
+[[gnu::noinline]] void linkAtom(const TagRef& t, const Style& s, lv_obj_t* parent, const Ctx& ctx) {
+    Seg inner(parent, ctx);
+    {
+        Inside in(t);
+        walk(t.cstart, t.cend, inner, s, true);
+    }
+    auto& parts = inner.items();
+    if (!parts.empty() && parts[0].type == Seg::Item::ATOM) {
+        const auto& child = parts[0].atom;
+        if (is(child.name, "img") || is(child.name, "picture")) {
+            const auto before = lv_obj_get_child_count(parent);
+            Inside in(t);
+            renderAtom(child, parent);
+            if (before < lv_obj_get_child_count(parent))
+                makeClickable(lv_obj_get_child(parent, -1), s.href, s.onclick);
+            return;
+        }
+    }
+    P::String text;
+    for (const auto& part : parts)
+        text += part.text;
+    while (!text.empty() && text.back() == ' ')
+        text.pop_back();
+    auto* label = lv_label_create(parent);
+    lv_label_set_text(label, text.c_str());
+    if (s.color != kInherit)
+        lv_obj_set_style_text_color(label, lv_color_hex(s.color), 0);
+    applyGlobal(t, label);
+    if (lv_obj_has_flag(label, LV_OBJ_FLAG_IGNORE_LAYOUT))
+        lv_obj_add_flag(label, LV_OBJ_FLAG_FLOATING);
+    makeClickable(label, s.href, s.onclick);
+}
+
 void renderAtom(const TagRef& t, lv_obj_t* parent) {
     const char* n = t.name.c_str();
     BrowserSized sized;
+    const bool svgLabel = is(n, "label") && g_core.app().isHtmlDocument() && isImageOnly(t, "svg");
     if (is(n, "img"))
         imgElement(t, parent);
     else if (is(n, "picture"))
@@ -3470,7 +3715,12 @@ void renderAtom(const TagRef& t, lv_obj_t* parent) {
     else if (is(n, "textarea")) textareaElement(t, parent);
     else if (is(n, "progress")) barElement(t, parent, false);
     else if (is(n, "meter")) barElement(t, parent, true);
-    else delegate(t, parent);
+    else if (svgLabel) {
+        auto* box = plainObj(parent);
+        lv_obj_set_size(box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        applyGlobal(t, box);
+        renderInto(t, box, Ctx{});
+    } else delegate(t, parent);
 }
 
 // The cases of renderBlock with a segment or a tag of their own: functions of their own, so that
@@ -3563,6 +3813,10 @@ void setTextColor(lv_obj_t* host, uint32_t rgb, uint8_t opa) {
     lv_obj_set_style_text_color(it->second, lv_color_hex(rgb), LV_PART_MAIN);
     if (opa < LV_OPA_COVER)
         lv_obj_set_style_text_opa(it->second, opa, LV_PART_MAIN);
+}
+
+bool linksStylesheet(std::string_view rel) {
+    return stylesheetTokens(rel);
 }
 
 void linkStylesheet(std::string_view rel, std::string_view href, std::string_view media, bool disabled) {
@@ -4238,11 +4492,16 @@ void makeFlow(lv_obj_t* container) {
 void renderContent(const char* html, size_t len, lv_obj_t* container, bool inheritText) {
     if (!inheritText)
         textDefaults(container);
-    fillWidth(container);
+    const bool intrinsic = inheritText && g_core.app().isHtmlDocument() &&
+                           lv_obj_get_style_width(container, 0) == LV_SIZE_CONTENT;
+    if (!intrinsic)
+        fillWidth(container);
     if (!s_flow.count(container)) track(container);
     Seg seg(container, Ctx{false, listDepthOf(container)});
     walk(html, html + len, seg, plainStyle(), false);
     seg.flush();
+    if (intrinsic)
+        shrinkLine(container);
     // As in renderInto, the caller is still building the enclosing block.
     // Writing its used margin now would make noteBlock read it back as CSS.
     collapse(container);

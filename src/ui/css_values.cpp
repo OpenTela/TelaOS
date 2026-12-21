@@ -270,6 +270,10 @@ bool cssLength(std::string_view text, float em, int32_t& px) {
     float out = 0;
     if (unit.empty() || equalsNoCase(unit, "px")) out = v;
     else if (equalsNoCase(unit, "em")) out = v * em;
+    else if (equalsNoCase(unit, "ex"))
+        out = v * em * 0.5f;
+    else if (equalsNoCase(unit, "pt"))
+        out = v * (96.f / 72.f);
     else if (equalsNoCase(unit, "rem")) out = v * kCssRemPx;
     else if (equalsNoCase(unit, "vw"))
         out = v * WebView::width() / 100.0f;

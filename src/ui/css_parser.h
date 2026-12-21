@@ -132,6 +132,7 @@ enum class Pseudo : uint8_t { None, Placeholder };
 
 // The rare parts of a compound, kept apart: most compounds (.x, p) have none of them
 struct CompoundExtra {
+    P::String language;  // :lang() uses the closest explicit language
     P::Array<NthTest> nths;         // :first-child, :nth-child()...
     P::Array<Logical> logic;        // :not(), :is(), :where()
     uint32_t logicSpecificity = 0;  // what those add: the most specific of each list (:where() adds none)
@@ -143,6 +144,7 @@ struct Compound {     // button.primary#ok[type]
     P::Array<P::String> classes;
     P::Array<AttrTest> attrs;
     P::Ptr<CompoundExtra> extra;    // nullptr when it has no place tests and no :not() / :is()
+    bool target = false;
     bool root = false;    // :root
     uint16_t states = 0;  // :active, :focus, :checked, :disabled, :hover as LV_STATE_* bits
     Pseudo pseudo = Pseudo::None;   // ::placeholder; only the last compound has one
@@ -229,6 +231,7 @@ public:
     // Debug: dump all rules
     void dump() const;
 
+    P::String fragment;
     uint32_t documentLink() const { return m_link; }
 
     // Singleton for global styles

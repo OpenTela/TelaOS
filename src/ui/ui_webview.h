@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/ui_svg.h"
 
 #include <lvgl.h>
 #include "utils/psram_alloc.h"
@@ -50,7 +51,7 @@ bool bridgeAllowed();
 bool localAllowed(std::string_view url);
 const P::String* script(std::string_view href);
 const P::String* stylesheet(std::string_view href);
-lv_obj_t* webImage(lv_obj_t* parent, const P::String& src, const P::String& alt, int32_t& w, int32_t& h);
+lv_obj_t* webImage(lv_obj_t* parent, const P::String& src, const P::String& alt, int32_t& w, int32_t& h, Svg::Fit fit);
 bool follow(std::string_view href);
 bool navigate(Command command);
 P::String location();

@@ -54,7 +54,7 @@ struct Widget {
     bool ignoreLayout = false;
     bool floating = false;
     bool user1 = false;
-    bool user2 = false, user3 = false;
+    bool user2 = false, user3 = false, user4 = false;
     bool clickable = false;
 
     // Text (CSS text-decoration, letter-spacing, line-height, white-space, text-overflow)

@@ -185,7 +185,7 @@ struct Download {
             if (reader.next(tag) != TagReader::Step::Tag)
                 continue;
             const bool js = tag.name == "script";
-            const bool css = tag.name == "link" && tag.attrs.get("rel") == "stylesheet";
+            const bool css = tag.name == "link" && HtmlFlow::linksStylesheet(tag.attrs.get("rel"));
             if (js || tag.name == "style" || tag.name == "svg")
                 reader.content(tag);
             const bool picture = tag.name == "picture";
@@ -267,6 +267,7 @@ struct ImageSlot {
     lv_obj_t* box;
     int32_t w, h;
     P::String alt;
+    Svg::Fit fit;
     bool drawn = false;
 
     static void removed(lv_event_t* event) {
@@ -608,7 +609,7 @@ static void traceImage(const Resource& resource, const char* state) {
 }
 
 #ifndef LVGL_MOCK_ENABLED
-static lv_obj_t* decodeImage(Resource& item, lv_obj_t* parent, int32_t& w, int32_t& h) {
+static lv_obj_t* decodeImage(Resource& item, lv_obj_t* parent, int32_t& w, int32_t& h, Svg::Fit fit) {
     auto& data = item.bytes;
     lv_obj_t* img = nullptr;
     const char* reason = item.failure ? item.failure : "empty";
@@ -624,7 +625,7 @@ static lv_obj_t* decodeImage(Resource& item, lv_obj_t* parent, int32_t& w, int32
         img = Jpeg::create(parent, data, w, h);
         reason = "jpeg-decode";
     } else if (!data.empty() && data.find("<svg") != data.npos) {
-        img = Svg::document(parent, data, w, h);
+        img = Svg::document(parent, data, w, h, fit);
         reason = data.size() > Svg::maxDocumentBytes ? "svg-size" : "svg-render";
     } else if (!data.empty()) {
         reason = data[0] == '\x89' ? "png-header" : "format";
@@ -639,7 +640,7 @@ static lv_obj_t* decodeImage(Resource& item, lv_obj_t* parent, int32_t& w, int32
 }
 #endif
 
-lv_obj_t* webImage(lv_obj_t* parent, const P::String& src, const P::String& alt, int32_t& w, int32_t& h) {
+lv_obj_t* webImage(lv_obj_t* parent, const P::String& src, const P::String& alt, int32_t& w, int32_t& h, Svg::Fit fit) {
 #ifndef LVGL_MOCK_ENABLED
     auto* item = findResource(src, Kind::Image);
     if (!item) {
@@ -649,7 +650,7 @@ lv_obj_t* webImage(lv_obj_t* parent, const P::String& src, const P::String& alt,
         return nullptr;
     }
     if (!item->deferred)
-        return decodeImage(*item, parent, w, h);
+        return decodeImage(*item, parent, w, h, fit);
     auto& slots = byFrame(g_core.app().viewport)->document->slots;
     if (slots.size() >= maxReferences)
         return nullptr;
@@ -661,7 +662,7 @@ lv_obj_t* webImage(lv_obj_t* parent, const P::String& src, const P::String& alt,
     lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(box, w > 0 ? w : 32, h > 0 ? h : 32);
-    *slot = {item, box, w, h, alt};
+    *slot = {item, box, w, h, alt, fit};
     lv_obj_add_event_cb(box, ImageSlot::removed, LV_EVENT_DELETE, slot.get());
     slots.push_back(std::move(slot));
     traceImage(*item, "deferred");
@@ -735,7 +736,7 @@ void Document::updateImages(const Page& page) {
             transfer.reset();
         }
         int32_t w = slot->w, h = slot->h;
-        auto* child = decodeImage(item, box, w, h);
+        auto* child = decodeImage(item, box, w, h, slot->fit);
         if (!child) {
             child = lv_label_create(box);
             lv_label_set_text(child, slot->alt.c_str());
@@ -754,6 +755,7 @@ bool follow(std::string_view href) {
     if (!view || href.empty() || href.size() > maxUrl)
         return false;
     if (href.front() == '#') {
+        Dom::targetFragment(href.substr(1));
         anchor(href.substr(1));
         return true;
     }
@@ -883,6 +885,9 @@ void View::render(const Page& entry, const P::String& html) {
     lv_obj_set_size(page, lv_pct(100), lv_pct(100));
     lv_obj_update_layout(frame);
     Dom::begin();
+    const auto hash = entry.url.find('#');
+    if (hash != entry.url.npos)
+        Css::instance().fragment = entry.url.substr(hash + 1);
     HtmlFlow::renderDocument(html.c_str(), page);
     Dom::end();
     app.applyZIndex();
@@ -904,7 +909,6 @@ void View::render(const Page& entry, const P::String& html) {
     }
 #endif
     lv_obj_update_layout(page);
-    const auto hash = entry.url.find('#');
     if (entry.scroll)
         lv_obj_scroll_to_y(page, entry.scroll, LV_ANIM_OFF);
     else if (hash != entry.url.npos)

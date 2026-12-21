@@ -345,13 +345,23 @@ P::Array<std::string_view> selectorList(std::string_view s) {
 
 bool parseSelector(std::string_view s, Selector& out);
 
-// The argument of :not(), :is(), :where(): selectors that read and that LVGL can match. A state
-// (:checked) or a pseudo-element inside them is not: LVGL has no style for "not pressed"
+// An initial checked state can be read from markup even when the subject
+// of the selector is another element. Keep live states on the widget itself.
+void initialState(Compound& c) {
+    if (c.states != LV_STATE_CHECKED)
+        return;
+    c.states = 0;
+    --c.pseudos;
+    c.attrs.push_back(AttrTest{"checked", ""});
+}
+
 bool logicalList(std::string_view arg, bool forgiving, Logical& l, uint32_t& specificity) {
     specificity = 0;
     for (std::string_view item : selectorList(arg)) {
         Selector one;
         bool ok = parseSelector(item, one);
+        if (ok)
+            initialState(one.parts.back());
         for (const Compound& c : one.parts) ok = ok && !c.states && c.pseudo == Pseudo::None;
         if (!ok) {
             if (!forgiving) return false;  // :not() is not forgiving: one that does not read, and it is out
@@ -423,6 +433,17 @@ bool parseCompound(std::string_view s, size_t& i, Compound& c) {
             const bool logical = equalsNoCase(pc, "not") || equalsNoCase(pc, "is") || equalsNoCase(pc, "where");
             if (equalsNoCase(pc, "root")) {
                 c.root = true;
+            } else if (j < n && s[j] == '(' && equalsNoCase(pc, "lang")) {
+                const auto close = closingParen(s, j);
+                if (close == std::string_view::npos)
+                    return false;
+                const auto lang = trimmed(s.substr(j + 1, close - j - 1));
+                if (lang.empty())
+                    return false;
+                extraOf(c).language = lowered(lang);
+                j = close + 1;
+            } else if (equalsNoCase(pc, "target")) {
+                c.target = true;
             } else if (pseudoState(pc, state)) {
                 c.states = static_cast<uint16_t>(c.states | state);
             } else if (j < n && s[j] == '(' && nthFunction(pc, t)) {
@@ -487,6 +508,7 @@ bool parseSelector(std::string_view s, Selector& out) {
         out.combinators += comb;
     }
     for (size_t k = 0; k + 1 < out.parts.size(); ++k) {
+        initialState(out.parts[k]);
         if (out.parts[k].states) return false;  // button:active label: an ancestor's state is not an LVGL style
         if (out.parts[k].pseudo != Pseudo::None) return false;  // a pseudo-element ends the selector
     }
@@ -624,6 +646,9 @@ bool matchPart(const Selector& s, int part, const CssElement& el, int parent, co
 
 // el, a child of anc[parent] (-1: no parent known)
 bool matchCompound(const Compound& c, const CssElement& el, int parent, const P::Array<CssElement>& anc) {
+    const bool other = c.target && (el.id.empty() || el.id != std::string_view(Css::instance().fragment));
+    if (other)
+        return false;
     if (c.root && !el.root) return false;  // :root; the root itself (tag html) also takes html {} and * {}
     if (!c.tag.empty() && el.tag != std::string_view(c.tag)) return false;
     if (!c.id.empty() && el.id != std::string_view(c.id)) return false;
@@ -640,6 +665,17 @@ bool matchCompound(const Compound& c, const CssElement& el, int parent, const P:
         }
     }
     if (!c.extra) return true;
+    if (!c.extra->language.empty()) {
+        std::string_view lang;
+        bool found = Css::findAttr(el.attrs, "lang", lang);
+        for (int i = parent; !found && i >= 0; --i)
+            found = Css::findAttr(anc[i].attrs, "lang", lang);
+        const auto n = c.extra->language.size();
+        const bool matches = found && equalsNoCase(lang.substr(0, n), c.extra->language) &&
+                             (lang.size() == n || lang[n] == '-');
+        if (!matches)
+            return false;
+    }
     if (!c.extra->nths.empty() && !matchPlace(c, el, parent, anc)) return false;
     for (const Logical& l : c.extra->logic) {  // :not(), :is(), :where(): the list where el stands
         bool any = false;
@@ -1024,7 +1060,8 @@ bool backgroundColor(const P::String& name, std::string_view value, CssColor& c)
     for (std::string_view p : cssParts(value)) {
         if (cssColor(p, c)) return true;
     }
-    if (equalsNoCase(trimmed(value), "none")) {
+    const bool clear = equalsNoCase(trimmed(value), "none") || value.find("url(") != std::string_view::npos;
+    if (clear) {
         c = CssColor{0x000000, 0};
         return true;
     }
@@ -1062,6 +1099,7 @@ Css& Css::instance() {
 }
 
 void Css::clear() {
+    fragment.clear();
     m_rules.clear();
     m_nextOrder = 0;
     m_dark = false;
@@ -1199,12 +1237,20 @@ void Css::parse(std::string_view css) {
         }
         const size_t blockLen = braceCount == 0 ? pos - propsStart - 1 : pos - propsStart;
         if (!selector.empty() && selector[0] == '@') {
-            // @media: its rules count where they stand when the screen fits the query; @keyframes,
-            // @supports and the others are left out
+            // Evaluate simple selector support with the same parser as a rule.
             const std::string_view at(selector);
+            const bool supports = at.size() > 9 && equalsNoCase(at.substr(0, 9), "@supports");
             if (at.size() >= 6 && equalsNoCase(at.substr(0, 6), "@media") && (at.size() == 6 || !isNameChar(at[6])) &&
                 cssMediaMatches(at.substr(6))) {
                 parse(css.substr(propsStart, blockLen));
+            } else if (supports) {
+                const auto query = trimmed(at.substr(9));
+                const bool selectorQuery = query.size() > 10 && equalsNoCase(query.substr(0, 9), "selector(") &&
+                                           query.back() == ')';
+                Selector test;
+                const bool supported = selectorQuery && parseSelector(query.substr(9, query.size() - 10), test);
+                if (supported)
+                    parse(css.substr(propsStart, blockLen));
             }
             continue;
         }
@@ -1525,6 +1571,7 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
     int style = 0;   // font-style, or the style of font: italic 16px
     CssLayout layout = base ? defaultLayout(o, el) : CssLayout::Native;
     bool blockTable = false;
+    bool tableRow = false, tableItem = false, inlineDiv = false, floatRight = false;
     bool cell = base && htmlCell(el);
     for (const CssDecl& d : decls) {
         if (!base) break;
@@ -1539,6 +1586,9 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
                 lv_obj_add_flag(o, HtmlFlow::kInlineCell);
             cell = cell && equalsNoCase(d.value, "table-cell");
             const bool flex = equalsNoCase(d.value, "flex") || equalsNoCase(d.value, "inline-flex");
+            inlineDiv = el.tag == "div" && equalsNoCase(d.value, "inline-block");
+            tableRow = el.tag == "div" && equalsNoCase(d.value, "table");
+            tableItem = equalsNoCase(d.value, "table-cell") && !htmlCell(el);
             blockTable = el.tag == "table" && layout == CssLayout::Block && equalsNoCase(d.value, "block");
             if (flex)
                 layout = CssLayout::Flex;
@@ -1582,8 +1632,20 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
             if (opacityValue(value, opa)) lv_obj_set_style_opa(o, opa, sel);
         } else if (!base) {
             continue;  // the rest is the layout and the text flow of the element itself
+        } else if (name == "vertical-align" && cell) {
+            if (equalsNoCase(value, "top"))
+                lv_obj_set_style_flex_main_place(o, LV_FLEX_ALIGN_START, 0);
+            else if (equalsNoCase(value, "bottom"))
+                lv_obj_set_style_flex_main_place(o, LV_FLEX_ALIGN_END, 0);
+        } else if (name == "float") {
+            floatRight = equalsNoCase(value, "right");
         } else if (name == "z-index") {
-            g_core.app().setZIndex(o, atoi(d.value.c_str()));
+            // Reordering a normal flex child also moves its layout slot.
+            const bool outside = std::any_of(decls.begin(), decls.end(), [](const CssDecl& p) {
+                return p.name == "position" && (equalsNoCase(p.value, "absolute") || equalsNoCase(p.value, "fixed"));
+            });
+            if (outside || !g_core.app().isHtmlDocument())
+                g_core.app().setZIndex(o, atoi(d.value.c_str()));
         } else if (name == "box-sizing") {
             boxSizing = value;
         } else if (name == "padding") {  // top right bottom left; a missing side takes the opposite one
@@ -1636,7 +1698,7 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
             deferredTextValign.assign(value.data(), value.size());
         }
     }
-    applyCssBox(o, decls, em, state, cell);
+    applyCssBox(o, decls, em, state, cell, el.tag == "body");
     if (base)
         applySizes(o, el, decls, em, boxSizing);
     // display:block fills the line but its anonymous inner table still sizes to its cells.
@@ -1645,6 +1707,35 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
         lv_obj_set_style_min_width(o, lv_pct(100), 0);
     if (base)
         applyCssLayout(o, decls, em, layout);
+    const bool floated = floatRight && g_core.app().isHtmlDocument() && el.tag != "li";
+    if (floated) {
+        lv_obj_add_flag(o, HtmlFlow::kFloatRight);
+        lv_obj_add_flag(o, HtmlFlow::kAutoLeft);
+        lv_obj_clear_flag(o, HtmlFlow::kAutoRight);
+    }
+    const bool inlineCell = inlineDiv && g_core.app().isHtmlDocument() && lv_obj_get_parent(o) &&
+                            lv_obj_get_style_flex_grow(lv_obj_get_parent(o), 0) > 0;
+    if (inlineCell) {
+        auto* p = lv_obj_get_parent(o);
+        lv_obj_set_flex_flow(p, LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_flex_align(p, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_width(o, LV_SIZE_CONTENT);
+    }
+    if (tableRow && g_core.app().isHtmlDocument()) {
+        lv_obj_set_flex_flow(o, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    }
+    if (tableItem && g_core.app().isHtmlDocument()) {
+        auto* p = lv_obj_get_parent(o);
+        const bool row = p && lv_obj_get_style_flex_flow(p, 0) == LV_FLEX_FLOW_ROW;
+        if (row) {
+            lv_obj_set_flex_grow(o, 1);
+            // Margins do not apply to a table cell, including the default
+            // paragraph margins supplied later by the HTML flow.
+            lv_obj_set_style_margin_top(o, 0, 0);
+            lv_obj_set_style_margin_bottom(o, 0, 0);
+        }
+    }
     applyCssText(o, decls, em, state);       // text-decoration, letter-spacing, line-height, one line
     applyCssTransform(o, decls, em, state);  // translate, scale, rotate
     if (!base) return;

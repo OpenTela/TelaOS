@@ -8,6 +8,7 @@
 #include "ui/css_box.h"
 #include "ui/ui_html_flow.h"
 #include "ui/css_values.h"
+#include "ui/ui_webview.h"
 
 #include <algorithm>
 #include <array>
@@ -287,12 +288,12 @@ void horizontal(lv_obj_t* o, int32_t value, bool left) {
 }
 
 int32_t vertical(int32_t value) { return value == kAuto ? 0 : value; }
-bool marginValue(std::string_view p, float em, int32_t& v) {
+bool marginValue(std::string_view p, float em, int32_t& v, bool body) {
     if (equalsNoCase(trimmed(p), "auto")) {
         v = kAuto;
         return true;
     }
-    return cssLength(p, em, v);
+    return body ? cssCoord(p, em, WebView::width(), v) : cssLength(p, em, v);
 }
 
 // ============ box-shadow ============
@@ -483,7 +484,7 @@ void letOverflow(lv_obj_t* o, bool visible) {
     lv_obj_refresh_ext_draw_size(o);
 }
 
-void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t state, bool tableCell) {
+void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t state, bool tableCell, bool body) {
     if (!o) return;
     const bool base = state == 0;
     const lv_style_selector_t sel = LV_PART_MAIN | state;
@@ -509,23 +510,24 @@ void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t
             continue;  // border-spacing separates table cells
         } else if (name == "margin") {
             std::array<int32_t, 4> m{};
-            if (fourSides(value, m, [em](std::string_view p, int32_t& x) { return marginValue(p, em, x); })) {
+            const auto length = [em, body](std::string_view p, int32_t& x) { return marginValue(p, em, x, body); };
+            if (fourSides(value, m, length)) {
                 lv_obj_set_style_margin_top(o, vertical(m[0]), 0);
                 horizontal(o, m[1], false);
                 lv_obj_set_style_margin_bottom(o, vertical(m[2]), 0);
                 horizontal(o, m[3], true);
             }
         } else if (name == "margin-top") {
-            if (marginValue(value, em, v))
+            if (marginValue(value, em, v, body))
                 lv_obj_set_style_margin_top(o, vertical(v), 0);
         } else if (name == "margin-right") {
-            if (marginValue(value, em, v))
+            if (marginValue(value, em, v, body))
                 horizontal(o, v, false);
         } else if (name == "margin-bottom") {
-            if (marginValue(value, em, v))
+            if (marginValue(value, em, v, body))
                 lv_obj_set_style_margin_bottom(o, vertical(v), 0);
         } else if (name == "margin-left") {
-            if (marginValue(value, em, v))
+            if (marginValue(value, em, v, body))
                 horizontal(o, v, true);
         } else if (name == "box-shadow") {
             if (shadowValue(value, em, shadow)) hasShadow = true;

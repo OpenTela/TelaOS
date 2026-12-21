@@ -1003,6 +1003,19 @@ bool isAncestor(uint32_t i, uint32_t p) {
 
 // ============ Recording ============
 
+void targetFragment(std::string_view id) {
+    auto& fragment = Css::instance().fragment;
+    if (id == std::string_view(fragment))
+        return;
+    const Node old = fragment.empty() ? 0 : getElementById(fragment);
+    const Node next = id.empty() ? 0 : getElementById(id);
+    fragment.assign(id.data(), id.size());
+    if (old)
+        restyleFrom(old, true);
+    if (next)
+        restyleFrom(next, true);
+}
+
 void begin() {
     clear();
     buildingDocument = true;

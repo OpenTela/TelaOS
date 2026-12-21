@@ -192,6 +192,129 @@ bool positionValue(std::string_view v, Position& p) {
     return true;
 }
 
+// Explicit two-column grids can use a wrapping flex row. Keep track
+// sizing on the container, so a resize always starts from its inner width.
+#ifndef LVGL_MOCK_ENABLED
+struct Tracks {
+    float fraction;
+    int32_t minimum, gap;
+    lv_obj_t* first;
+    lv_obj_t* second;
+};
+
+bool fraction(std::string_view value, float& f) {
+    size_t i = 0;
+    return cssNumber(value, i, f) && f > 0 && f <= 1000 && value.substr(i) == "fr";
+}
+
+bool twoColumns(std::string_view value, float em, Tracks& t) {
+    const auto columns = cssParts(value);
+    float a, b;
+    if (columns.size() != 2 || !fraction(columns[0], a))
+        return false;
+    auto last = columns[1];
+    if (last.substr(0, 7) == "minmax(" && last.back() == ')') {
+        const auto bounds = cssList(last.substr(7, last.size() - 8));
+        const bool ok = bounds.size() == 2 && cssLength(bounds[0], em, t.minimum) && t.minimum >= 0;
+        if (!ok)
+            return false;
+        last = trimmed(bounds[1]);
+    }
+    if (!fraction(last, b))
+        return false;
+    t.fraction = b / (a + b);
+    return true;
+}
+
+void gridLayout(lv_event_t* e) {
+    auto* tracks = static_cast<Tracks*>(lv_event_get_user_data(e));
+    if (lv_event_get_code(e) == LV_EVENT_DELETE) {
+        P::Ptr<Tracks> release(tracks);
+        return;
+    }
+    if (lv_event_get_code(e) != LV_EVENT_LAYOUT_CHANGED)
+        return;
+    auto* box = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
+    const auto n = lv_obj_get_child_count(box);
+    const int32_t room = lv_obj_get_content_width(box) - tracks->gap;
+    if (n < 2 || room < tracks->minimum)
+        return;
+    // A row-1 item explicitly assigned to the second column precedes
+    // full-width items in visual order even if it follows them in the DOM.
+    const auto second = std::max(tracks->minimum, int32_t(room * tracks->fraction + 0.5f));
+    if (lv_obj_get_child(box, 0) != tracks->first)
+        return;
+    uint32_t index = 1;
+    while (index < n && lv_obj_get_child(box, index) != tracks->second)
+        ++index;
+    if (index >= n)
+        return;
+    if (index != 1)
+        lv_obj_move_to_index(tracks->second, 1);
+    for (int i = 0; i < 2; ++i) {
+        auto* child = lv_obj_get_child(box, i);
+        const int32_t size = i ? second : room - second;
+        if (lv_obj_get_style_width(child, 0) != size)
+            lv_obj_set_width(child, size);
+    }
+}
+
+Tracks* tracksOf(lv_obj_t* o) {
+    for (uint32_t i = 0; o && i < lv_obj_get_event_count(o); ++i) {
+        auto* event = lv_obj_get_event_dsc(o, i);
+        if (lv_event_dsc_get_cb(event) == gridLayout)
+            return static_cast<Tracks*>(lv_event_dsc_get_user_data(event));
+    }
+    return nullptr;
+}
+
+void grid(lv_obj_t* o, const P::Array<CssDecl>& decls, float em) {
+    bool enabled = false;
+    std::string_view columns, col, row;
+    Tracks t{};
+    for (const auto& d : decls) {
+        if (d.name == "display")
+            enabled = equalsNoCase(d.value, "grid");
+        else if (d.name == "grid-template-columns")
+            columns = d.value;
+        else if (d.name == "column-gap")
+            cssLength(d.value, em, t.gap);
+        else if (d.name == "grid-column")
+            col = d.value;
+        else if (d.name == "grid-row")
+            row = d.value;
+    }
+    if (enabled && twoColumns(columns, em, t)) {
+        auto* old = tracksOf(o);
+        if (old) {
+            old->fraction = t.fraction;
+            old->minimum = t.minimum;
+            old->gap = t.gap;
+        } else {
+            auto data = P::create<Tracks>(t);
+            if (!data)
+                return;
+            lv_obj_add_event_cb(o, gridLayout, LV_EVENT_ALL, data.release());
+        }
+        lv_obj_set_flex_flow(o, LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_style_pad_column(o, t.gap, 0);
+    }
+    auto* parent = col.empty() ? nullptr : tracksOf(lv_obj_get_parent(o));
+    if (!parent)
+        return;
+    lv_obj_set_flex_grow(o, 0);
+    const auto range = [](std::string_view v, char start, char end) {
+        const auto sep = v.find('/');
+        const auto a = trimmed(v.substr(0, sep)), b = trimmed(v.substr(sep + 1));
+        return sep != v.npos && a.size() == 1 && a.front() == start && b.size() == 1 && b.front() == end;
+    };
+    if (range(col, '1', '2'))
+        parent->first = o;
+    if (range(col, '2', '3') && range(row, '1', '2'))
+        parent->second = o;
+}
+#endif
+
 enum Edge { kLeft, kTop, kRight, kBottom };
 constexpr std::array<std::string_view, 4> kEdges{"left", "top", "right", "bottom"};
 
@@ -286,6 +409,13 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
         }
     }
 
+#ifndef LVGL_MOCK_ENABLED
+    const bool gridStyle = std::any_of(decls.begin(), decls.end(), [](const CssDecl& d) {
+        return d.name == "grid-template-columns" || d.name == "grid-column";
+    });
+    if (gridStyle)
+        grid(o, decls, em);
+#endif
     switch (position) {
         case Position::Static:  // TelaOS: left and top place the widget, as x= and y= do
             if (hasEdge[kLeft]) lv_obj_set_x(o, edge[kLeft]);

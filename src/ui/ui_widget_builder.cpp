@@ -1113,6 +1113,20 @@ void create_button(const char *astart, const char *aend, const char *content, lv
         lv_obj_set_style_pad_bottom(btn, 1, LV_PART_MAIN);
         lv_obj_set_style_border_width(btn, 2, LV_PART_MAIN);
         lv_obj_set_style_border_opa(btn, LV_OPA_TRANSP, LV_PART_MAIN);
+        if (g_core.app().isHtmlDocument()) {
+            lv_obj_set_style_bg_color(btn, lv_color_hex(0xefefef), 0);
+            lv_obj_set_style_border_color(btn, lv_color_hex(0x767676), 0);
+            lv_obj_set_style_border_opa(btn, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(btn, 1, 0);
+            lv_obj_set_style_radius(btn, 2, 0);
+            lv_obj_set_style_pad_left(btn, 7, 0);
+            lv_obj_set_style_pad_right(btn, 7, 0);
+            lv_obj_set_style_pad_top(btn, 2, 0);
+            lv_obj_set_style_pad_bottom(btn, 2, 0);
+            lv_obj_set_style_text_color(btn, lv_color_hex(0), 0);
+            if (widget.label.handle)
+                lv_obj_remove_local_style_prop(widget.label.handle, LV_STYLE_TEXT_COLOR, 0);
+        }
         // its text in the button's font, not in the label's own 16px: CSS sizes the button
         if (widget.label.handle && fontSize == 0) {
             lv_obj_remove_local_style_prop(widget.label.handle, LV_STYLE_TEXT_FONT, LV_PART_MAIN);
@@ -1652,7 +1666,7 @@ bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h) {
 }
 #endif
 
-static lv_obj_t* imageFile(lv_obj_t* parent, const P::String& path, int32_t& w, int32_t& h, bool jpeg) {
+static lv_obj_t* imageFile(lv_obj_t* parent, const P::String& path, int32_t& w, int32_t& h, bool jpeg, UI::Svg::Fit fit) {
     const size_t limit = jpeg ? 256 * 1024 : UI::Svg::maxDocumentBytes;
     File file = LittleFS.open(path.c_str(), "r");
     if (!file || file.isDirectory() || file.size() > limit)
@@ -1662,7 +1676,7 @@ static lv_obj_t* imageFile(lv_obj_t* parent, const P::String& path, int32_t& w, 
     const auto count = file.readBytes(bytes.data(), bytes.size());
     if (count != bytes.size())
         return nullptr;
-    return jpeg ? UI::Jpeg::create(parent, bytes, w, h) : UI::Svg::document(parent, bytes, w, h);
+    return jpeg ? UI::Jpeg::create(parent, bytes, w, h) : UI::Svg::document(parent, bytes, w, h, fit);
 }
 
 void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool html) {
@@ -1690,10 +1704,13 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
     const auto ext = html && dot != imgPath.npos ? toLowerCopy(imgPath.substr(dot)) : P::String{};
     const bool jpeg = ext == ".jpg" || ext == ".jpeg";
     const bool customFile = jpeg || ext == ".svg";
+    using UI::Svg::Fit;
+    const auto fitMode = html ? getAttr(astart, aend, "fit") : P::String{};
+    const auto fit = fitMode == "cover-top" ? Fit::CoverTop : fitMode == "cover" ? Fit::Cover : Fit::Contain;
     if (remote) {
-        img = UI::WebView::webImage(parent, src, alt, w, h);
+        img = UI::WebView::webImage(parent, src, alt, w, h, fit);
     } else if (customFile) {
-        img = imageFile(parent, imgPath, w, h, jpeg);
+        img = imageFile(parent, imgPath, w, h, jpeg, fit);
     }
     const bool fallback = remote || customFile || (!img && !alt.empty() && !image_exists(lvglPath));
     if (!img && !fallback) {
