@@ -28,6 +28,7 @@
 #include "ui/ui_coords.h"
 #include "ui/ui_html_internal.h"
 #include "ui/ui_tag_reader.h"
+#include "utils/memory_manager.h"
 #include "ui/xml_utils.h"
 #include "utils/font.h"
 #include "utils/string_utils.h"
@@ -794,9 +795,15 @@ constexpr int kIconPx = 24;  // Google's style sheet sizes the icon classes so
 // simulator's exit the app's objects go after the statics, and their LV_EVENT_DELETE erases them
 // from here
 
-std::unordered_set<lv_obj_t*>& s_flow = *P::create<std::unordered_set<lv_obj_t*>>().release();  // every flow box
+// The containers and their nodes must both use PSRAM.
+using FlowBoxes = std::unordered_set<lv_obj_t*, std::hash<lv_obj_t*>, std::equal_to<lv_obj_t*>, P::Allocator<lv_obj_t*>>;
+template<class T>
+using ObjectMap = std::unordered_map<lv_obj_t*, T, std::hash<lv_obj_t*>, std::equal_to<lv_obj_t*>,
+                                     P::Allocator<std::pair<lv_obj_t* const, T>>>;
+
+FlowBoxes& s_flow = *P::create<FlowBoxes>().release();  // every flow box
 // page/TelaOS container → its implicit flow root
-std::unordered_map<lv_obj_t*, lv_obj_t*>& s_rootOf = *P::create<std::unordered_map<lv_obj_t*, lv_obj_t*>>().release();
+ObjectMap<lv_obj_t*>& s_rootOf = *P::create<ObjectMap<lv_obj_t*>>().release();
 int s_autoId = 0;
 
 // The decimal digits of n: "42", "-7" (std::to_string: the firmware has it already)
@@ -827,7 +834,7 @@ void track(lv_obj_t* box) {
 }
 
 // Element object → the box that holds its content (<li> row → body, <dialog> backdrop → window)
-std::unordered_map<lv_obj_t*, lv_obj_t*>& s_contentOf = *P::create<std::unordered_map<lv_obj_t*, lv_obj_t*>>().release();
+ObjectMap<lv_obj_t*>& s_contentOf = *P::create<ObjectMap<lv_obj_t*>>().release();
 
 void onContentOwnerDelete(lv_event_t* e) { s_contentOf.erase(static_cast<lv_obj_t*>(lv_event_get_user_data(e))); }
 
@@ -995,14 +1002,19 @@ void onActionClick(lv_event_t* e) {
     navigate(a->href.c_str());
 }
 
-void onActionDelete(lv_event_t* e) { delete static_cast<Action*>(lv_event_get_user_data(e)); }
+void onActionDelete(lv_event_t* e) {
+    P::Deleter<Action>{}(static_cast<Action*>(lv_event_get_user_data(e)));
+}
 
 [[gnu::noinline]] void makeClickable(lv_obj_t* o, const P::String& href, const P::String& onclick) {
     if (href.empty() && onclick.empty()) return;
-    auto* a = new Action{href, onclick};
+    // A page can retain hundreds of these pairs, even for short inline strings.
+    auto action = P::create<Action>(Action{href, onclick});
+    if (!action)
+        return;
     lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(o, onActionClick, LV_EVENT_CLICKED, a);
-    lv_obj_add_event_cb(o, onActionDelete, LV_EVENT_DELETE, a);
+    lv_obj_add_event_cb(o, onActionClick, LV_EVENT_CLICKED, action.get());
+    lv_obj_add_event_cb(o, onActionDelete, LV_EVENT_DELETE, action.release());
 }
 
 // ============ Global attributes: id, class, style, dir, hidden, visible, onclick ============
@@ -3028,7 +3040,7 @@ struct Toggle {  // checkbox / radio
     P::String name;  // radio group
     bool radio = false;
 };
-std::unordered_map<lv_obj_t*, Toggle>& s_toggles = *P::create<std::unordered_map<lv_obj_t*, Toggle>>().release();
+ObjectMap<Toggle>& s_toggles = *P::create<ObjectMap<Toggle>>().release();
 
 void onToggleDelete(lv_event_t* e) { s_toggles.erase(static_cast<lv_obj_t*>(lv_event_get_user_data(e))); }
 
@@ -3249,9 +3261,9 @@ void activate(lv_obj_t* target) {
 }
 
 // label -> id of its control
-std::unordered_map<lv_obj_t*, P::String>& s_labelFor = *P::create<std::unordered_map<lv_obj_t*, P::String>>().release();
+ObjectMap<P::String>& s_labelFor = *P::create<ObjectMap<P::String>>().release();
 // label -> the control inside it
-std::unordered_map<lv_obj_t*, lv_obj_t*>& s_labelControl = *P::create<std::unordered_map<lv_obj_t*, lv_obj_t*>>().release();
+ObjectMap<lv_obj_t*>& s_labelControl = *P::create<ObjectMap<lv_obj_t*>>().release();
 
 void onLabelClick(lv_event_t* e) {
     UI::WebView::Scope scope(e);
@@ -4077,6 +4089,8 @@ void renderFragment(std::string_view source, lv_obj_t* box) {
 }
 
 void renderDocument(const char* source, lv_obj_t* page) {
+    // Keep the document's many small LVGL objects off the internal heap.
+    MemoryManager::InPsram documentMemory;
     Document doc;
     readDocument(source, doc);
     const auto canvas = UI::Css::instance().canvas(doc.htmlAttrs, doc.bodyAttrs);

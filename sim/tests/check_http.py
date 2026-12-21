@@ -1,5 +1,6 @@
 """Exercise the real HTTP transport, scripts and WebView against a local origin."""
 import base64
+import json
 import os
 import struct
 from contextlib import ExitStack
@@ -243,6 +244,14 @@ if __name__ == "__main__":
         threading.Thread(target=second.serve_forever, daemon=True).start()
         cleanup.callback(second.shutdown)
         folder = Path(tmp)
+        # Many short links keep both Action objects and flow registry nodes alive.
+        links = ''.join(f'<div><a href="#end">Link {i}</a></div>' for i in range(420))
+        check(folder / "links.html", '<body>' + links + '<div id="end">End</div></body>',
+              "expect @end :h 1..100; tree links")
+        memory = json.loads((folder / "links/links.json").read_text(encoding="utf-8"))["mem"]
+        if memory.get("runtime") != "native":
+            if memory["dram"]["min_free"] < 32000 or any(memory[k]["failed"] for k in ("dram", "psram")):
+                raise AssertionError(memory)
         for name, data in PNGS.items():
             (folder / name).write_bytes(data)
         check(folder / "palette.html", '<html style="color-scheme:light dark"><style>'
