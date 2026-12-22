@@ -1,5 +1,6 @@
 """Capture static HTML once, replay identical pages in Chromium and a real TelaOS WebView."""
 import argparse
+from contextlib import ExitStack
 from collections import Counter
 import concurrent.futures
 import hashlib
@@ -22,6 +23,7 @@ from sim_screens import read_png
 SITES = Path(__file__).with_name("web_sites.txt")
 LIMIT = 256 * 1024
 SIZE = 480
+VIEWPORT = [SIZE, SIZE, 1, "dark"]
 DEFAULT_THRESHOLD = 3
 
 
@@ -206,7 +208,22 @@ def compare(a, b):
             "uniform_tela": first == first[:3]*(w*h), "uniform_chrome": second == second[:3]*(w*h)}
 
 
-def run_site(opts, folder, site, server, profile):
+def capture_reference(browser, url, ref):
+    page = browser.new_page(viewport={"width": SIZE, "height": SIZE}, device_scale_factor=1, color_scheme="dark")
+    try:
+        response = page.goto(url, timeout=20000)
+        if not response or not response.ok or page.url != url:
+            raise ValueError("Chromium failed to load snapshot")
+        actual = page.evaluate("""[innerWidth, innerHeight, devicePixelRatio,
+            matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light']""")
+        if actual != VIEWPORT:
+            raise ValueError(f"unexpected Chromium viewport {actual}")
+        page.screenshot(path=ref, timeout=20000)
+    finally:
+        page.context.close()
+
+
+def run_site(opts, folder, site, server, browser):
     out = opts.out / folder.name
     out.mkdir(parents=True, exist_ok=True)
     files = {"/index.html": ("text/html; charset=utf-8", (folder/"index.html").read_bytes())}
@@ -252,14 +269,12 @@ def run_site(opts, folder, site, server, profile):
         prev = json.loads((baseline/"result.json").read_text("utf-8"))
         if prev["sha256"] != site["sha256"] or prev["assets_sha256"] != fingerprint:
             raise ValueError("different baseline")
+        if prev.get("viewport") != VIEWPORT:
+            raise ValueError("unverified viewport, rebuild baseline with --chrome")
         ref.write_bytes((baseline/"chrome.png").read_bytes())
     else:
-        cmd = [opts.chrome, "--headless", "--disable-gpu", "--no-first-run", "--disable-background-networking",
-               "--hide-scrollbars", "--force-device-scale-factor=1", "--no-proxy-server",
-               "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-               f"--user-data-dir={profile}", f"--window-size={SIZE},{SIZE}", f"--screenshot={ref.resolve()}", url]
-        with (out/"chrome.log").open("wb") as log:
-            subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, timeout=20, check=True)
+        capture_reference(browser, url, ref)
+    row["viewport"] = VIEWPORT
     if proc is not None and not proc.returncode:
         row.update(compare(out/"tela.png", ref))
     return row
@@ -479,7 +494,20 @@ def main():
         parser.error("replay needs --exe --out and either --chrome or --base")
     opts.out.mkdir(exist_ok=True, parents=True)
     results = []
-    with ThreadingHTTPServer(("127.0.0.1", 0), Replay) as server, tempfile.TemporaryDirectory() as profile:
+    with ThreadingHTTPServer(("127.0.0.1", 0), Replay) as server, tempfile.TemporaryDirectory() as profile, ExitStack() as stack:
+        browser = None
+        errors = (ValueError, KeyError, OSError, subprocess.SubprocessError)
+        if not opts.base:
+            try:
+                from playwright.sync_api import Error, sync_playwright
+            except ImportError:
+                parser.error("--chrome requires python -m pip install playwright")
+            errors += (Error,)
+            engine = stack.enter_context(sync_playwright())
+            browser = engine.chromium.launch(executable_path=str(opts.chrome), args=[
+                "--disable-gpu", "--hide-scrollbars", "--no-proxy-server",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+            stack.callback(browser.close)
         if opts.images_only:
             sheets = Path(profile)/"sheets"
             image_sheets(opts.sites, sheets)
@@ -495,8 +523,8 @@ def main():
                 row["skipped"] = site["error"]
             else:
                 try:
-                    row = run_site(opts, folder, site, server, profile)
-                except (ValueError, KeyError, OSError, subprocess.SubprocessError) as e:
+                    row = run_site(opts, folder, site, server, browser)
+                except errors as e:
                     row["error"] = str(e)
             warnings(row, opts.out, folder, site)
             if "sources" in site:
