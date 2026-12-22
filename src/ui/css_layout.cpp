@@ -486,7 +486,7 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
             lv_obj_add_flag(o, position == Position::Fixed ? LV_OBJ_FLAG_FLOATING : LV_OBJ_FLAG_IGNORE_LAYOUT);
             // LVGL includes ignored children in content height. A floating
             // child still moves with its parent when an ancestor scrolls.
-            const auto* host = lv_obj_get_parent(o);
+            auto* const host = lv_obj_get_parent(o);
             const bool absolute = position == Position::Absolute && g_core.app().isHtmlDocument();
             const bool stationary = host && !lv_obj_has_flag(host, LV_OBJ_FLAG_SCROLLABLE);
             if (absolute && stationary)
