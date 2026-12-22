@@ -1,10 +1,12 @@
-# Simulator v0.60
+# Simulator v0.61
 
 Настоящая прошивка TelaOS на ПК: тот же `src/`, LVGL 9.2 из `lib/lvgl`, `include/lv_conf.h`,
 шрифты, Lua, `data/`. Окно, где мышь — палец; робот, который тапает и проверяет; скриншоты
 каждого экрана каждого приложения — и их сравнение в каждом PR, картинками и словами.
 
 ## Changelog
+
+- **v0.61** — Проверка размеров области просмотра, масштаба и темы эталонов Chromium.
 
 - **v0.60** — Цель WebView 3% для каждой страницы. Одноцветные кадры не засчитываются.
 
@@ -823,9 +825,20 @@ python3 sim/tools/judge_pages.py --sim build/sim/telaos_sim --out build/judge-pa
 страницам и сумма отказов выделения. Минимумы могут относиться к разным страницам.
 Тест `simulator_http` проверяет остаток DRAM от 32 000 байт на 420 ссылках
 и PSRAM от 1 МиБ при уменьшении сетевого PNG 1046 × 689 до ширины 120 px.
-Пример для Windows, путь к Chrome можно заменить на путь к Chromium.
+Для создания эталонов через `--chrome` нужен Python-пакет Playwright. Укажите
+путь к установленному Chrome или Chromium. Загружать ещё один браузер не нужно.
+При повторном сравнении с `--base` Playwright и браузер не требуются.
+
+Размер окна браузера может отличаться от размеров страницы в CSS. Перед снимком
+проверяются `innerWidth` и `innerHeight` (480 × 480), `devicePixelRatio` (1)
+и предпочтение тёмной темы, как в WebView. В JSON это поле `viewport` со значением
+`[480, 480, 1, "dark"]`. Старые эталоны без этой проверки надо один раз
+переснять с `--chrome` по сохранённым файлам сайтов. Повторять `--capture` не нужно.
+
+Пример для Windows
 
 ```powershell
+python -m pip install playwright
 python sim/tools/web_compat.py --capture --sites build/sites
 python sim/tools/web_compat.py --sites build/sites --exe build/sim-win/telaos_sim.exe --chrome "C:/Program Files/Google/Chrome/Application/chrome.exe" --out build/web-base
 python sim/tools/web_compat.py --sites build/sites --exe build/sim-win/telaos_sim.exe --base build/web-base --out build/web-after
