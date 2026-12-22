@@ -44,6 +44,30 @@ check_document(standard "${dir}/standard.html" "expect @p :y 16")
 file(WRITE "${dir}/explicit.html" "<body style='margin:0;padding:1px'><p id='p' style='margin-top:7px'>Custom</p></body>")
 check_document(explicit "${dir}/explicit.html" "expect @p :y 7")
 
+file(WRITE "${dir}/empty-block.html" [=[
+<body style="margin:0"><button id="regular">Go</button>
+<div><p></p><p>  </p><div id="next" style="height:10px"></div></div>
+<p style="margin:0"></p><div id="zero" style="height:10px"></div></body>
+]=])
+check_document(empty-block "${dir}/empty-block.html"
+  "expect @next :y 16; expect @zero :y 47")
+file(WRITE "${dir}/table-break.html" [=[
+<body style="margin:0;line-height:24px"><table id="table" style="border-spacing:0">
+<tr><td><span>A<br>B</span></td><br><td><div id="cell">X</div></td></tr></table>
+<table style="line-height:30px"><tr><td><div id="custom">X</div></td></tr></table></body>
+]=])
+check_document(table-break "${dir}/table-break.html"
+  "expect @table :y 24; expect @cell :h 18; expect @custom :h 30")
+
+file(WRITE "${dir}/nested.html" [=[
+<body style="margin:0"><div><div id="empty"><a style="position:absolute;left:-600px">Skip</a></div>
+<div><h1 id="heading">Heading</h1></div></div>
+<div id="small" style="font-size:12px">Small</div>
+<div id="exact" style="font-size:12px;line-height:13px">Exact</div></body>
+]=])
+check_document(nested "${dir}/nested.html"
+  "expect @empty :h 0; expect @heading :y 0; expect @small :h 15; expect @exact :h 13")
+
 file(WRITE "${dir}/center.html" [=[
 <body style="margin:0"><hr id="rule" style="width:118px">
 <p id="half" style="width:50%;margin:0 auto">Centered</p>

@@ -6,6 +6,7 @@
  * and place it by its parent's edges.
  */
 #include "ui/css_layout.h"
+#include "core/core.h"
 #include "ui/css_box.h"
 #include "ui/css_values.h"
 #include "ui/ui_webview.h"
@@ -483,6 +484,12 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
         case Position::Fixed: {
             hidden = hidden || clipped;
             lv_obj_add_flag(o, position == Position::Fixed ? LV_OBJ_FLAG_FLOATING : LV_OBJ_FLAG_IGNORE_LAYOUT);
+            // LVGL includes ignored children in content height. A floating
+            // child still moves with its parent when an ancestor scrolls.
+            const auto* host = lv_obj_get_parent(o);
+            const bool absolute = position == Position::Absolute && g_core.app().isHtmlDocument();
+            if (absolute && host && !lv_obj_has_flag(host, LV_OBJ_FLAG_SCROLLABLE))
+                lv_obj_add_flag(o, LV_OBJ_FLAG_FLOATING);
             if (!hasEdge[kLeft] && !hasEdge[kTop] && !hasEdge[kRight] && !hasEdge[kBottom]) break;
             // A fixed box directly inside body starts at the viewport edge.
             // LVGL anchors a floating object to its parent's content instead.

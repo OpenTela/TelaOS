@@ -316,7 +316,8 @@ if __name__ == "__main__":
         check(folder / "cells.html", '<body style="margin:0"><table style="border-spacing:0">'
               '<tr><td style="background:red"><p>one<td style="background:lime"><b>Second</b></td>'
               '<br><td style="background:blue">Third</td></tr></table></body>', 'wait 30')
-        check_pixels(folder / "cells/page.png", [(5, 3, "ff0000"), (62, 3, "00ff00"), (122, 3, "0000ff")])
+        check_pixels(folder / "cells/page.png", [(5, 3, "ffffff"), (5, 21, "ff0000"), (62, 21, "00ff00"),
+                                                  (122, 21, "0000ff")])
         check(folder / "tracks.html", '<body style="margin:0"><div style="display:grid;'
               'grid-template-columns:3fr minmax(100px, 1fr);column-gap:16px">'
               '<div id="left" style="grid-column:1/2;height:60px;background:red"></div>'
@@ -384,6 +385,13 @@ if __name__ == "__main__":
               '<body style="margin:0"><header><div><div style="float:left">'
               '<a href="/"><img id="relative" src="logo.svg"></a></div></div></header></body>',
               "expect @relative :w 360; expect @relative :h 360")
+        check(folder / "padded.html", '<style>img{width:75%;height:75%}</style>'
+              '<body style="margin:0"><header style="padding:0 24px"><div><a href="/">'
+              '<img id="padded" src="logo.svg"></a></div></header></body>',
+              "expect @padded :w 324; expect @padded :h 360")
+        check(folder / "linked.html", '<body style="margin:0"><a href="/">'
+              '<img style="margin:2px" src="tile.svg"></a><div id="after">After</div></body>',
+              "expect @after :y 16")
         check(folder / "bounded.html", '<style>img{max-height:100%}</style><body style="margin:0">'
               '<div style="height:100px"></div><div style="position:relative;height:90px">'
               '<div style="position:absolute;top:-80px;left:0;height:60px">'

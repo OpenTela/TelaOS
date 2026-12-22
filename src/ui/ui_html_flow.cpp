@@ -874,6 +874,7 @@ struct BoxMargins {
     bool out[2] = {false, false};  // ...come out of it: no padding or border in their way
     bool list = false;             // a list's box: a list in it has no margins
     bool quirksBody = false;
+    bool defaultTop = false;
 };
 
 // flow box → its children's margins (onFlowDelete). Never destroyed, as UI::Dom's tree: the
@@ -1247,6 +1248,15 @@ void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
         lv_obj_set_style_margin_right(child, trailing, LV_PART_MAIN);
 }
 
+bool quirksMode(lv_obj_t* box) {
+    for (auto* p = box; p; p = lv_obj_get_parent(p)) {
+        const auto it = s_margins.find(p);
+        if (it != s_margins.end() && it->second.quirksBody)
+            return true;
+    }
+    return false;
+}
+
 // The used margins of box's children, written into them: flex adds a child's margin below to the
 // next one's above, and that sum is the collapsed margin. The body's 8px margin joins its first
 // and last child's: its padding takes them. true: what comes out of the box changed, the box
@@ -1264,6 +1274,7 @@ void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
     bool out[2];
     for (int s : {kAbove, kBelow}) out[s] = may && openAt(box, s) && (el == box || openAt(el, s));
     int16_t in[2] = {0, 0};
+    bool defaultTop = false;
     const uint32_t n = lv_obj_get_child_count(box);
     lv_obj_t* last = nullptr;  // the block laid out last so far, its margin below not written yet
     bool first = true;
@@ -1284,10 +1295,10 @@ void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
             continue;
         }
         // An empty wrapper at the body edge adds no line in quirks mode.
-        const bool firstBlock = first && block && bm.quirksBody;
+        const bool firstBlock = first && block && !lv_obj_get_height(c);
         if (firstBlock && !m.own[kAbove] && !m.own[kBelow]) {
             const bool empty = !lv_obj_get_child_count(c) && lv_obj_get_style_height(c, 0) == LV_SIZE_CONTENT;
-            if ((laidOut || empty) && !lv_obj_get_height(c))
+            if ((laidOut || empty) && quirksMode(box))
                 continue;
         }
         // flex items in a row, a grid, a TelaOS widget: each keeps its own. One that grows too: flex
@@ -1305,8 +1316,28 @@ void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
         if (laidOut)
             distributeMargins(box, c);
         int above = marginOf(bm, c, kAbove);
-        if (first && bm.quirksBody && m.defaultTop)
-            above = 0;
+        if (first) {
+            // A heading's default margin can collapse through unpadded
+            // wrappers to the body. Preserve an author's explicit margin.
+            const auto nested = s_margins.find(contentBox(c));
+            const bool inherited = nested != s_margins.end() && nested->second.defaultTop;
+            const bool ua = m.defaultTop || (!m.own[kAbove] && inherited);
+            if (bm.quirksBody && ua)
+                above = 0;
+            defaultTop = ua && out[kAbove];
+        }
+        // An empty block with no intervening border or padding has one
+        // adjoining margin. Keep it pending until the next block.
+        const bool empty = !lv_obj_get_child_count(c) && stacks(c) && !lv_obj_get_style_min_height(c, 0);
+        if (empty && openAt(c, kAbove) && openAt(c, kBelow)) {
+            below = collapsed(below, collapsed(above, marginOf(bm, c, kBelow)));
+            setPx(c, LV_STYLE_MARGIN_TOP, 0);
+            if (last)
+                setPx(last, LV_STYLE_MARGIN_BOTTOM, 0);
+            last = c;
+            first = false;
+            continue;
+        }
         int reserve = 0;
         // A narrow block following a stack of right floats can sit to
         // their left. Only overlap when the whole box fits beside them.
@@ -1351,7 +1382,9 @@ void distributeMargins(lv_obj_t* box, lv_obj_t* child) {
         bm.in[s] = in[s];
         bm.out[s] = out[s];
     }
-    return changed;
+    const bool originChanged = bm.defaultTop != defaultTop;
+    bm.defaultTop = defaultTop;
+    return changed || originChanged;
 }
 
 // box and the boxes around it, outward, as long as what comes out of one changes
@@ -2077,8 +2110,15 @@ void Seg::asWords() {
     decorate(row);
     if (flexLine)
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    else
-        alignWordsRow(row);
+    else {
+        // A lone inline image needs no space for text descenders in
+        // quirks mode. Mixed lines still use their shared baseline.
+        const bool alone = items_.size() == 1 && items_[0].type == Item::ATOM;
+        const auto& tag = items_[0].atom;
+        const bool image = alone && (is(tag.name, "img") || (is(tag.name, "a") && isImageOnly(tag, "img")));
+        if (!image || !quirksMode(box_))
+            alignWordsRow(row);
+    }
     lv_obj_t* atom = nullptr;  // the widget made last, while only spaces came after it
     int32_t space = 0;         // those spaces: the gap to the next widget
     for (size_t k = 0; k < items_.size(); ++k) {
@@ -2485,7 +2525,8 @@ void textBlock(const TagRef& t, lv_obj_t* box, const Ctx& ctx);
         // A hidden child can leave an empty heading with its own height and
         // background. Addressable text still needs a label for ui.setText.
         const bool named = seg.empty() && !attr(t, "id").empty();
-        if (seg.empty() && (named || rich)) {
+        const bool paragraph = g_core.app().isHtmlDocument() && is(t.name, "p");
+        if (seg.empty() && (named || rich || paragraph)) {
             lv_obj_t* l = named ? newTextLabel(box, "") : newBox(box);
             applyLook(l, look);
             applyGlobal(t, l);
@@ -2924,6 +2965,7 @@ bool imageLength(std::string_view value, int basis, int32_t& result, int depth =
     const auto& ancestors = UI::CssScope::ancestors();
     const int screen = vertical ? UI::WebView::height() : UI::WebView::width();
     int basis = screen;
+    int64_t inset = 0;
     for (auto* p = box; p; p = lv_obj_get_parent(p)) {
         // An unfinished wrapper still has the LVGL class default size.
         // Only a size set by layout can define a percentage basis.
@@ -2933,11 +2975,18 @@ bool imageLength(std::string_view value, int basis, int32_t& result, int depth =
         if (status != LV_STYLE_RES_FOUND)
             continue;
         const auto size = sizeProp.num;
-        if (size > 0 && size <= 4096) {
+        // Full-width wrappers pass only their content width down to
+        // children. Auto heights do not constrain percentage heights.
+        const bool definite = size > 0 && size <= 4096;
+        if (!vertical && (definite || size == lv_pct(100))) {
+            inset += lv_obj_get_style_space_left(p, 0) + lv_obj_get_style_space_right(p, 0);
+        }
+        if (definite) {
             basis = size;
             break;
         }
     }
+    basis = std::clamp<int64_t>(basis - inset, 1, 4096);
     if (ancestors.empty())
         return basis;
     const auto& parent = ancestors.back();
@@ -2979,7 +3028,12 @@ bool imageLength(std::string_view value, int basis, int32_t& result, int depth =
     int32_t maxWidth = 0, maxHeight = 0;
     bool cover = false, top = false;
     int containerWidth = 0, containerHeight = 0;
-    for (const auto& decl : textDecls(t)) {
+    P::Array<UI::CssDecl> margins;
+    for (auto& decl : textDecls(t)) {
+        if (decl.name.compare(0, 6, "margin") == 0) {
+            margins.push_back(std::move(decl));
+            continue;
+        }
         if (decl.name == "object-fit")
             cover = decl.value == "cover";
         if (decl.name == "object-position") {
@@ -3025,7 +3079,14 @@ bool imageLength(std::string_view value, int basis, int32_t& result, int depth =
     if (const P::String alt = attr(t, "alt"); !alt.empty()) a += " alt=\"" + alt + "\"";  // shown if the file is not there
     if (!id.empty()) a += " id=\"" + id + "\"";
     UI::Dom::As as(t.name, rawAttrs(t));  // for scripts it stays the <img> it is
+    const auto before = lv_obj_get_child_count(parent);
     create_image(a.c_str(), a.c_str() + a.size(), parent, true);
+    if (lv_obj_get_child_count(parent) <= before)
+        return;
+    if (!margins.empty()) {
+        const auto em = UI::Font::sizeOf(lv_obj_get_style_text_font(parent, 0));
+        UI::applyCssBox(lv_obj_get_child(parent, -1), margins, em);
+    }
 #ifndef LVGL_MOCK_ENABLED
     if (maxWidth > 0) {
         auto* img = lv_obj_get_child(parent, -1);
@@ -4392,6 +4453,47 @@ void marginsAside(lv_obj_t* obj) {
     }
 #endif
     for (int side : {kAbove, kBelow}) lv_obj_remove_local_style_prop(obj, kMarginProp[side], LV_PART_MAIN);
+}
+
+void tableDefaults(lv_obj_t* table) {
+    // In quirks mode the table starts with normal line height. CSS on
+    // the table itself is applied afterwards.
+    if (quirksMode(table)) {
+        UI::setLineHeightRule(table, 0);
+        lv_obj_set_style_text_line_space(table, 0, 0);
+    }
+}
+
+void tableBreaks(lv_obj_t* host, std::string_view content) {
+    // HTML foster parenting: a break between cells belongs before the
+    // table. Skip complete cells, including nested tables and their breaks.
+    UI::TagReader reader(content);
+    UI::StartTag tag;
+    int count = 0;
+    while (!reader.done()) {
+        if (reader.next(tag) != UI::TagReader::Step::Tag)
+            continue;
+        if (tag.id == UI::TagId::Tr) {
+            UI::TagReader row(reader.content(tag));
+            UI::StartTag child;
+            while (!row.done()) {
+                if (row.next(child) != UI::TagReader::Step::Tag)
+                    continue;
+                if (child.name == "br")
+                    ++count;
+                else
+                    row.content(child);
+            }
+        } else if (tag.name != "tbody" && tag.name != "thead" && tag.name != "tfoot") {
+            reader.content(tag);
+        }
+    }
+    if (!count)
+        return;
+    auto* space = plainObj(host);
+    const int line = lv_font_get_line_height(lv_obj_get_style_text_font(host, 0)) + UI::cssLeading(host);
+    lv_obj_set_size(space, lv_pct(100), std::min<int64_t>(INT16_MAX, int64_t(count) * line));
+    noteObj(host, space, 0, 0, 0, true);
 }
 
 void spaceTableRows(lv_obj_t* table) {

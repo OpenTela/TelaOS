@@ -7,6 +7,7 @@
  * with dots (text-overflow: ellipsis, LONG_DOT).
  */
 #include "ui/css_text.h"
+#include "core/core.h"
 #include "ui/css_values.h"
 #include "utils/font.h"
 
@@ -128,10 +129,16 @@ int32_t cssLeading(lv_obj_t* text) {
     if (prop == LV_STYLE_PROP_INV)
         return 0;
     const int32_t rule = lv_obj_get_style_prop(text, LV_PART_MAIN, prop).num;
-    if (!rule)
-        return 0;
     const lv_font_t* font = lv_obj_get_style_text_font(text, LV_PART_MAIN);
-    return leadingFor(rule, UI::Font::sizeOf(font), font);
+    const int size = UI::Font::sizeOf(font);
+    if (!rule) {
+        // At 12px the compact Ubuntu face advances 13px. Reserve the
+        // normal HTML line box (15px in the default Chromium serif).
+        if (size == 12 && g_core.app().isHtmlDocument())
+            return std::max(0, 15 - lv_font_get_line_height(font));
+        return 0;
+    }
+    return leadingFor(rule, size, font);
 #else
     (void)text;
     return 0;

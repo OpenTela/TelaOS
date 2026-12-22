@@ -106,6 +106,8 @@ lv_obj_t* contentOf(lv_obj_t* obj);
 void marginsAside(lv_obj_t* obj);
 void restyled(lv_obj_t* obj, const char* tag, std::string_view attrs);
 // Border spacing around and between the rows of a table in HTML flow.
+void tableBreaks(lv_obj_t* host, std::string_view content);
+void tableDefaults(lv_obj_t* table);
 void spaceTableRows(lv_obj_t* table);
 // Share intrinsic column widths across rows and recompute them on layout changes.
 void sizeTableColumns(lv_obj_t* table);

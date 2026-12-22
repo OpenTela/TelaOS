@@ -1123,7 +1123,10 @@ void create_button(const char *astart, const char *aend, const char *content, lv
             lv_obj_set_style_pad_left(btn, 7, 0);
             lv_obj_set_style_pad_right(btn, 7, 0);
             lv_obj_set_style_pad_top(btn, 2, 0);
-            lv_obj_set_style_pad_bottom(btn, 2, 0);
+            // Ubuntu at 14 px has a 16 px line. Match the default HTML
+            // control height of 21 px without clipping the glyphs.
+            const bool text = widget.label.handle && fontSize == 0;
+            lv_obj_set_style_pad_bottom(btn, text ? 1 : 2, 0);
             lv_obj_set_style_text_color(btn, lv_color_hex(0), 0);
             if (widget.label.handle)
                 lv_obj_remove_local_style_prop(widget.label.handle, LV_STYLE_TEXT_COLOR, 0);

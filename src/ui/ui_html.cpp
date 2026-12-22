@@ -1909,6 +1909,8 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
         // HTML rows will be measured together. Native grids retain their original sizing.
         const bool block = host != parent || HtmlFlow::inFlow(host);
         s_table.html = block && HtmlFlow::isHtmlTable(a.text());
+        if (s_table.html && g_core.app().isHtmlDocument())
+            HtmlFlow::tableDefaults(container);
         lv_obj_set_width(container, block && !s_table.html ? lv_pct(100) : LV_SIZE_CONTENT);
         lv_obj_set_height(container, LV_SIZE_CONTENT);
         s_table.fixedHeight = !hAttr.empty();
@@ -2026,6 +2028,9 @@ void build_table_part(const UI::StartTag& tag, const P::String& content, lv_obj_
     using UI::TagId;
     const UI::Attrs& a = tag.attrs;
     const TableDefaults outer = s_table;
+    const bool pageTable = tag.id == TagId::Table && g_core.app().isHtmlDocument();
+    if (pageTable && HtmlFlow::isHtmlTable(a.text()))
+        HtmlFlow::tableBreaks(host, std::string_view(content.c_str(), content.size()));
     lv_obj_t* const container = make_table_part(tag, host, parent);
 
     // Recursive parse children; direct cell text (<td>Moscow</td>) renders as HTML flow
