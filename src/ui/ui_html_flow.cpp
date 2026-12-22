@@ -4484,8 +4484,10 @@ void tableBreaks(lv_obj_t* host, std::string_view content) {
                 else
                     row.content(child);
             }
-        } else if (tag.name != "tbody" && tag.name != "thead" && tag.name != "tfoot") {
-            reader.content(tag);
+        } else {
+            const bool section = tag.name == "tbody" || tag.name == "thead" || tag.name == "tfoot";
+            if (!section)
+                reader.content(tag);
         }
     }
     if (!count)

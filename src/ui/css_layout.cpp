@@ -488,7 +488,8 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
             // child still moves with its parent when an ancestor scrolls.
             const auto* host = lv_obj_get_parent(o);
             const bool absolute = position == Position::Absolute && g_core.app().isHtmlDocument();
-            if (absolute && host && !lv_obj_has_flag(host, LV_OBJ_FLAG_SCROLLABLE))
+            const bool stationary = host && !lv_obj_has_flag(host, LV_OBJ_FLAG_SCROLLABLE);
+            if (absolute && stationary)
                 lv_obj_add_flag(o, LV_OBJ_FLAG_FLOATING);
             if (!hasEdge[kLeft] && !hasEdge[kTop] && !hasEdge[kRight] && !hasEdge[kBottom]) break;
             // A fixed box directly inside body starts at the viewport edge.
