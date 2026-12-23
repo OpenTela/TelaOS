@@ -448,7 +448,8 @@ int main(int argc, char** argv) {
         size_t bytes = 0;
         const auto end = target.data() + target.size();
         const auto parsed = std::from_chars(target.data(), end, bytes);
-        if (parsed.ec != std::errc{} || parsed.ptr != end || heldDram || !bytes)
+        const bool invalidSize = parsed.ec != std::errc{} || parsed.ptr != end || !bytes;
+        if (invalidSize || heldDram)
             return false;
         const auto free = SimHeap::stats(SimHeap::DRAM).free;
         if (free <= bytes)
