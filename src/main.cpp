@@ -7,6 +7,7 @@
 #include <lvgl.h>
 #include "esp_heap_caps.h"
 #include "hal/display_hal.h"
+#include "utils/memory_manager.h"
 #include "core/app_manager.h"
 #include "core/state_store.h"
 #include "ui/ui_task.h"
@@ -143,6 +144,7 @@ void loop() {
     
     display_lock();
     UI::processTasks();  // Process UI update tasks from state changes
+    MemoryManager::instance().balanceDisplay();
     lv_timer_handler();
     display_unlock();
     

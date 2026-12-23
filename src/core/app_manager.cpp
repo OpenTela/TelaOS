@@ -640,19 +640,6 @@ void Manager::showLauncher() {
     
     LOG_I(Log::APP, "Heap before launcher: %d bytes", (int)ESP.getFreeHeap());
     
-    // Restore display buffer — try boot level, fall back to smaller if fragmented
-    int curLines = display_get_buffer_lines();
-    int bootLines = display_get_boot_lines();
-    if (curLines < bootLines) {
-        static const DisplayBuffer chain[] = { BufferMax, BufferOptimal, BufferSmall };
-        for (int i = 0; i < 3; i++) {
-            int target = display_buffer_lines(chain[i]);
-            if (target <= curLines) break;  // already at or above this level
-            if (target > bootLines) continue;  // don't exceed boot ceiling
-            if (display_set_buffer(chain[i])) break;  // success
-        }
-    }
-    
     // Convert AppInfo to LauncherAppInfo
     std::vector<UI::LauncherAppInfo> launcherApps;
     launcherApps.reserve(m_apps.size());
@@ -668,6 +655,7 @@ void Manager::showLauncher() {
     }
     
     m_launcher.show(launcherApps);
+    MemoryManager::instance().balanceDisplay(true);
     
     display_unlock();
     
@@ -947,39 +935,10 @@ bool Manager::loadApp(const P::String& path) {
     s_appState = AppState::APP_RUNNING;
     LOG_I(Log::APP, "State: APP_RUNNING | App loaded!");
     
-    // Auto-optimize display buffer based on DRAM pressure
-    {
-        size_t freeDRAM = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-        int curLines = display_get_buffer_lines();
-        int bootLines = display_get_boot_lines();
-        
-        const int smallLines = display_buffer_lines(BufferSmall);
-        if (freeDRAM < 40000 && curLines > smallLines) {
-            // Low DRAM: smaller a step at a time (BufferOptimal, BufferSmall, BufferMicro) until
-            // 40 000 bytes are free, not straight to BufferSmall, a quarter of BufferMax. excel lands
-            // 1 KB short of them, and at BufferSmall it kept 171 KB of DRAM free: BufferOptimal draws
-            // a screen in half the passes
-            LOG_W(Log::APP, "DRAM low (%d bytes), shrinking display buffer from %d lines", (int)freeDRAM, curLines);
-            MemoryManager::instance().optimizeDRAM();
-            LOG_I(Log::APP, "Display buffer: %d lines, DRAM free: %d bytes", display_get_buffer_lines(),
-                  (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-            lv_obj_invalidate(lv_screen_active());
-        } else if (curLines < bootLines) {
-            // Buffer below boot level — try to grow back
-            static const DisplayBuffer chain[] = { BufferMax, BufferOptimal, BufferSmall };
-            for (int i = 0; i < 3; i++) {
-                int target = display_buffer_lines(chain[i]);
-                if (target <= curLines) break;
-                if (target > bootLines) continue;
-                if (display_set_buffer(chain[i])) {
-                    LOG_I(Log::APP, "Display buffer restored: %d -> %d lines", curLines, target);
-                    lv_obj_invalidate(lv_screen_active());
-                    break;
-                }
-            }
-        }
-    }
-    
+    display_lock();
+    MemoryManager::instance().balanceDisplay(true);
+    display_unlock();
+
     uint32_t dramFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     uint32_t psramFree = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     uint32_t psramTotal = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
@@ -1015,37 +974,6 @@ void Manager::processPendingLaunch() {
         m_pendingReturnToLauncher = false;
         m_pendingLaunch.clear();
         hideCloseConfirm();
-        
-        Serial.println("======== RETURNING TO LAUNCHER ========");
-#ifndef NO_BLE
-        Serial.printf("[Before] BLE: %s, Buffer: %d lines, DRAM: %u\n",
-                     BLEBridge::isInitialized() ? "ON" : "OFF",
-                     display_get_buffer_lines(),
-                     heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-#else
-        Serial.printf("[Before] BLE: DISABLED, Buffer: %d lines, DRAM: %u\n",
-                     display_get_buffer_lines(),
-                     heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-#endif
-        
-        int currentLines = display_get_buffer_lines();
-        int bootLines = display_get_boot_lines();
-        if (currentLines < bootLines) {
-            Serial.printf("[Cleanup] Restoring buffer: %d -> %d lines\n", currentLines, bootLines);
-            static const DisplayBuffer chain[] = { BufferMax, BufferOptimal, BufferSmall };
-            for (int i = 0; i < 3; i++) {
-                int target = display_buffer_lines(chain[i]);
-                if (target <= currentLines) break;
-                if (target > bootLines) continue;
-                if (display_set_buffer(chain[i])) break;
-            }
-        }
-        
-        Serial.printf("[After] Buffer: %d lines, DRAM: %u\n",
-                     display_get_buffer_lines(),
-                     heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-        Serial.println("========================================");
-        Serial.flush();
         
         showLauncher();
         return;

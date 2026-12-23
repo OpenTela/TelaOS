@@ -19,6 +19,8 @@
 //   expect $var <value>      check app state variable (TelaOS)
 //   expect mem.<figure> <v>  the watch's memory: dram_|psram_ + free, min_free, largest,
 //                            total, blocks, failed (ranges: 40000..999999)
+//   expect mem.display_lines <v>   current LVGL draw buffer height
+//   dram-until <bytes|release>    hold DRAM down to a target free size, or release it
 //   mem                      log the watch's memory
 //   > <console line>         type a line into the firmware serial console (TelaOS)
 //   shot <name>              save <out>/<name>.png
@@ -58,6 +60,7 @@ struct RobotHooks {
     // The id the app gave this object, or "" (generated ids are not names)
     std::function<std::string(const lv_obj_t* obj)> nameOf;
     // The watch's heaps: JSON for `tree` and `mem`, one figure for `expect mem.<figure>`
+    std::function<bool(const std::string&)> dramUntil;
     std::function<std::string()> memJson;
     std::function<bool(const std::string& figure, double& value)> memValue;
     // The app's elements in the page order, each after its parent: `tree` writes them ("dom")
