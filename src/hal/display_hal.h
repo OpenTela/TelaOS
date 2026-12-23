@@ -4,26 +4,46 @@
  *
  * Board-independent display initialization and control.
  * Uses Device::inst() for hardware-specific operations.
- * Uses SCREEN_WIDTH / SCREEN_HEIGHT from board_config.h for compile-time constants.
+ * Board builds use the panel dimensions supplied by the build.
  */
 
 #include <lvgl.h>
 
-// Buffer size presets: the lines LVGL draws a pass, fractions of the screen's height. The more
-// lines a pass, the faster the screen: BufferMax is the default, and smaller ones are only for
-// DRAM running short (decision 24 of docs/ROADMAP.md). 480 lines: 180, 90, 45, 22
+#ifdef TELAOS_SIM
+#define TELA_DISPLAY_CONFIGURE_RESOLUTION 1
+bool display_configure_resolution(int32_t width, int32_t height);
+#ifdef TELA_SUPPORT_32BPP
+#define TELA_DISPLAY_CONFIGURE_COLOR 1
+bool display_configure_mode(int32_t width, int32_t height, lv_color_format_t format);
+#endif
+int32_t display_get_width();
+int32_t display_get_height();
+#else
+constexpr int32_t display_get_width() { return SCREEN_WIDTH; }
+constexpr int32_t display_get_height() { return SCREEN_HEIGHT; }
+#endif
+
+// Divisors of three screen heights. On a 480-line panel LVGL draws
+// 180, 90, 45 or 22 lines per pass (docs/ROADMAP.md, decision 28).
 enum DisplayBuffer {
-    BufferMicro   = SCREEN_HEIGHT * 3 / 64,  // 3/64 — emergency only
-    BufferSmall   = SCREEN_HEIGHT * 3 / 32,  // 3/32 — compact, usable with BLE
-    BufferOptimal = SCREEN_HEIGHT * 3 / 16,  // 3/16 — an app's <display buffer="optimal">
-    BufferMax     = SCREEN_HEIGHT * 3 / 8    // 3/8  — the default: a screen in 3 passes; 2 DRAM does not hold
+    BufferMicro   = 64,
+    BufferSmall   = 32,
+    BufferOptimal = 16,
+    BufferMax     = 8
 };
+
+inline int display_buffer_lines(DisplayBuffer size) {
+    const int lines = display_get_height() * 3 / static_cast<int>(size);
+    return lines > 0 ? lines : 1;
+}
 
 // Initialize display hardware + LVGL (board-independent)
 bool display_init();
 
 // Dynamic buffer management
-bool display_set_buffer(DisplayBuffer size);
+// Only resize between refreshes on the UI thread.
+bool display_resize_buffer(int lines);
+size_t display_buffer_stride();
 int  display_get_buffer_lines();
 int  display_get_boot_lines();    // max achieved at boot (fragmentation ceiling)
 

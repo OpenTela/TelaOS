@@ -1,6 +1,8 @@
 // sim_robot.cpp — robot finger: script runner, selectors, checks, tree dump.
 #include "sim_robot.h"
+#include "sim_host_path.h"
 #include "sim_stack.h"
+#include <cmath>
 
 #include "lvgl.h"
 // Private headers (test tooling only): object boxes, class names, button-matrix key areas.
@@ -528,7 +530,7 @@ public:
 
     // {"ms": 2000, "px": 3360, "frames": 2, "areas": [{"x": 200, "y": 12, "w": 84, "h": 20,
     //  "times": 2}]} - the areas that took the most pixels first, kMaxAreas of them
-    bool save(const std::string& path, uint32_t ms) {
+    bool save(const std::filesystem::path& path, uint32_t ms) {
         close();
         std::sort(areas_.begin(), areas_.end(), [](const Area& p, const Area& q) {
             return pixels(p) != pixels(q) ? pixels(p) > pixels(q)
@@ -545,6 +547,7 @@ public:
               << areas_[i].times << "}";
         }
         f << "]}\n";
+        f.close();
         return static_cast<bool>(f);
     }
 
@@ -580,11 +583,8 @@ private:
 
 }  // namespace
 
-Robot::Robot(Panel& panel, Advance advance, std::string out_dir, RobotHooks hooks)
-    : panel_(panel), advance_(std::move(advance)), out_dir_(std::move(out_dir)), hooks_(std::move(hooks)) {
-    std::error_code ec;
-    std::filesystem::create_directories(out_dir_, ec);
-}
+Robot::Robot(Panel& panel, Advance advance, std::filesystem::path out_dir, RobotHooks hooks)
+    : panel_(panel), advance_(std::move(advance)), out_dir_(std::move(out_dir)), hooks_(std::move(hooks)) {}
 
 lv_obj_t* Robot::findById(const std::string& id) const {
     if (hooks_.findById) {
@@ -593,16 +593,16 @@ lv_obj_t* Robot::findById(const std::string& id) const {
     return findByObjName(id);
 }
 
-bool Robot::runFile(const std::string& path) {
+bool Robot::runFile(const std::filesystem::path& path) {
     std::ifstream in(path);
     if (!in) {
-        std::fprintf(stderr, "[robot] cannot open script %s\n", path.c_str());
+        std::fprintf(stderr, "[robot] cannot open script %s\n", pathUtf8(path).c_str());
         ++failed_;
         return false;
     }
     std::stringstream ss;
     ss << in.rdbuf();
-    return runText(ss.str(), std::filesystem::path(path).filename().string());
+    return runText(ss.str(), pathUtf8(path.filename()));
 }
 
 bool Robot::runText(const std::string& text, const std::string& origin) {
@@ -721,7 +721,7 @@ bool Robot::drag(const Point& from, const Point& to, uint32_t ms) {
     return advance_(kSettleMs);
 }
 
-bool Robot::saveTree(const std::string& path) {
+bool Robot::saveTree(const std::filesystem::path& path) {
     lv_refr_now(nullptr);
     std::ofstream f(path);
     if (!f) return false;
@@ -736,7 +736,8 @@ bool Robot::saveTree(const std::string& path) {
         dumpDom(f, hooks_.domNodes());
     }
     f << "\n}\n";
-    return true;
+    f.close();
+    return static_cast<bool>(f);
 }
 
 bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
@@ -757,6 +758,53 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
     if (cmd == "wait") {
         if (!need(2)) return fail("wait <ms>");
         return advance_(argMs(1, 0));
+    }
+    if (cmd == "focusout" || cmd == "focusin") {
+        if (!hooks_.pointer || a.size() != 1)
+            return fail(cmd + " needs a window and no arguments");
+        hooks_.pointer(cmd, 0, 0, 0, 0);
+        return advance_(80);
+    }
+    const bool mouse = cmd == "click" || cmd == "doubleclick" || cmd == "mousedown" || cmd == "mouseup";
+    if (mouse || cmd == "finger" || cmd == "wheel") {
+        const auto count = cmd == "wheel" ? 4u : 2u;
+        if (!hooks_.pointer || a.size() != count)
+            return fail(cmd + " needs a window, a target and, for wheel, right and down steps");
+        if (!resolve(a[1], p, err))
+            return fail(cmd + ": " + err);
+        float right = 0, down = 0;
+        if (cmd == "wheel") {
+            const auto delta = [](const std::string& value, float& out) {
+                char* end = nullptr;
+                out = std::strtof(value.c_str(), &end);
+                return !value.empty() && end == value.c_str() + value.size() && std::isfinite(out) && std::abs(out) <= 100;
+            };
+            if (!delta(a[2], right) || !delta(a[3], down))
+                return fail("wheel needs two numbers from -100 to 100");
+        }
+        if (cmd == "doubleclick") {
+            // Both clicks reach the panel before the next LVGL read.
+            hooks_.pointer("click", p.x, p.y, 0, 0);
+            hooks_.pointer("click", p.x, p.y, 0, 0);
+        } else {
+            hooks_.pointer(cmd, p.x, p.y, right, down);
+        }
+        return advance_(80);
+    }
+    if (cmd == "mode") {
+        const bool valid = a.size() == 2 && (a[1] == "desktop" || a[1] == "device");
+        if (!valid || !hooks_.displayMode)
+            return fail("mode device|desktop needs a simulator window");
+        if (!hooks_.displayMode(a[1] == "desktop"))
+            return fail("cannot switch display mode");
+        return advance_(100);
+    }
+    if (cmd == "type" || cmd == "key") {
+        if (a.size() != 2 || !hooks_.keyboard)
+            return fail(cmd + " needs one argument and a simulator window");
+        if (!hooks_.keyboard(cmd == "type", unquote(a[1])))
+            return fail(cmd + ": could not queue the SDL event");
+        return advance_(40);
     }
     if (cmd == "tap" || cmd == "longpress" || cmd == "press" || cmd == "move") {
         if (!need(2)) return fail(cmd + " <target>");
@@ -867,12 +915,19 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         }
         return true;
     }
+    if (cmd == "dram-until") {
+        if (a.size() != 2 || !hooks_.dramUntil)
+            return fail("dram-until <free bytes|release> requires a board heap");
+        if (!hooks_.dramUntil(a[1]))
+            return fail("dram-until: could not reach " + a[1]);
+        return true;
+    }
     // expect mem.<heap>_<field> <value | lo..hi>   e.g. expect mem.dram_free 40000..999999
     if (cmd == "expect" && need(3) && a[1].rfind("mem.", 0) == 0) {
         double v = 0;
         if (!hooks_.memValue) return fail("no memory model in this build");
         if (!hooks_.memValue(a[1].substr(4), v)) {
-            fail(a[1] + ": no such memory figure (dram_|psram_ + free, min_free, largest, total, blocks, failed)");
+            fail(a[1] + ": no such memory figure (display_lines or dram_|psram_ + free, min_free, largest, total, blocks, failed)");
             return true;
         }
         char buf[32];
@@ -940,7 +995,7 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
     }
     if (cmd == "shot" || cmd == "tree") {
         if (!need(2)) return fail(cmd + " <name>");
-        const std::string path = out_dir_ + "/" + a[1] + (cmd == "shot" ? ".png" : ".json");
+        const auto path = out_dir_ / hostPath(a[1] + (cmd == "shot" ? ".png" : ".json")).relative_path();
         bool ok;
         if (cmd == "shot") {
             lv_refr_now(nullptr);  // render pending changes first: the shot is what the panel shows now
@@ -948,8 +1003,10 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         } else {
             ok = saveTree(path);
         }
-        if (!ok) return fail("cannot write " + path);
-        std::printf("[robot %6u] %s %s\n", t, cmd.c_str(), path.c_str());
+        const auto name = pathUtf8(path);
+        if (!ok)
+            return fail("cannot write " + name);
+        std::printf("[robot %6u] %s %s\n", t, cmd.c_str(), name.c_str());
         return true;
     }
     if (cmd == "idle") {  // <ms> without a touch: what the panel redrew meanwhile
@@ -960,8 +1017,9 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         panel_.watchFlushes([&redraw](const lv_area_t& area, bool last) { redraw.add(area, last); });
         const bool going = advance_(ms);
         panel_.watchFlushes(nullptr);
-        const std::string path = out_dir_ + "/" + a[1] + ".idle.json";
-        if (!redraw.save(path, ms)) return fail("cannot write " + path);
+        const auto path = out_dir_ / hostPath(a[1] + ".idle.json").relative_path();
+        if (!redraw.save(path, ms))
+            return fail("cannot write " + pathUtf8(path));
         std::printf("[robot %6u] idle %s: %llu px in %u frames, %u ms\n", t, a[1].c_str(),
                     static_cast<unsigned long long>(redraw.px()), redraw.frames(), ms);
         return going;

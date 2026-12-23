@@ -18,6 +18,9 @@ extern "C" {
 
 namespace LuaDom {
 
+#ifdef TELAOS_SIM
+bool hasIssuedHandles();
+#endif
 void registerAll(lua_State* L);
 void shutdown(lua_State* L);  // before L is closed: no event goes to its listeners
 

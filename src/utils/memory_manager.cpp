@@ -2,6 +2,11 @@
 #include "esp_heap_caps.h"
 #include "hal/display_hal.h"
 #include <Arduino.h>
+#include <algorithm>
+
+static size_t freeInternal() {
+    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
 
 void* MemoryManager::alloc(size_t size) {
     if (size == 0) return nullptr;
@@ -24,7 +29,7 @@ void* MemoryManager::alloc(size_t size) {
                 if (p) {
                     if (++m_allocCount >= PRESSURE_CHECK_INTERVAL) {
                         m_allocCount = 0;
-                        m_dramLow = heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < DRAM_PRESSURE;
+                        m_dramLow = freeInternal() < DRAM_PRESSURE;
                     }
                     return p;
                 }
@@ -48,34 +53,55 @@ void MemoryManager::free(void* p) {
     heap_caps_free(p);
 }
 
-size_t MemoryManager::optimizeDRAM(size_t minFree) {
-    size_t dramBefore = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    
-    if (dramBefore >= minFree) return 0;  // already OK
-    
-    // Shrink display buffer stepwise: Max → Optimal → Small → Micro
-    static const DisplayBuffer steps[] = { BufferOptimal, BufferSmall, BufferMicro };
-    int currentLines = display_get_buffer_lines();
-    
-    for (int i = 0; i < 3; i++) {
-        int targetLines = static_cast<int>(steps[i]);
-        if (targetLines >= currentLines) continue;  // skip larger or equal
-        
-        Serial.printf("[MemMgr] DRAM pressure: %u < %u, shrink buffer %d -> %d lines\n",
-                      (unsigned)dramBefore, (unsigned)minFree,
-                      currentLines, targetLines);
-        
-        if (display_set_buffer(steps[i])) {
-            currentLines = targetLines;
-            size_t dramNow = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-            Serial.printf("[MemMgr] DRAM after shrink: %u bytes free\n", (unsigned)dramNow);
-            
-            if (dramNow >= minFree) {
-                return dramNow - dramBefore;
-            }
-        }
+void MemoryManager::makeRoom(size_t bytes) {
+    const size_t free = freeInternal();
+    const int lines = display_get_buffer_lines();
+    const size_t stride = display_buffer_stride();
+    if (free >= bytes || lines <= 1 || !stride)
+        return;
+
+    // Release just the missing whole rows. Stay usable even on very wide panels.
+    const size_t missing = 1 + (bytes - free - 1) / stride;
+    const int keep = missing >= size_t(lines) ? 1 : lines - static_cast<int>(missing);
+    display_resize_buffer(keep);
+    m_lastPressure = millis();
+    m_growFailed = false;
+}
+
+void MemoryManager::balanceDisplay(bool appChanged) {
+    constexpr uint32_t sampleMs = 100;
+    constexpr uint32_t stableMs = 500;
+    constexpr uint32_t retryMs = 5000;
+    const uint32_t now = millis();
+    if (!appChanged && now - m_lastCheck < sampleMs)
+        return;
+    m_lastCheck = now;
+
+    const size_t free = freeInternal();
+    if (free < BATCH) {
+        makeRoom(BATCH + MARGIN);
+        return;
     }
-    
-    size_t dramAfter = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    return (dramAfter > dramBefore) ? dramAfter - dramBefore : 0;
+
+    // Wait for some headroom before growing. The first few rows released
+    // under pressure must not be reclaimed on the very next sample.
+    const int lines = display_get_buffer_lines();
+    const int ceiling = display_get_boot_lines();
+    const size_t stride = display_buffer_stride();
+    const size_t growthLimit = BATCH + 2 * MARGIN;
+    if (free < growthLimit + stride)
+        m_lastPressure = now;
+    const uint32_t delayMs = m_growFailed ? retryMs : stableMs;
+    const bool stable = appChanged || now - m_lastPressure >= delayMs;
+    const bool canGrow = stable && lines < ceiling && stride && free >= growthLimit + stride;
+    if (canGrow) {
+        const size_t room = (free - growthLimit) / stride;
+        const size_t extra = std::min(room, size_t(ceiling - lines));
+        m_growFailed = !display_resize_buffer(lines + static_cast<int>(extra));
+        m_lastPressure = now;
+    }
+
+    // Small LVGL objects may use internal RAM again within the same app.
+    if (m_dramLow && freeInternal() >= DRAM_PRESSURE + MARGIN)
+        resetPressure();
 }

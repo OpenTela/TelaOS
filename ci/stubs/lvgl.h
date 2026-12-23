@@ -289,10 +289,9 @@ typedef enum {
     LV_GRID_ALIGN_SPACE_BETWEEN
 } lv_grid_align_t;
 
-typedef int lv_color_format_t;
+using lv_color_format_t = int;
 #define LV_COLOR_FORMAT_ARGB8888 1
 #define LV_COLOR_FORMAT_RGB565 2
-inline uint8_t lv_color_format_get_size(lv_color_format_t cf) { return cf == LV_COLOR_FORMAT_RGB565 ? 2 : 4; }
 
 inline lv_color_t lv_color_hex(uint32_t c) { return lv_color_t{c}; }
 inline lv_color_t lv_color_white() { return lv_color_t{0xFFFFFF}; }
@@ -1335,6 +1334,8 @@ inline void lv_init() {}
 inline bool lv_is_initialized() { return true; }
 inline lv_display_t* lv_display_create(int, int) { return nullptr; }
 inline void lv_display_set_flush_cb(lv_display_t*, lv_display_flush_cb_t) {}
+// The mock exposes only RGB565 displays.
+inline uint32_t lv_draw_buf_width_to_stride(uint32_t width, lv_color_format_t) { return width * 2; }
 inline void lv_display_set_buffers(lv_display_t*, void*, void*, int, int) {}
 inline void lv_display_set_color_format(lv_display_t*, int) {}
 inline void lv_display_flush_ready(lv_display_t*) {}

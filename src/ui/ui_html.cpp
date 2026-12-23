@@ -28,6 +28,7 @@
 #include "widgets/widget_button.h"
 #include "core/state_store.h"
 #include "hal/display_hal.h"
+#include "utils/memory_manager.h"
 #include "ble/ble_bridge.h"
 #include "utils/log_config.h"
 #include "esp_heap_caps.h"
@@ -425,26 +426,22 @@ static void parse_system(const UI::ParsedElement& root) {
     
     // Check for <display buffer="..."/>
     auto display = system->find("display");
-    DisplayBuffer targetBuffer = BufferOptimal;  // default of <display buffer="auto">
-    bool hasDisplayTag = false;
-    
-    if (display) {
-        hasDisplayTag = true;
-        auto buffer = display->get("buffer");
-        if (buffer == "micro" || buffer == "min") {
-            targetBuffer = BufferMicro;
-        } else if (buffer == "small") {
-            targetBuffer = BufferSmall;
-        } else if (buffer == "optimal" || buffer == "medium") {
-            targetBuffer = BufferOptimal;
-        } else if (buffer == "max") {
-            targetBuffer = BufferMax;
-        } else if (buffer == "auto" || buffer.empty()) {
-            targetBuffer = BufferOptimal;
-        }
-        LOG_I(Log::UI, "system: display buffer=%.*s (%d lines)", (int)buffer.size(), buffer.data(), targetBuffer);
+    // A preset is a temporary hint during construction. Auto keeps all
+    // available rows and lets the pressure controller handle changes.
+    if (display && !system->find("network")) {
+        const auto buffer = display->get("buffer");
+        DisplayBuffer hint = BufferMax;
+        if (buffer == "micro" || buffer == "min")
+            hint = BufferMicro;
+        else if (buffer == "small")
+            hint = BufferSmall;
+        else if (buffer == "optimal" || buffer == "medium")
+            hint = BufferOptimal;
+        const int lines = display_buffer_lines(hint);
+        if (hint != BufferMax && lines < display_get_buffer_lines())
+            display_resize_buffer(lines);
     }
-    
+
     // Check for <network/> — enables BLE bridge for HTTP requests
     auto network = system->find("network");
     if (network) {
@@ -454,21 +451,11 @@ static void parse_system(const UI::ParsedElement& root) {
         if (BLEBridge::isInitialized()) {
             LOG_I(Log::UI, "config: network — BLE already running");
         } else {
-            // BLE needs ~40KB DRAM. Check if we need to reduce buffer
-            size_t freeDram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-            const size_t BLE_REQUIRED = 40000;
-            
+            constexpr size_t BLE_REQUIRED = 40000;
+            MemoryManager::instance().makeRoom(BLE_REQUIRED);
+            const size_t freeDram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
             if (freeDram < BLE_REQUIRED) {
-                Serial.printf("[system] BLE needs %u bytes, only %u free - reducing buffer\n", 
-                             BLE_REQUIRED, freeDram);
-                display_set_buffer(BufferSmall);
-                freeDram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-                Serial.printf("[system] After buffer reduction: %u bytes free\n", freeDram);
-            }
-            
-            freeDram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-            if (freeDram < BLE_REQUIRED) {
-                LOG_E(Log::UI, "system: NOT ENOUGH MEMORY FOR BLE! Need %u, have %u", BLE_REQUIRED, freeDram);
+                LOG_E(Log::UI, "BLE needs %u bytes, only %u free", (unsigned)BLE_REQUIRED, (unsigned)freeDram);
                 g_core.store().set("_error", P::String("BLE: not enough memory"));
                 return;
             }
@@ -485,9 +472,6 @@ static void parse_system(const UI::ParsedElement& root) {
             LOG_I(Log::UI, "config: network enabled");
         }
         Serial.flush();
-    } else if (hasDisplayTag) {
-        // Only display tag, no network - apply buffer setting
-        display_set_buffer(targetBuffer);
     }
 }
 
@@ -876,7 +860,7 @@ __attribute__((noinline)) static P::String preprocess_html(const char* html, int
 }
 
 // Parse metadata sections (config, state, timer, script, style) from <app>
-static void parse_head(const char *html) {
+static void parse_head(const char *html, bool initializeState) {
     // Clear previous CSS
     UI::Css::instance().clear();
     
@@ -893,7 +877,8 @@ static void parse_head(const char *html) {
     if (!app) {
         LOG_W(Log::UI, "No <app> found, using root");
         // Fallback: use root
-        parse_state(doc);
+        if (initializeState)
+            parse_state(doc);
         parse_timers(doc);
         parse_script(doc);
         parse_style(doc);
@@ -942,7 +927,8 @@ static void parse_head(const char *html) {
         LOG_D(Log::UI, "App icon: %s", g_core.app().appIcon().c_str());
     }
     
-    parse_state(*app);
+    if (initializeState)
+        parse_state(*app);
     parse_templates(html);  // after state, so @for can check conflicts
     parse_timers(*app);
     parse_script(*app);
@@ -1404,6 +1390,7 @@ void ui_show_page_internal(const char *path) {
         }
         
         // Hide all standalone pages
+        g_core.dismissKeyboard();
         for (int i = 0; i < g_core.app().pagesCount(); i++) {
             lv_obj_add_flag(g_core.app().pageObj(i), LV_OBJ_FLAG_HIDDEN);
         }
@@ -1424,9 +1411,7 @@ void ui_show_page_internal(const char *path) {
         }
         
         // Navigate to tile using tileview API
-        lv_obj_set_tile_id(g_core.app().group(grp_idx).tileview, page_idx, 0, LV_ANIM_OFF);
-        g_core.app().group(grp_idx).current_page_idx = page_idx;
-        g_core.app().group(grp_idx).updateIndicator(page_idx);
+        g_core.app().group(grp_idx).selectPage(page_idx);
         
         g_core.app().setCurrentGroup(grp_idx);
         g_core.app().setCurrentPage(INVALID_INDEX);
@@ -1458,12 +1443,7 @@ void ui_show_page_internal(const char *path) {
             }
         }
         
-        // Hide keyboards
-        for (int i = 0; i < g_core.app().pagesCount(); i++) {
-            if (g_core.app().keyboards[i]) {
-                lv_obj_add_flag(g_core.app().keyboards[i], LV_OBJ_FLAG_HIDDEN);
-            }
-        }
+        g_core.dismissKeyboard();
         
         // Show/hide standalone pages
         for (int i = 0; i < g_core.app().pagesCount(); i++) {
@@ -2104,7 +2084,7 @@ void parse_children(const char *html, int len, lv_obj_t *parent) {
     }
 }
 
-int ui_html_render_internal(const char *html) {
+int ui_html_render_internal(const char *html, bool initializeState) {
     if (!html) return INVALID_INDEX;
     
     LOG_D(Log::UI, "render_internal: starting");
@@ -2116,7 +2096,7 @@ int ui_html_render_internal(const char *html) {
     
     // Pass 0: Parse <head>/<app> sections
     LOG_D(Log::UI, "render_internal: parse_head...");
-    parse_head(html);
+    parse_head(html, initializeState);
     LOG_D(Log::UI, "render_internal: parse_head done");
     
     if (!g_core.app().appVersion().empty() && g_core.app().appVersion() != "0.0") {
