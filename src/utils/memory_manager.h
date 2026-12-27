@@ -10,8 +10,8 @@
  * Used by lv_custom_alloc.cpp for lv_malloc_core / lv_realloc_core.
  * Display buffer bypasses this entirely (uses heap_caps_malloc directly).
  *
- * optimizeDRAM() — shrinks display buffer to free DRAM when pressure is high.
- * Called automatically after app render. Restores on return to launcher.
+ * Check display memory on the UI thread between refreshes. The allocator
+ * never resizes the draw buffer while LVGL may still be using it.
  */
 
 #include <cstddef>
@@ -47,9 +47,9 @@ public:
     void* realloc(void* p, size_t size);
     void  free(void* p);
 
-    /// Shrink display buffer until DRAM free >= minFree bytes.
-    /// Returns bytes freed (0 if already sufficient).
-    size_t optimizeDRAM(size_t minFree = DRAM_MIN_FREE);
+    // A concrete request (e.g. BLE startup) can ask for space immediately.
+    void makeRoom(size_t bytes);
+    void balanceDisplay(bool appChanged = false);
 
 private:
     MemoryManager() = default;
@@ -57,8 +57,15 @@ private:
     bool m_dramLow = false;
     uint16_t m_allocCount = 0;
 
+    uint32_t m_lastCheck = 0;
+    uint32_t m_lastPressure = 0;
+    bool m_growFailed = false;
+
     static constexpr size_t DRAM_THRESHOLD = 512;
-    static constexpr size_t DRAM_PRESSURE  = 50000;
-    static constexpr size_t DRAM_MIN_FREE  = 40000;
     static constexpr uint16_t PRESSURE_CHECK_INTERVAL = 32;
+    // At most this many bytes in small LVGL allocations between two samples.
+    static constexpr size_t BATCH = DRAM_THRESHOLD * PRESSURE_CHECK_INTERVAL;
+    static constexpr size_t MARGIN = BATCH / 4;
+    // Allow one more batch to finish before the allocator checks pressure.
+    static constexpr size_t DRAM_PRESSURE = 2 * BATCH + MARGIN;
 };
