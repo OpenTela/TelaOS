@@ -28,6 +28,7 @@
 #include "widgets/widget_button.h"
 #include "core/state_store.h"
 #include "hal/display_hal.h"
+#include "utils/memory_manager.h"
 #include "ble/ble_bridge.h"
 #include "utils/log_config.h"
 #include "esp_heap_caps.h"
@@ -425,27 +426,22 @@ static void parse_system(const UI::ParsedElement& root) {
     
     // Check for <display buffer="..."/>
     auto display = system->find("display");
-    DisplayBuffer targetBuffer = BufferOptimal;  // default: 1/8 screen, above LVGL recommendation
-    bool hasDisplayTag = false;
-    
-    if (display) {
-        hasDisplayTag = true;
-        auto buffer = display->get("buffer");
-        if (buffer == "micro" || buffer == "min") {
-            targetBuffer = BufferMicro;
-        } else if (buffer == "small") {
-            targetBuffer = BufferSmall;
-        } else if (buffer == "optimal" || buffer == "medium") {
-            targetBuffer = BufferOptimal;
-        } else if (buffer == "max") {
-            targetBuffer = BufferMax;
-        } else if (buffer == "auto" || buffer.empty()) {
-            targetBuffer = BufferOptimal;
-        }
-        LOG_I(Log::UI, "system: display buffer=%.*s (%d lines)",
-              (int)buffer.size(), buffer.data(), display_buffer_lines(targetBuffer));
+    // A preset is a temporary hint during construction. Auto keeps all
+    // available rows and lets the pressure controller handle changes.
+    if (display && !system->find("network")) {
+        const auto buffer = display->get("buffer");
+        DisplayBuffer hint = BufferMax;
+        if (buffer == "micro" || buffer == "min")
+            hint = BufferMicro;
+        else if (buffer == "small")
+            hint = BufferSmall;
+        else if (buffer == "optimal" || buffer == "medium")
+            hint = BufferOptimal;
+        const int lines = display_buffer_lines(hint);
+        if (hint != BufferMax && lines < display_get_buffer_lines())
+            display_resize_buffer(lines);
     }
-    
+
     // Check for <network/> — enables BLE bridge for HTTP requests
     auto network = system->find("network");
     if (network) {
@@ -455,21 +451,11 @@ static void parse_system(const UI::ParsedElement& root) {
         if (BLEBridge::isInitialized()) {
             LOG_I(Log::UI, "config: network — BLE already running");
         } else {
-            // BLE needs ~40KB DRAM. Check if we need to reduce buffer
-            size_t freeDram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-            const size_t BLE_REQUIRED = 40000;
-            
+            constexpr size_t BLE_REQUIRED = 40000;
+            MemoryManager::instance().makeRoom(BLE_REQUIRED);
+            const size_t freeDram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
             if (freeDram < BLE_REQUIRED) {
-                Serial.printf("[system] BLE needs %u bytes, only %u free - reducing buffer\n", 
-                             BLE_REQUIRED, freeDram);
-                display_set_buffer(BufferSmall);
-                freeDram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-                Serial.printf("[system] After buffer reduction: %u bytes free\n", freeDram);
-            }
-            
-            freeDram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-            if (freeDram < BLE_REQUIRED) {
-                LOG_E(Log::UI, "system: NOT ENOUGH MEMORY FOR BLE! Need %u, have %u", BLE_REQUIRED, freeDram);
+                LOG_E(Log::UI, "BLE needs %u bytes, only %u free", (unsigned)BLE_REQUIRED, (unsigned)freeDram);
                 g_core.store().set("_error", P::String("BLE: not enough memory"));
                 return;
             }
@@ -486,9 +472,6 @@ static void parse_system(const UI::ParsedElement& root) {
             LOG_I(Log::UI, "config: network enabled");
         }
         Serial.flush();
-    } else if (hasDisplayTag) {
-        // Only display tag, no network - apply buffer setting
-        display_set_buffer(targetBuffer);
     }
 }
 
