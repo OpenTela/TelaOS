@@ -23,16 +23,17 @@ constexpr int32_t display_get_width() { return SCREEN_WIDTH; }
 constexpr int32_t display_get_height() { return SCREEN_HEIGHT; }
 #endif
 
-// Buffer size presets: fractions of screen height (power-of-2 divisors)
+// Divisors of three screen heights. On a 480-line panel LVGL draws
+// 180, 90, 45 or 22 lines per pass (docs/ROADMAP.md, decision 28).
 enum DisplayBuffer {
-    BufferMicro   = 32,  // emergency only
-    BufferSmall   = 16,  // compact, usable with BLE
-    BufferOptimal = 8,   // default, LVGL recommended
-    BufferMax     = 4    // max performance
+    BufferMicro   = 64,
+    BufferSmall   = 32,
+    BufferOptimal = 16,
+    BufferMax     = 8
 };
 
 inline int display_buffer_lines(DisplayBuffer size) {
-    const int lines = display_get_height() / static_cast<int>(size);
+    const int lines = display_get_height() * 3 / static_cast<int>(size);
     return lines > 0 ? lines : 1;
 }
 
@@ -40,7 +41,9 @@ inline int display_buffer_lines(DisplayBuffer size) {
 bool display_init();
 
 // Dynamic buffer management
-bool display_set_buffer(DisplayBuffer size);
+// Only resize between refreshes on the UI thread.
+bool display_resize_buffer(int lines);
+size_t display_buffer_stride();
 int  display_get_buffer_lines();
 int  display_get_boot_lines();    // max achieved at boot (fragmentation ceiling)
 

@@ -915,12 +915,19 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         }
         return true;
     }
+    if (cmd == "dram-until") {
+        if (a.size() != 2 || !hooks_.dramUntil)
+            return fail("dram-until <free bytes|release> requires a board heap");
+        if (!hooks_.dramUntil(a[1]))
+            return fail("dram-until: could not reach " + a[1]);
+        return true;
+    }
     // expect mem.<heap>_<field> <value | lo..hi>   e.g. expect mem.dram_free 40000..999999
     if (cmd == "expect" && need(3) && a[1].rfind("mem.", 0) == 0) {
         double v = 0;
         if (!hooks_.memValue) return fail("no memory model in this build");
         if (!hooks_.memValue(a[1].substr(4), v)) {
-            fail(a[1] + ": no such memory figure (dram_|psram_ + free, min_free, largest, total, blocks, failed)");
+            fail(a[1] + ": no such memory figure (display_lines or dram_|psram_ + free, min_free, largest, total, blocks, failed)");
             return true;
         }
         char buf[32];
