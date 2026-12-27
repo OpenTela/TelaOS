@@ -15,6 +15,7 @@
 #include "sim_tela.h"
 #include "sim_window.h"
 #include "sim_heap.h"
+#include "esp_heap_caps.h"
 #include "sim_stack.h"
 #include "sim_stack_report.h"
 #include "sim_storage.h"
@@ -436,6 +437,27 @@ int main(int argc, char** argv) {
         return out;
     };
 #endif
+#ifndef SIM_NATIVE_RUNTIME
+    // Use real TLSF allocations, outside the firmware's loop. Never change its counters by hand.
+    std::unique_ptr<void, decltype(&SimHeap::capsFree)> heldDram(nullptr, SimHeap::capsFree);
+    hooks.dramUntil = [&](const std::string& target) {
+        if (target == "release") {
+            heldDram.reset();
+            return true;
+        }
+        size_t bytes = 0;
+        const auto end = target.data() + target.size();
+        const auto parsed = std::from_chars(target.data(), end, bytes);
+        const bool invalidSize = parsed.ec != std::errc{} || parsed.ptr != end || !bytes;
+        if (invalidSize || heldDram)
+            return false;
+        const auto free = SimHeap::stats(SimHeap::DRAM).free;
+        if (free <= bytes)
+            return false;
+        heldDram.reset(SimHeap::capsMalloc(free - bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        return heldDram != nullptr;
+    };
+#endif
     hooks.memJson = [] {
         std::string j = SimHeap::json();  // {"dram": …, "psram": …}
 #ifdef SIM_NATIVE_RUNTIME
@@ -445,6 +467,10 @@ int main(int argc, char** argv) {
         return j;
     };
     hooks.memValue = [](const std::string& figure, double& value) {
+        if (figure == "display_lines") {
+            value = display_get_buffer_lines();
+            return true;
+        }
         const size_t cut = figure.find('_');
         if (cut == std::string::npos) return false;
         const std::string heap = figure.substr(0, cut), field = figure.substr(cut + 1);
