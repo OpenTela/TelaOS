@@ -15,10 +15,10 @@
 // ============================================
 // State
 // ============================================
-static lv_color_t*      s_buf       = nullptr;
+static void*             s_buf       = nullptr;
 static size_t            s_bufSize   = 0;
 static int               s_bufLines  = 0;
-static int               s_bootLines = 0;      // max achieved at boot (fragmentation ceiling)
+static size_t            s_bootBytes = 0;      // survives a mode change while under pressure
 static lv_display_t*     s_display   = nullptr;
 static SemaphoreHandle_t s_mutex     = nullptr;
 #ifdef TELA_DISPLAY_CONFIGURE_COLOR
@@ -27,15 +27,17 @@ static lv_color_format_t s_format = LV_COLOR_FORMAT_RGB565;
 static constexpr lv_color_format_t s_format = LV_COLOR_FORMAT_RGB565;
 #endif
 
-static size_t bufferRowBytes(int32_t width, lv_color_format_t format) {
-#ifdef TELA_DISPLAY_CONFIGURE_COLOR
-    if (format == LV_COLOR_FORMAT_XRGB8888)
-        return lv_draw_buf_width_to_stride(width, format);
+static constexpr uint32_t kBufferCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+
+static size_t bufferLimit() {
+#ifdef SIM_NATIVE_RUNTIME
+    // Native heap queries report nominal board sizes, not a host allocation limit.
+    return SIZE_MAX;
 #else
-    (void)format;
+    if (!s_buf)
+        return heap_caps_get_largest_free_block(kBufferCaps);
+    return s_bufSize + heap_caps_get_free_size(kBufferCaps);
 #endif
-    // Keep the existing RGB565 allocation budget for board profiles.
-    return static_cast<size_t>(width) * sizeof(lv_color_t);
 }
 
 #ifdef TELA_DISPLAY_CONFIGURE_RESOLUTION
@@ -47,14 +49,11 @@ static bool configureResolution(int32_t width, int32_t height, lv_color_format_t
         return false;
     if (s_display) {
         const auto stride = lv_draw_buf_width_to_stride(width, format);
-        if (!s_buf || stride > s_bufSize)
+        if (!s_buf || !stride || stride > s_bufSize)
             return false;
         s_width = width;
         s_height = height;
-        s_bufLines = static_cast<int>(s_bufSize / bufferRowBytes(width, format));
-        if (!s_bufLines)
-            s_bufLines = 1;
-        s_bootLines = s_bufLines;
+        s_bufLines = static_cast<int>(s_bufSize / stride);
 #ifdef TELA_DISPLAY_CONFIGURE_COLOR
         if (s_format != format)
             lv_display_set_color_format(s_display, format);
@@ -136,17 +135,24 @@ bool display_init() {
     LvFsSd::registerDrive();   // A: -> /sd (SD card)
 
     // 6. Allocate LVGL draw buffer (DRAM, fallback chain)
-    const DisplayBuffer fallback[] = { BufferMax, BufferOptimal, BufferSmall, BufferMicro };
     s_buf = nullptr;
 
-    for (int i = 0; i < 4 && !s_buf; i++) {
-        s_bufLines = display_buffer_lines(fallback[i]);
-        s_bufSize  = bufferRowBytes(display_get_width(), s_format) * s_bufLines;
-        s_buf = (lv_color_t*)heap_caps_malloc(s_bufSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (!s_buf) {
-            Serial.printf("[LVGL] Buffer %d lines (%u bytes) — not enough DRAM\n",
-                          s_bufLines, (unsigned)s_bufSize);
-        }
+    // Use the display pixel format and row alignment LVGL uses for partial
+    // rendering. sizeof(lv_color_t) is unrelated to the panel's stride.
+    const size_t stride = lv_draw_buf_width_to_stride(display_get_width(), s_format);
+    const size_t limit = bufferLimit();
+    // Halving visits all presets. A large panel can require even less than
+    // BufferMicro when tested against the memory budget of a small board.
+    for (int lines = display_buffer_lines(BufferMax); lines > 0; lines /= 2) {
+        if (!stride || stride > limit / lines)
+            continue;
+        const size_t bytes = stride * lines;
+        s_buf = heap_caps_malloc(bytes, kBufferCaps);
+        if (!s_buf)
+            continue;
+        s_bufSize = bytes;
+        s_bufLines = lines;
+        break;
     }
 
     if (!s_buf) {
@@ -155,7 +161,7 @@ bool display_init() {
     }
 
     Serial.printf("[LVGL] Buffer: %d lines x 1 (%u bytes)\n", s_bufLines, (unsigned)s_bufSize);
-    s_bootLines = s_bufLines;  // remember ceiling for later resize
+    s_bootBytes = s_bufSize;
 
     // 7. Create LVGL display — flush callback from Device (raw function pointer)
     s_display = lv_display_create(display_get_width(), display_get_height());
@@ -221,56 +227,29 @@ int display_get_buffer_lines() {
     return s_bufLines;
 }
 
-int display_get_boot_lines() {
-    return s_bootLines;
+size_t display_buffer_stride() {
+    return lv_draw_buf_width_to_stride(display_get_width(), s_format);
 }
 
-bool display_set_buffer(DisplayBuffer size) {
-    if (!s_display) {
-        Serial.println("[Display] Error: display not initialized");
+int display_get_boot_lines() {
+    const size_t stride = display_buffer_stride();
+    return stride ? static_cast<int>(s_bootBytes / stride) : 0;
+}
+
+bool display_resize_buffer(int targetLines) {
+    if (!s_display || targetLines < 1)
         return false;
-    }
-
-    int targetLines = display_buffer_lines(size);
-
-    if (s_bufLines == targetLines) {
-        Serial.printf("[Display] Buffer already %d lines\n", s_bufLines);
+    if (targetLines == s_bufLines)
         return true;
-    }
+    const size_t stride = display_buffer_stride();
+    if (!stride || stride > bufferLimit() / targetLines)
+        return false;
+    const size_t newSize = stride * targetLines;
 
-    size_t newSize = bufferRowBytes(display_get_width(), s_format) * targetLines;
-    size_t oldSize = s_bufSize;
-
-    Serial.printf("[Display] Resize: %d -> %d lines (need %u bytes)\n",
-                  s_bufLines, targetLines, (unsigned)newSize);
-    Serial.printf("[Display] DRAM before free: %u bytes\n",
-                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-
-    // Free old buffer first to make room
-    lv_color_t* oldBuf = s_buf;
-    s_buf = nullptr;
-
-    if (oldBuf) {
-        heap_caps_free(oldBuf);
-        Serial.printf("[Display] Freed old buffer (%u bytes), DRAM now: %u\n",
-                      (unsigned)oldSize,
-                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-    }
-
-    // Allocate new
-    lv_color_t* newBuf = (lv_color_t*)heap_caps_malloc(newSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-
+    // A failed resize must leave LVGL's active buffer valid.
+    void* newBuf = heap_caps_realloc(s_buf, newSize, kBufferCaps);
     if (!newBuf) {
-        Serial.printf("[Display] FAILED: not enough DRAM for %d lines\n", targetLines);
-        // Restore old size as fallback
-        newBuf = (lv_color_t*)heap_caps_malloc(oldSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (newBuf) {
-            s_buf = newBuf;
-            lv_display_set_buffers(s_display, s_buf, nullptr, s_bufSize, LV_DISPLAY_RENDER_MODE_PARTIAL);
-            Serial.println("[Display] Restored previous buffer size");
-        } else {
-            Serial.println("[Display] CRITICAL: Cannot allocate ANY buffer!");
-        }
+        Serial.printf("[Display] Not enough DRAM for %d lines, keeping %d\n", targetLines, s_bufLines);
         return false;
     }
 
@@ -282,6 +261,5 @@ bool display_set_buffer(DisplayBuffer size) {
 
     Serial.printf("[Display] OK: buffer now %d lines, DRAM free: %u\n",
                   s_bufLines, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-    Serial.flush();
     return true;
 }
