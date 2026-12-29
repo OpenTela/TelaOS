@@ -30,7 +30,7 @@ enum class TextCase : uint8_t { None, Upper, Lower, Inherit };
 enum class FontFamily : uint8_t { Ubuntu, Serif, Sans, Mono, DejaVu, Inherit };
 
 #ifdef TELAOS_SIM
-#define TELA_DESKTOP_FONTS 1
+#define TELA_DESKTOP_FONTS 2
 int desktopFontScale();
 const lv_font_t* desktopFont(int logicalSize, bool bold, bool italic, FontFamily family);
 int desktopFontFace(const lv_font_t* font, int& logicalSize, FontFamily& family, int* pixels);
