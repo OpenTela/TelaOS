@@ -372,8 +372,6 @@ if(BUILD_TESTING)
         add_test(NAME simulator_settings COMMAND "${Python3_EXECUTABLE}" -B
           "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_settings.py" "$<TARGET_FILE:telaos_sim>")
         set_tests_properties(simulator_settings PROPERTIES TIMEOUT 65)
-      endif()
-      if(EXISTS "${TELAOS_DIR}/src/ui/ui_system_controls.h")
         add_test(NAME simulator_shade COMMAND "${CMAKE_COMMAND}"
           "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/shade-tests"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_shade.cmake")

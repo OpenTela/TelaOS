@@ -1,5 +1,5 @@
 #include "sim_desktop.h"
-#if __has_include("ui/ui_system_controls.h")
+#if __has_include("ui/ui_settings.h")
 #include "ui/ui_shade.h"
 #endif
 #if __has_include("ui/ui_clipboard.h")
@@ -360,7 +360,7 @@ bool Desktop::applyDisplay(bool running, WindowCommand change) {
                     home();
                 }
             }
-#if __has_include("ui/ui_system_controls.h")
+#if __has_include("ui/ui_settings.h")
             if (rebuild)
                 Shade::instance().relayout();
 #endif
