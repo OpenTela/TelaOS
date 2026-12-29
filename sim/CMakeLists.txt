@@ -203,12 +203,12 @@ foreach(face Regular Bold Italic BoldItalic)
   configure_file("${CMAKE_CURRENT_SOURCE_DIR}/../fonts/ubuntu/Ubuntu-${face}.ttf"
     "${resource_dir}/fonts/Ubuntu-${face}.ttf" COPYONLY)
   foreach(family Serif Sans Mono)
-    configure_file("${TELAOS_DIR}/fonts/liberation/Liberation${family}-${face}.ttf"
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/../fonts/liberation/Liberation${family}-${face}.ttf"
       "${resource_dir}/fonts/Liberation${family}-${face}.ttf" COPYONLY)
   endforeach()
 endforeach()
 foreach(face Regular Bold)
-  configure_file("${TELAOS_DIR}/fonts/dejavu/DejaVuSans-${face}.ttf"
+  configure_file("${CMAKE_CURRENT_SOURCE_DIR}/../fonts/dejavu/DejaVuSans-${face}.ttf"
     "${resource_dir}/fonts/DejaVuSans-${face}.ttf" COPYONLY)
 endforeach()
 # Order matters: sim shims first, real LVGL before TelaCI stubs (which carry a mock lvgl.h)
