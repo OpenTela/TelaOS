@@ -81,8 +81,7 @@ int main() {
     TEST("sys mem: the JSON as text");
     {
         auto r = Console::exec("sys mem");
-        const std::string text = r.payload ? std::string((const char*)r.payload, r.payloadSize) : "";
-        free(r.payload);
+        const std::string text = r.payload ? std::string((const char*)r.payload.get(), r.payloadSize) : "";
         const bool isText = r.success && r.type == Console::ResponseType::StringData;
         const bool both = text.rfind("{\"dram\": {\"total\": ", 0) == 0 && text.find("\"psram\": {") != std::string::npos;
         if (isText && both)

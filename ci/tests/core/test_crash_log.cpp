@@ -274,8 +274,7 @@ int main() {
         LittleFS.reset();
         LittleFS.writeFile(CrashLog::kPath, "{\"reset\":\"panic\"}\n{\"reset\":\"brownout\"}\n");
         auto r = Console::exec("sys crash");
-        const std::string text = r.payload ? std::string((const char*)r.payload, r.payloadSize) : "";
-        free(r.payload);
+        const std::string text = r.payload ? std::string((const char*)r.payload.get(), r.payloadSize) : "";
         const bool isText = r.success && r.type == Console::ResponseType::StringData;
         const char* expected = "{\"reset\":\"panic\"}\n{\"reset\":\"brownout\"}\n";
         if (isText && text == expected)
