@@ -303,7 +303,7 @@ std::optional<InputBounds> keyboardInputBounds() {
 void applyKeyboardInput(const EditInput& input) {
     if (Shade::instance().isOpen()) {
         if (input.key == EditKey::Cancel) {
-#if __has_include("ui/ui_system_controls.h")
+#if __has_include("ui/ui_settings.h")
             Shade::instance().back();
 #else
             Shade::instance().close();
