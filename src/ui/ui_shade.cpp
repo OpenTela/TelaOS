@@ -11,10 +11,12 @@
 #include "utils/log_config.h"
 #include "utils/font.h"
 #include <Arduino.h>
+#include <string>
 
 namespace {
 using namespace UI::SystemControls;
 constexpr int minimumPercent = 5;
+constexpr uint32_t scrimColor = 0x040810;  // the shade's full-screen background
 
 int asPercent(int level) {
     return std::clamp((level * 100 + 127) / 255, minimumPercent, 100);
@@ -78,6 +80,8 @@ void Shade::applyConfig() {
     // asleep, the backlight stays off: waking sets it
     if (!display_is_asleep())
         display_set_brightness(m_userBrightness);
+
+    BLEBridge::setPairing(cfg.getBool("bluetooth.pairing"));
     const bool startBluetooth = cfg.getBool("bluetooth.enabled") && !BLEBridge::isInitialized();
     if (startBluetooth)
         BLEBridge::init();
@@ -137,7 +141,7 @@ struct Shade::Layout {
 };
 
 void Shade::createUI() {
-    m_scrim = surface(lv_layer_top(), lv_pct(100), lv_pct(100), 0x040810, 0);
+    m_scrim = surface(lv_layer_top(), lv_pct(100), lv_pct(100), scrimColor, 0);
     lv_obj_add_event_cb(m_scrim, onClose, LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(m_scrim, swipeUp, LV_EVENT_GESTURE, nullptr);
     lv_obj_remove_flag(m_scrim, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -434,6 +438,36 @@ void Shade::saveBrightness() {
         return;
     App::Manager::instance().systemConfig.set("display.brightness", int(m_userBrightness));
     m_brightnessChanged = false;
+}
+
+void Shade::wake() {
+    lv_display_trigger_activity(nullptr);  // or the next inactivity tick would put it back to sleep
+    restoreBrightness();
+}
+
+void Shade::showCode(uint32_t code) {
+    wake();
+    if (!m_code) {
+        // the shade's own background, over everything
+        m_code = surface(lv_layer_top(), SCREEN_WIDTH, SCREEN_HEIGHT, scrimColor, 0);
+        const auto digitsFont = SCREEN_WIDTH >= 400 ? &Ubuntu_72px : &Ubuntu_48px;
+        lv_obj_t* title = label(m_code, "Bluetooth: код", &Ubuntu_16px, white);
+        lv_obj_align(title, LV_ALIGN_CENTER, 0, -SCREEN_HEIGHT / 6);
+        m_codeDigits = label(m_code, "", digitsFont, white);
+        lv_obj_align(m_codeDigits, LV_ALIGN_CENTER, 0, 0);
+    }
+    std::string digits = std::to_string(code % 1000000 + 1000000).substr(1);  // six, leading zeros
+    digits.insert(3, " ");
+    lv_label_set_text(m_codeDigits, digits.c_str());
+    lv_obj_align(m_codeDigits, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_remove_flag(m_code, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(m_code);
+}
+
+void Shade::hideCode() {
+    if (!m_code)
+        return;
+    lv_obj_add_flag(m_code, LV_OBJ_FLAG_HIDDEN);
 }
 
 void Shade::onBrightness(lv_event_t* e) {
