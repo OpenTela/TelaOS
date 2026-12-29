@@ -523,13 +523,16 @@ struct Viewport {
             // A centered viewBox can leave most of the viewport transparent.
             // Keep the original pixel grid and omit equal whole-pixel strips
             // only if the resulting bitmap fits at native resolution.
-            if (trim && !viewBox.empty() && style.mode == Fit::Contain && size.span() <= 4096 &&
-                (size.x * size.y > limit || size.span() > maxSide)) {
+            const bool canTrimToFit = trim && !viewBox.empty() && style.mode == Fit::Contain &&
+                size.span() <= 4096 && (size.x * size.y > limit || size.span() > maxSide);
+            if (canTrimToFit) {
                 const Point content = box * std::min(size.x / box.x, size.y / box.y);
                 const Point gap = (size - content) * .5f;
                 const Point cut{std::max(0.f, std::floor(gap.x) - 1), std::max(0.f, std::floor(gap.y) - 1)};
                 const Point cropped = size - cut * 2;
-                if (cropped.span() <= maxSide && std::round(cropped.x) * std::round(cropped.y) <= limit) {
+                const bool fitsBitmap = cropped.span() <= maxSide &&
+                    std::round(cropped.x) * std::round(cropped.y) <= limit;
+                if (fitsBitmap) {
                     bitmap.trimX = cut.x > 0;
                     bitmap.trimY = cut.y > 0;
                     size = cropped;
@@ -1034,12 +1037,14 @@ struct Raster {
         }
         // The viewBox is not a clip. Retry with the full viewport if any
         // geometry, including a transformed stroke, reaches a removed strip.
-        if (bitmap.trimY && (top < margin.y || bottom + margin.y > bitmap.height))
+        const bool outsideVerticalBounds = bitmap.trimY && (top < margin.y || bottom + margin.y > bitmap.height);
+        if (outsideVerticalBounds)
             return false;
         if (bitmap.trimX) {
             for (int i = 0; i < path.count; ++i) {
                 const auto& edge = path.edges[i];
-                if (std::min(edge.a.x, edge.b.x) < margin.x || std::max(edge.a.x, edge.b.x) + margin.x > w)
+                const bool outsideHorizontalBounds = std::min(edge.a.x, edge.b.x) < margin.x || std::max(edge.a.x, edge.b.x) + margin.x > w;
+                if (outsideHorizontalBounds)
                     return false;
             }
         }

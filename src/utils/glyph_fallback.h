@@ -12,7 +12,8 @@ struct GlyphAlternative {
 };
 
 inline GlyphAlternative glyphAlternative(uint32_t cp) {
-    if (cp >= 0xff01 && cp <= 0xff5e) return {cp - 0xfee0};
+    if (cp >= 0xff01 && cp <= 0xff5e)
+        return {cp - 0xfee0};
     switch (cp) {
         case 0xfffd: return {'?'};
         case U'‐': case U'‑': case U'‒': case U'–': case U'—': case U'−': return {'-'};

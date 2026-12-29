@@ -109,7 +109,8 @@ int lookup(std::string_view key) {
         const int start = kIndex[mid].name;
         const std::string_view name(kNames + start, kIndex[mid + 1].name - start);
         const int cmp = key.compare(name);
-        if (!cmp) return kIndex[mid].value;
+        if (!cmp)
+            return kIndex[mid].value;
         if (cmp < 0)
             hi = mid;
         else
@@ -132,9 +133,12 @@ uint32_t numericValue(uint32_t cp) {
 }
 
 int digit(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
     return 16;
 }
 }  // namespace
@@ -147,12 +151,14 @@ const char* decodeEntity(const char* p, const char* end, P::String& out, EntityC
     if (start < end && *start == '#') {
         const char* q = start + 1;
         const bool hex = q < end && (*q == 'x' || *q == 'X');
-        if (hex) ++q;
+        if (hex)
+            ++q;
         const int radix = hex ? 16 : 10;
         const auto* digits = q;
         uint32_t cp = 0;
         while (q < end && digit(*q) < radix) {
-            if (cp <= 0x10ffff) cp = cp * radix + digit(*q);
+            if (cp <= 0x10ffff)
+                cp = cp * radix + digit(*q);
             ++q;
         }
         const bool semi = q < end && *q == ';';
@@ -178,9 +184,12 @@ const char* decodeEntity(const char* p, const char* end, P::String& out, EntityC
         // Only a subset of names may omit ';'. Use the longest valid prefix.
         for (int n = app ? 0 : std::min(length, kLegacy); n > 0; --n) {
             const int index = lookup(std::string_view(start, n));
-            if (index < 0 || !(index & 0x8000)) continue;
+            if (index < 0 || !(index & 0x8000))
+                continue;
             const auto* next = start + n;
-            if (context == EntityContext::Attribute && next < end && (*next == '=' || nameChar(*next)))
+            const bool ambiguousAttribute = context == EntityContext::Attribute && next < end &&
+                (*next == '=' || nameChar(*next));
+            if (ambiguousAttribute)
                 break;
             out += kValues + (index & 0x7fff);
             return next;
@@ -191,7 +200,8 @@ const char* decodeEntity(const char* p, const char* end, P::String& out, EntityC
 }
 
 P::String decodeEntities(const P::String& s, EntityContext context) {
-    if (s.find('&') == P::String::npos) return s;
+    if (s.find('&') == P::String::npos)
+        return s;
     P::String out;
     out.reserve(s.size());
     const char* end = s.data() + s.size();

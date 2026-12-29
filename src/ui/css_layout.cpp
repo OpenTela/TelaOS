@@ -33,7 +33,9 @@ int layoutFlags(lv_obj_t* o) {
 #ifndef LVGL_MOCK_ENABLED
     lv_style_value_t v{};
     const auto prop = layoutProp();
-    if (o && prop != LV_STYLE_PROP_INV && lv_obj_get_local_style_prop(o, prop, &v, 0) == LV_STYLE_RES_FOUND)
+    const bool hasLayoutFlags = o && prop != LV_STYLE_PROP_INV &&
+        lv_obj_get_local_style_prop(o, prop, &v, 0) == LV_STYLE_RES_FOUND;
+    if (hasLayoutFlags)
         return v.num;
 #else
     (void)o;
@@ -68,20 +70,24 @@ bool cssFlexContainer(lv_obj_t* o) { return layoutFlags(o) & FlexContainer; }
 void alignAbsolute(lv_obj_t* o) {
 #ifndef LVGL_MOCK_ENABLED
     const auto flags = layoutFlags(o);
-    if (!(flags & (AnchorLeft | AnchorTop))) return;
+    if (!(flags & (AnchorLeft | AnchorTop)))
+        return;
     auto* host = lv_obj_get_parent(o);
     auto* anchor = host;
     while (anchor && !cssPositioned(anchor))
         anchor = lv_obj_get_parent(anchor);
-    if (!anchor || anchor == host) return;
+    if (!anchor || anchor == host)
+        return;
     lv_area_t origin, box;
     lv_obj_get_content_coords(host, &origin);
     lv_obj_get_content_coords(anchor, &box);
     const auto dx = box.x1 - lv_obj_get_style_pad_left(anchor, 0) - origin.x1;
     const auto dy = box.y1 - lv_obj_get_style_pad_top(anchor, 0) - origin.y1;
-    if ((flags & AnchorLeft) && lv_obj_get_style_translate_x(o, 0) != dx)
+    const bool moveX = (flags & AnchorLeft) && lv_obj_get_style_translate_x(o, 0) != dx;
+    if (moveX)
         lv_obj_set_style_translate_x(o, dx, 0);
-    if ((flags & AnchorTop) && lv_obj_get_style_translate_y(o, 0) != dy)
+    const bool moveY = (flags & AnchorTop) && lv_obj_get_style_translate_y(o, 0) != dy;
+    if (moveY)
         lv_obj_set_style_translate_y(o, dy, 0);
 #else
     (void)o;
@@ -484,7 +490,8 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
         } else if (name == "flex-basis") {
             basis = value;
         } else if (name == "flex-grow" || name == "flex") {
-            if (growValue(name, value, grow, basis)) hasGrow = true;
+            if (growValue(name, value, grow, basis))
+                hasGrow = true;
         } else if (name == "position") {
             positionValue(value, position);
         } else if (name == "clip") {
@@ -565,7 +572,8 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
         grid(o, decls, em);
     const bool inlineLink = link && inlineDisplay && !floated && position == Position::Static;
     const bool marked = display || middle || inlineBlock || inlineLink || floated || position != Position::Static;
-    if (marked && g_core.app().isHtmlDocument() && layoutProp() != LV_STYLE_PROP_INV) {
+    const bool storeLayoutFlags = marked && g_core.app().isHtmlDocument() && layoutProp() != LV_STYLE_PROP_INV;
+    if (storeLayoutFlags) {
         lv_style_value_t marker{};
         if (floated) {
             marker.num |= Floated;
@@ -578,14 +586,18 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
             marker.num |= InlineLink;
         if (middle)
             marker.num |= Middle;
-        if (display) marker.num |= FlexContainer;
-        if (position != Position::Static) marker.num |= Positioned;
+        if (display)
+            marker.num |= FlexContainer;
+        if (position != Position::Static)
+            marker.num |= Positioned;
         const bool transform = std::any_of(decls.begin(), decls.end(), [](const CssDecl& d) {
             return d.name == "transform" || d.name == "translate";
         });
         if (position == Position::Absolute && !transform) {
-            if (hasEdge[kLeft]) marker.num |= AnchorLeft;
-            if (hasEdge[kTop]) marker.num |= AnchorTop;
+            if (hasEdge[kLeft])
+                marker.num |= AnchorLeft;
+            if (hasEdge[kTop])
+                marker.num |= AnchorTop;
         }
         lv_obj_set_local_style_prop(o, layoutProp(), marker, 0);
     }
@@ -643,10 +655,14 @@ void applyCssLayout(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, CssLa
             const bool fromRight = hasEdge[kRight] && !hasEdge[kLeft];
             // CSS insets start at the padding edge. LVGL starts at the content edge.
             if (absolute && host && cssPositioned(host)) {
-                if (hasEdge[kLeft]) edge[kLeft] -= lv_obj_get_style_pad_left(host, 0);
-                if (hasEdge[kTop]) edge[kTop] -= lv_obj_get_style_pad_top(host, 0);
-                if (hasEdge[kRight]) edge[kRight] -= lv_obj_get_style_pad_right(host, 0);
-                if (hasEdge[kBottom]) edge[kBottom] -= lv_obj_get_style_pad_bottom(host, 0);
+                if (hasEdge[kLeft])
+                    edge[kLeft] -= lv_obj_get_style_pad_left(host, 0);
+                if (hasEdge[kTop])
+                    edge[kTop] -= lv_obj_get_style_pad_top(host, 0);
+                if (hasEdge[kRight])
+                    edge[kRight] -= lv_obj_get_style_pad_right(host, 0);
+                if (hasEdge[kBottom])
+                    edge[kBottom] -= lv_obj_get_style_pad_bottom(host, 0);
             }
             const bool outside = edge[kTop] < -kOverflowRoom || edge[kLeft] < -kOverflowRoom;
             if (position == Position::Absolute && outside)

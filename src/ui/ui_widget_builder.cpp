@@ -732,7 +732,8 @@ static void input_focus_handler(lv_event_t* e) {
 
 static void inputFocusAction(lv_event_t* event) {
     auto* field = static_cast<lv_obj_t*>(lv_event_get_target(event));
-    if (!g_onclick_handler || lv_obj_has_state(field, LV_STATE_DISABLED))
+    const bool ignoreFocus = !g_onclick_handler || lv_obj_has_state(field, LV_STATE_DISABLED);
+    if (ignoreFocus)
         return;
     P::String action;
     UI::Dom::getAttribute(UI::Dom::nodeOf(field), "onfocus", action);

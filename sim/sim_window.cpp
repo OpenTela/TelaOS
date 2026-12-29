@@ -70,7 +70,8 @@ std::string_view applicationKey(const SDL_Keysym& key, bool editing) {
         return "Alt+Left";
     if (navigation && key.sym == SDLK_RIGHT)
         return "Alt+Right";
-    if (!shortcutModifier(mods) || (mods & (KMOD_ALT | KMOD_SHIFT | KMOD_MODE)))
+    const bool unsupportedModifiers = !shortcutModifier(mods) || (mods & (KMOD_ALT | KMOD_SHIFT | KMOD_MODE));
+    if (unsupportedModifiers)
         return {};
     switch (key.sym) {
         case SDLK_l: return "Shortcut+L";

@@ -100,31 +100,38 @@ int main() {
             return UI::Font::familyOf(w ? static_cast<const lv_font_t*>(w->font) : nullptr);
         };
         const auto* fixed = word(LvglMock::g_screen, "Fixed");
-        if (family(byId("serif")) == UI::FontFamily::Serif &&
-            family(byId("short")) == UI::FontFamily::Sans &&
-            family(fixed) == UI::FontFamily::Mono && faceOf(fixed) == "16 bold italic")
+        const bool familiesApplied = family(byId("serif")) == UI::FontFamily::Serif &&
+            family(byId("short")) == UI::FontFamily::Sans && family(fixed) == UI::FontFamily::Mono &&
+            faceOf(fixed) == "16 bold italic";
+        if (familiesApplied)
             PASS();
-        else FAIL("font-family");
+        else
+            FAIL("font-family");
     }
     printf("UI::Font:\n");
     TEST("Glyph alternatives only cover known symbols") {
         const auto search = UI::glyphAlternative(U'🔍');
         const auto unknown = UI::glyphAlternative(U'界');
-        if (search.icon && std::string(search.icon) == "search" && !unknown.icon && !unknown.symbol &&
-            UI::glyphAlternative(U'Ａ').symbol == 'A' && UI::glyphAlternative(0xfffd).symbol == '?')
+        const bool expectedFallbacks = search.icon && std::string(search.icon) == "search" && !unknown.icon &&
+            !unknown.symbol && UI::glyphAlternative(U'Ａ').symbol == 'A' &&
+            UI::glyphAlternative(0xfffd).symbol == '?';
+        if (expectedFallbacks)
             PASS();
-        else FAIL("unexpected substitution");
+        else
+            FAIL("unexpected substitution");
     }
     TEST("Verdana fallback, bold and italic") {
         const auto wide = UI::cssFontFamily("Missing, 'Verdana', sans-serif");
         const auto* bold = UI::Font::get(16, true, false, wide);
         const auto* italic = UI::Font::get(16, true, true, wide);
-        if (wide == UI::FontFamily::DejaVu && UI::cssFontFamily("DejaVu Sans") == wide &&
-            UI::cssFontFamily("Arial, Verdana") == UI::FontFamily::Sans &&
-            UI::Font::familyOf(bold) == wide && UI::Font::isBold(bold) &&
-            UI::Font::familyOf(italic) == UI::FontFamily::Sans && UI::Font::isItalic(italic))
+        const bool correctFaces = wide == UI::FontFamily::DejaVu && UI::cssFontFamily("DejaVu Sans") == wide &&
+            UI::cssFontFamily("Arial, Verdana") == UI::FontFamily::Sans && UI::Font::familyOf(bold) == wide &&
+            UI::Font::isBold(bold) && UI::Font::familyOf(italic) == UI::FontFamily::Sans &&
+            UI::Font::isItalic(italic);
+        if (correctFaces)
             PASS();
-        else FAIL("wide sans face");
+        else
+            FAIL("wide sans face");
     }
     TEST("get(20, false, true): the italic face of 20px") {
         const lv_font_t* f = UI::Font::get(20, false, true);

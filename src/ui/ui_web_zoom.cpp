@@ -92,7 +92,8 @@ public:
             original.undo(object);
             return;
         }
-        if (lv_obj_add_event_cb(object, removed, LV_EVENT_DELETE, stored.get()))
+        const bool attached = lv_obj_add_event_cb(object, removed, LV_EVENT_DELETE, stored.get());
+        if (attached)
             stored.release();
         else
             stored->undo(object);
@@ -205,7 +206,8 @@ void PageZoom::apply(lv_obj_t* tree) const {
     // LVGL derives the texture scale only when alignment changes, using the
     // current box. Wait for flex and percentage lengths to settle first.
     lv_obj_tree_walk(tree, [](lv_obj_t* object, void* data) {
-        if (!lv_obj_has_class(object, &lv_image_class) || !lv_image_get_src(object))
+        const bool skipObject = !lv_obj_has_class(object, &lv_image_class) || !lv_image_get_src(object);
+        if (skipObject)
             return LV_OBJ_TREE_WALK_NEXT;
         const bool stretch = lv_image_get_inner_align(object) == LV_IMAGE_ALIGN_STRETCH;
         if (stretch || *static_cast<int*>(data) != 100) {

@@ -642,7 +642,8 @@ struct InlineLayout {
         }
         case L_FONT: {
             const auto family = UI::cssFontFamily(attr(t, "face"));
-            if (family != UI::FontFamily::Inherit) s.family = family;
+            if (family != UI::FontFamily::Inherit)
+                s.family = family;
             P::String c = attr(t, "color");
             if (is_color(c.c_str())) s.color = parse_color(c.c_str());  // an invalid color is ignored
             if (int f = fontForHtmlSize(attr(t, "size"))) s.font = f;
@@ -656,6 +657,10 @@ struct InlineLayout {
     bool imageText = false;
     const auto decls = textDecls(t);
     std::string_view height;
+    const auto isInlineSpacing = [](std::string_view property) {
+        return property == "margin" || property == "margin-left" || property == "margin-right" ||
+               property == "padding" || property == "padding-left" || property == "padding-right";
+    };
     for (const UI::CssDecl& d : decls) {
         if (d.name == "color") {
             UI::CssColor c;
@@ -683,8 +688,7 @@ struct InlineLayout {
             layout.inlineBox = sameNoCase(d.value, "inline-block") || sameNoCase(d.value, "inline-flex");
         } else if (d.name == "background" || d.name == "background-color") {
             layout.decorated = true;
-        } else if (d.name == "margin" || d.name == "margin-left" || d.name == "margin-right" ||
-                   d.name == "padding" || d.name == "padding-left" || d.name == "padding-right") {
+        } else if (isInlineSpacing(d.name)) {
             if (d.value != "0" && d.value != "0px" && d.value != "auto")
                 layout.spaced = true;
         } else if (d.name == "border") {
@@ -697,10 +701,13 @@ struct InlineLayout {
             s.middle = sameNoCase(d.value, "middle");
         } else if (d.name == "text-transform") {
             s.textCase = UI::cssTextCase(d.value, s.textCase);
-            if (s.textCase == UI::TextCase::Inherit) s.textCase = base.textCase;
+            if (s.textCase == UI::TextCase::Inherit)
+                s.textCase = base.textCase;
         } else if (d.name == "-tela-glyph-fallback") {
-            if (sameNoCase(d.value, "auto")) s.glyphFallback = 1;
-            if (sameNoCase(d.value, "none")) s.glyphFallback = 0;
+            if (sameNoCase(d.value, "auto"))
+                s.glyphFallback = 1;
+            if (sameNoCase(d.value, "none"))
+                s.glyphFallback = 0;
         } else if (d.name == "font-family" || d.name == "font") {
             const bool shorthand = d.name == "font";
             const auto family = shorthand ? UI::fontShorthandFamily(d.value) : UI::cssFontFamily(d.value);
@@ -1259,8 +1266,10 @@ bool quirksMode(lv_obj_t* box) {
         if (laidOut && block && !m.keep) {
             const int32_t width = lv_obj_get_content_width(box);
             int32_t px;
-            if (UI::cssMarginPx(c, 0, width, px)) m.own[kAbove] = px;
-            if (UI::cssMarginPx(c, 2, width, px)) m.own[kBelow] = px;
+            if (UI::cssMarginPx(c, 0, width, px))
+                m.own[kAbove] = px;
+            if (UI::cssMarginPx(c, 2, width, px))
+                m.own[kBelow] = px;
             for (int side : {1, 3}) {
                 if (!UI::cssMarginPx(c, side, width, px))
                     continue;
@@ -1532,7 +1541,8 @@ public:
                 const bool space = out.size() == before + 1 && isspace(static_cast<unsigned char>(out.back()));
                 if (space && !ctx_.pre) {
                     out.pop_back();
-                    if (!lastSpace_) out += ' ';
+                    if (!lastSpace_)
+                        out += ' ';
                 }
                 lastSpace_ = space;
                 continue;
@@ -1636,7 +1646,8 @@ void Seg::flush() {
         if (it.type == Item::ATOM) atoms = true;
         if (it.type != Item::TEXT) continue;
         if (!it.st.plain()) formatted = true;
-        if (it.st.middle || it.st.shift || it.st.lineHeight != kInheritLineHeight)
+        const bool customMetrics = it.st.middle || it.st.shift || it.st.lineHeight != kInheritLineHeight;
+        if (customMetrics)
             lineMetrics = true;
         if (it.st.link() && !(lastLink && lastLink->same(it.st))) ++links;
         lastLink = it.st.link() ? &it.st : nullptr;
@@ -2194,7 +2205,8 @@ void lineUpRow(lv_obj_t* row) {
         // text without enlarging the line. An inline-block keeps its box.
         int32_t above = it.top + it.base + extra.above;
         int32_t below = it.h - it.base + it.bottom + extra.total - extra.above;
-        if (lv_obj_check_type(c, &lv_label_class) && UI::cssInlineLink(c)) {
+        const bool inlineLink = lv_obj_check_type(c, &lv_label_class) && UI::cssInlineLink(c);
+        if (inlineLink) {
             const int pad = lv_obj_get_style_space_top(c, 0);
             above -= it.top;
             below -= it.bottom + pad + lv_obj_get_style_space_bottom(c, 0);
@@ -2305,7 +2317,8 @@ void joinFragments(lv_obj_t* row, int count, int gap) {
             count = i;
             break;
         }
-        if (remaining) lv_obj_set_style_margin_right(part, margin + remaining, 0);
+        if (remaining)
+            lv_obj_set_style_margin_right(part, margin + remaining, 0);
         remaining += advance;
         lv_obj_set_style_margin_left(part, -remaining - gap, 0);
     }
@@ -2440,14 +2453,17 @@ void Seg::asWords() {
             if (it.st.opa < LV_OPA_COVER) lv_obj_set_style_text_opa(w, it.st.opa, LV_PART_MAIN);
             const lv_font_t* around = lv_obj_get_style_text_font(w, LV_PART_MAIN);  // the row's
             const auto* selected = runFont(it.st, around);
-            if (selected) lv_obj_set_style_text_font(w, selected, LV_PART_MAIN);
+            if (selected)
+                lv_obj_set_style_text_font(w, selected, LV_PART_MAIN);
             if (gapWidth) {
                 const auto* font = selected ? selected : around;
                 const int adjustment = UI::Font::wordAdjustment(font, word.c_str(), wordRemainder, spaced ? gapWidth : 0);
-                if (adjustment) lv_obj_set_style_margin_right(w, adjustment, 0);
+                if (adjustment)
+                    lv_obj_set_style_margin_right(w, adjustment, 0);
                 ++fragments;
                 if (!joined) {
-                    if (fragments > 1) joinFragments(row, fragments, gapWidth);
+                    if (fragments > 1)
+                        joinFragments(row, fragments, gapWidth);
                     fragments = 0;
                 }
             }
@@ -4139,7 +4155,8 @@ void thElement(const TagRef& t, lv_obj_t* parent) {
                 makeClickable(lv_obj_get_child(parent, -1), s.href, s.onclick);
             const auto& ancestors = UI::CssScope::ancestors();
             if (!ancestors.empty()) {
-                if (auto* overlay = UI::Css::instance().linkOverlay(parent, ancestors.back()))
+                auto* overlay = UI::Css::instance().linkOverlay(parent, ancestors.back());
+                if (overlay)
                     makeClickable(overlay, s.href, s.onclick);
             }
             return;

@@ -111,7 +111,8 @@ bool cssLineHeight(std::string_view v, float fontPx, int32_t& rule) {
         n = n * fontPx / 100;
     else if (!cssLengthPx(v, fontPx, n))
         return false;
-    if (n < 0 || !std::isfinite(n)) return false;
+    if (n < 0 || !std::isfinite(n))
+        return false;
     rule = std::lround(std::clamp(n, 1.f, float(INT16_MAX)) * kLineUnits);
     return true;
 }
@@ -220,7 +221,9 @@ LineSpacing cssLineSpacing(lv_obj_t* text, float headingEm) {
     }
     // A heading's fractional em survives the choice of a bitmap face.
     // Use Verdana's hhea metrics for its DejaVu Sans substitute.
-    if (!rule && headingEm > 0 && g_core.app().isHtmlDocument() && Font::familyOf(font) == FontFamily::DejaVu) {
+    const bool useHeadingMetrics = !rule && headingEm > 0 && g_core.app().isHtmlDocument() &&
+        Font::familyOf(font) == FontFamily::DejaVu;
+    if (useHeadingMetrics) {
         const int ascent = static_cast<int>(2059 * headingEm / 2048 + .5f);
         const int descent = static_cast<int>(430 * headingEm / 2048 + .5f);
         const int h = lv_font_get_line_height(font);

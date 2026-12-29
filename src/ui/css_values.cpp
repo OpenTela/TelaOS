@@ -392,7 +392,8 @@ bool calculate(std::string_view s, float em, float basis, float& px) {
             ++i;
         term.length = i != start;
         if (term.length) {
-            if (!lengthUnit(term.value, s.substr(start, i - start), em, term.value))
+            const bool invalidUnit = !lengthUnit(term.value, s.substr(start, i - start), em, term.value);
+            if (invalidUnit)
                 return false;
         } else if (i < s.size() && s[i] == '%') {
             if (basis < 0)
@@ -421,7 +422,8 @@ bool calculate(std::string_view s, float em, float basis, float& px) {
                 break;
             term = stack[level].sum;
             if (level == 0) {
-                if (i != s.size() || !term.length || std::abs(term.value) >= 2147483648.f)
+                const bool invalidLength = i != s.size() || !term.length || std::abs(term.value) >= 2147483648.f;
+                if (invalidLength)
                     return false;
                 px = term.value;
                 return true;
@@ -444,7 +446,8 @@ bool cssLengthPx(std::string_view text, float em, float& px) {
 
 bool cssLength(std::string_view text, float em, int32_t& px) {
     float out;
-    if (!cssLengthPx(text, em, out)) return false;
+    if (!cssLengthPx(text, em, out))
+        return false;
     px = static_cast<int32_t>(std::lround(out));
     return true;
 }
@@ -475,13 +478,15 @@ int cssFontSize(std::string_view text, float parentPx, float* computed) {
     text = trimmed(text);
     float v = 0;
     if (equalsNoCase(text.substr(0, 5), "calc(")) {
-        if (!calculate(text, parentPx, parentPx, v)) return 0;
+        if (!calculate(text, parentPx, parentPx, v))
+            return 0;
     } else if (cssPercent(text, v)) {
         v = v * parentPx / 100;
     } else if (!cssLengthPx(text, parentPx, v)) {
         return 0;
     }
-    if (!std::isfinite(v) || v < .5f || v > INT16_MAX) return 0;
+    if (!std::isfinite(v) || v < .5f || v > INT16_MAX)
+        return 0;
     if (computed)
         *computed = v;
     return static_cast<int>(std::lround(v));
@@ -500,10 +505,14 @@ int cssFontWeight(std::string_view text) {
 // The weight in a font shorthand, before its size: font: bold 16px, font: 600 1em; 0 if none
 int fontShorthandWeight(std::string_view value) {
     const P::Array<std::string_view> parts = cssParts(value);
-    if (parts.size() < 2) return 0;  // font: 16px, or a system font name
+    if (parts.size() < 2)
+        return 0;  // font: 16px, or a system font name
     for (std::string_view p : parts) {
-        if (const int w = cssFontWeight(p)) return w;
-        if (!p.empty() && (std::isdigit(static_cast<unsigned char>(p[0])) || p[0] == '.')) break;  // the size
+        if (const int w = cssFontWeight(p))
+            return w;
+        const bool startsSize = !p.empty() && (std::isdigit(static_cast<unsigned char>(p[0])) || p[0] == '.');
+        if (startsSize)
+            break;  // the size
     }
     return 0;
 }
@@ -511,10 +520,14 @@ int fontShorthandWeight(std::string_view value) {
 // The style in the font shorthand: font: italic bold 16px sans-serif; 0 for none
 int fontShorthandStyle(std::string_view value) {
     const P::Array<std::string_view> parts = cssParts(value);
-    if (parts.size() < 2) return 0;
+    if (parts.size() < 2)
+        return 0;
     for (std::string_view p : parts) {
-        if (equalsNoCase(p, "italic") || equalsNoCase(p, "oblique")) return kCssItalic;
-        if (!p.empty() && (std::isdigit(static_cast<unsigned char>(p[0])) || p[0] == '.')) break;  // the size
+        if (equalsNoCase(p, "italic") || equalsNoCase(p, "oblique"))
+            return kCssItalic;
+        const bool startsSize = !p.empty() && (std::isdigit(static_cast<unsigned char>(p[0])) || p[0] == '.');
+        if (startsSize)
+            break;  // the size
     }
     return 0;
 }
@@ -525,7 +538,9 @@ int fontShorthandSize(std::string_view value, float parentPx, float* computed) {
         return cssFontSize(parts[0].substr(0, parts[0].find('/')), parentPx, computed);
     for (std::string_view p : parts) {
         p = p.substr(0, p.find('/'));  // 12px/1.5: the size, then the line height
-        if (p.empty() || std::isdigit(static_cast<unsigned char>(p.back())) || p.back() == '.') continue;
+        const bool numericOrEmpty = p.empty() || std::isdigit(static_cast<unsigned char>(p.back())) || p.back() == '.';
+        if (numericOrEmpty)
+            continue;
         if (const int px = cssFontSize(p, parentPx, computed))
             return px;
     }
@@ -533,10 +548,16 @@ int fontShorthandSize(std::string_view value, float parentPx, float* computed) {
 }
 
 TextCase cssTextCase(std::string_view value, TextCase previous) {
-    if (equalsNoCase(value, "uppercase")) return TextCase::Upper;
-    if (equalsNoCase(value, "lowercase")) return TextCase::Lower;
-    if (equalsNoCase(value, "none") || equalsNoCase(value, "initial")) return TextCase::None;
-    if (equalsNoCase(value, "inherit") || equalsNoCase(value, "unset")) return TextCase::Inherit;
+    if (equalsNoCase(value, "uppercase"))
+        return TextCase::Upper;
+    if (equalsNoCase(value, "lowercase"))
+        return TextCase::Lower;
+    const bool resetCase = equalsNoCase(value, "none") || equalsNoCase(value, "initial");
+    if (resetCase)
+        return TextCase::None;
+    const bool inheritCase = equalsNoCase(value, "inherit") || equalsNoCase(value, "unset");
+    if (inheritCase)
+        return TextCase::Inherit;
     return previous;
 }
 
@@ -559,7 +580,8 @@ FontFamily cssFontFamily(std::string_view value, bool* systemMetrics) {
                            equalsNoCase(name, "Liberation Serif") || (!quoted && equalsNoCase(name, "serif"));
         if (serif)
             return FontFamily::Serif;
-        if (equalsNoCase(name, "Verdana") || equalsNoCase(name, "DejaVu Sans"))
+        const bool wideSans = equalsNoCase(name, "Verdana") || equalsNoCase(name, "DejaVu Sans");
+        if (wideSans)
             return FontFamily::DejaVu;
         const bool sans = equalsNoCase(name, "Arial") || equalsNoCase(name, "Helvetica") ||
                           equalsNoCase(name, "Liberation Sans") || (!quoted && equalsNoCase(name, "sans-serif"));

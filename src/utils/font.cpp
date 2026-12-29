@@ -251,8 +251,9 @@ uint32_t Font::caseGlyph(uint32_t cp, TextCase mode) {
         return cp;
     const bool upper = mode == TextCase::Upper;
     const uint32_t base = upper ? cp - 32 : cp;
-    if ((base >= 'A' && base <= 'Z') || (base >= 0xc0 && base <= 0xde && base != 0xd7) ||
-        (base >= 0x410 && base <= 0x42f))
+    const bool regularCasePair = (base >= 'A' && base <= 'Z') || (base >= 0xc0 && base <= 0xde &&
+        base != 0xd7) || (base >= 0x410 && base <= 0x42f);
+    if (regularCasePair)
         return upper ? base : cp + 32;
     if (upper && cp >= 0x450 && cp <= 0x45f)
         return cp - 80;
@@ -282,8 +283,9 @@ bool viewGlyph(const lv_font_t* font, lv_font_glyph_dsc_t* out, uint32_t cp, uin
     if (view.mode != TextCase::None) {
         const auto mapped = Font::caseGlyph(cp, view.mode);
         const auto following = Font::caseGlyph(next, view.mode);
-        if ((mapped != cp || following != next) && lv_font_get_glyph_dsc(original, out, mapped, following) &&
-            !out->is_placeholder) {
+        const bool hasMappedGlyph = (mapped != cp || following != next) &&
+            lv_font_get_glyph_dsc(original, out, mapped, following) && !out->is_placeholder;
+        if (hasMappedGlyph) {
             out->gid.index = mapped;
             return true;
         }
@@ -347,15 +349,19 @@ const lv_font_t* Font::withSubstitutions(const lv_font_t* font, bool enabled) {
 
 const lv_font_t* Font::styled(const lv_font_t* face, const lv_font_t* parent, TextCase mode, int glyphFallback) {
 #ifndef LVGL_MOCK_ENABLED
-    if (!face) return nullptr;
+    if (!face)
+        return nullptr;
     const auto* inherited = parent && parent->get_glyph_dsc == viewGlyph ? static_cast<const GlyphView*>(parent) : nullptr;
     if (mode == TextCase::Inherit)
         mode = inherited ? inherited->mode : TextCase::None;
     const bool enabled = glyphFallback < 0 ? inherited && inherited->substitute : glyphFallback != 0;
     if (face->get_glyph_dsc == viewGlyph)
         face = face->fallback;
-    if (mode == TextCase::None && !enabled) return face;
-    if (inherited && inherited->fallback == face && inherited->mode == mode && inherited->substitute == enabled)
+    if (mode == TextCase::None && !enabled)
+        return face;
+    const bool reuseFace = inherited && inherited->fallback == face && inherited->mode == mode &&
+        inherited->substitute == enabled;
+    if (reuseFace)
         return inherited;
     // One stable address per combination. Never stack adapters on adapters.
     static P::Map<std::pair<uintptr_t, int>, GlyphView> views;
@@ -431,7 +437,8 @@ const lv_font_t* Font::get(int size, bool bold, bool italic, FontFamily family) 
     // asked for; without its file, the nearest there is: bold italic, bold, italic, regular.
     const int want = (bold ? kBold : 0) | (italic ? kItalic : 0);
     if (family != FontFamily::Ubuntu) {
-        if (const auto* web = webFont(family, size == 13 ? 13 : kSizes[slot(size)], want))
+        const auto* web = webFont(family, size == 13 ? 13 : kSizes[slot(size)], want);
+        if (web)
             return web;
     }
     for (const int i : {slot(size), slot(size, true)}) {
@@ -451,13 +458,15 @@ namespace {
 int faceOf(const lv_font_t* font, int& size, FontFamily* family = nullptr, int* pixels = nullptr) {
     if (!font) return -1;
 #ifndef LVGL_MOCK_ENABLED
-    if (font->get_glyph_dsc == viewGlyph) font = font->fallback;
+    if (font->get_glyph_dsc == viewGlyph)
+        font = font->fallback;
 #endif
 #ifdef TELA_DESKTOP_FONTS
     FontFamily found = FontFamily::Ubuntu;
     const int desktop = desktopFontFace(font, size, found, pixels);
     if (desktop >= 0) {
-        if (family) *family = found;
+        if (family)
+            *family = found;
         return desktop;
     }
 #endif
@@ -473,7 +482,8 @@ int faceOf(const lv_font_t* font, int& size, FontFamily* family = nullptr, int* 
         for (int i = 0; i < kWebSizes; ++i) {
             for (int face = 0; face < kFaces; ++face) {
                 if (webFaces[f][i][face].font == font) {
-                    if (family) *family = static_cast<FontFamily>(f + 1);
+                    if (family)
+                        *family = static_cast<FontFamily>(f + 1);
                     size = kWebPx[i];
                     return face;
                 }
@@ -492,7 +502,8 @@ int Font::wordAdjustment(const lv_font_t* font, const char* text, int& remainder
     if (face < 0 || family == FontFamily::Ubuntu)
         return 0;
     const int index = (static_cast<int>(family) - 1) * 4 + face;
-    if (index >= static_cast<int>(sizeof(kWebFaceIndex) / sizeof(kWebFaceIndex[0])))
+    const bool unknownFace = index >= static_cast<int>(sizeof(kWebFaceIndex) / sizeof(kWebFaceIndex[0]));
+    if (unknownFace)
         return 0;
     const auto& widths = kWebAdvances[kWebFaceIndex[index]];
     const int em = pixels ? pixels : size;

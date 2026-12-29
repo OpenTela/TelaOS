@@ -413,7 +413,8 @@ bool parseCompound(std::string_view s, size_t& i, Compound& c, bool initial, boo
             ++i;
             const std::string_view name = readName(s, i);
             if (name.empty()) {
-                if (malformed) *malformed = true;
+                if (malformed)
+                    *malformed = true;
                 return false;
             }
             if (ch == '.') {
@@ -915,10 +916,12 @@ lv_style_prop_t emProp() {
 #endif
 
 float fontPxOf(lv_obj_t* o) {
-    if (!o) return kCssRemPx;
+    if (!o)
+        return kCssRemPx;
     const int size = UI::Font::sizeOf(lv_obj_get_style_text_font(o, LV_PART_MAIN));
 #ifndef LVGL_MOCK_ENABLED
-    if (g_core.app().isHtmlDocument() && emProp() != LV_STYLE_PROP_INV) {
+    const bool useDocumentUnits = g_core.app().isHtmlDocument() && emProp() != LV_STYLE_PROP_INV;
+    if (useDocumentUnits) {
         const auto v = lv_obj_get_style_prop(o, 0, emProp()).num;
         if (v && (v & 255) == size)
             return static_cast<float>(v >> 8) / kLineUnits;
@@ -953,14 +956,18 @@ std::string_view fontLeading(std::string_view value) {
 // Resolve padding before applySizes needs the outer box. Walk up to a definite
 // width, composing percentage widths and subtracting each wrapper's insets.
 int32_t paddingBasis(lv_obj_t* o, bool root) {
-    if (root) return WebView::width();
-    if (!g_core.app().isHtmlDocument()) return -1;
+    if (root)
+        return WebView::width();
+    if (!g_core.app().isHtmlDocument())
+        return -1;
     float scale = 1, inset = 0;
     for (auto* p = lv_obj_get_parent(o); p; p = lv_obj_get_parent(p)) {
         lv_style_value_t width{};
-        if (lv_obj_get_local_style_prop(p, LV_STYLE_WIDTH, &width, LV_PART_MAIN) != LV_STYLE_RES_FOUND)
+        const bool missingWidth = lv_obj_get_local_style_prop(p, LV_STYLE_WIDTH, &width, LV_PART_MAIN) != LV_STYLE_RES_FOUND;
+        if (missingWidth)
             continue;
-        if (width.num == LV_SIZE_CONTENT) continue;
+        if (width.num == LV_SIZE_CONTENT)
+            continue;
         inset += scale * (lv_obj_get_style_space_left(p, 0) + lv_obj_get_style_space_right(p, 0));
         if (!LV_COORD_IS_PCT(width.num)) {
             scale *= width.num;
@@ -1075,10 +1082,12 @@ void applySizes(lv_obj_t* o, const CssElement& el, const P::Array<CssDecl>& decl
         // The HTML body has a definite containing block. A percentage sets
         // its content width, before padding and borders are added.
         const bool contentWidth = width && mode == Sizing::Content && LV_COORD_IS_PCT(v);
-        if (contentWidth && el.tag == "body" && g_core.app().isHtmlDocument()) {
+        const bool htmlBodyWidth = contentWidth && el.tag == "body" && g_core.app().isHtmlDocument();
+        if (htmlBodyWidth) {
             const int32_t inset = lv_obj_get_style_space_left(o, 0) + lv_obj_get_style_space_right(o, 0);
             int32_t content = 0;
-            if (inset && cssCoord(d.value, em, paddingBasis(o, false), content))
+            const bool includeInsets = inset && cssCoord(d.value, em, paddingBasis(o, false), content);
+            if (includeInsets)
                 v = std::min<int32_t>(LV_COORD_MAX - inset, content) + inset;
         }
         // An in-flow form control in an auto-height row has no definite
@@ -1365,16 +1374,19 @@ void Css::parse(std::string_view css) {
             // DOM queries must not confuse it with a live checkbox state.
             const bool html = g_core.app().isHtmlDocument();
             const bool valid = parseSelector(item, one, html, html ? &malformed : nullptr);
-            if (malformed) break;
+            if (malformed)
+                break;
             if (valid) {
                 if (one.parts.back().pseudo == Pseudo::Placeholder) m_hasPlaceholder = true;
-                if (one.parts.back().pseudo == Pseudo::After) m_hasAfter = true;
+                if (one.parts.back().pseudo == Pseudo::After)
+                    m_hasAfter = true;
                 rule.selectors.push_back(std::move(one));
             } else {
                 LOG_D(Log::UI, "CSS: selector '%.*s' not supported, left out", (int)item.size(), item.data());
             }
         }
-        if (malformed || rule.selectors.empty()) continue;
+        if (malformed || rule.selectors.empty())
+            continue;
         for (const CssDecl& d : decls) {
             if (isCustom(d.name)) m_hasCustom = true;
         }
@@ -1407,26 +1419,36 @@ P::Array<CssDecl> Css::cascade(const CssElement& el, std::string_view inlineStyl
 // A decorative ::after on an image link can cover the positioned box around it.
 // The link itself is flattened into the image, so it has no LVGL wrapper.
 lv_obj_t* Css::linkOverlay(lv_obj_t* parent, const CssElement& el) const {
-    if (!m_hasAfter || !g_core.app().isHtmlDocument()) return nullptr;
+    if (!m_hasAfter || !g_core.app().isHtmlDocument())
+        return nullptr;
     while (parent && !cssPositioned(parent))
         parent = lv_obj_get_parent(parent);
-    if (!parent) return nullptr;
+    if (!parent)
+        return nullptr;
     const auto& anc = CssScope::ancestors();
     const int top = static_cast<int>(anc.size()) - 2;  // already inside the link
     const auto groups = cascadeIn(el, {}, anc, top, customStack(), true, Pseudo::After);
-    if (groups.empty() || groups[0].state) return nullptr;
+    if (groups.empty() || groups[0].state)
+        return nullptr;
     const auto& decls = groups[0].decls;
     bool empty = false, absolute = false, width = false, height = false;
     for (const auto& d : decls) {
         const auto v = trimmed(d.value);
-        if (d.name == "content" && v.size() >= 2 && (v.front() == '"' || v.front() == '\''))
+        const bool quotedContent = d.name == "content" && v.size() >= 2 &&
+            (v.front() == '"' || v.front() == '\'');
+        if (quotedContent)
             empty = v.back() == v.front() && trimmed(v.substr(1, v.size() - 2)).empty();
-        if (d.name == "position") absolute = equalsNoCase(v, "absolute");
-        if (d.name == "display" && equalsNoCase(v, "none")) return nullptr;
-        if (d.name == "width") width = true;
-        if (d.name == "height") height = true;
+        if (d.name == "position")
+            absolute = equalsNoCase(v, "absolute");
+        if (d.name == "display" && equalsNoCase(v, "none"))
+            return nullptr;
+        if (d.name == "width")
+            width = true;
+        if (d.name == "height")
+            height = true;
     }
-    if (!empty || !absolute || !width || !height) return nullptr;
+    if (!empty || !absolute || !width || !height)
+        return nullptr;
     auto* box = lv_obj_create(parent);
     lv_obj_remove_style_all(box);
     lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
@@ -1739,11 +1761,15 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
         int s = 0;
         if (d.name == "font-size")
             px = cssFontSize(d.value, parentEm, &computed);
-        else if (d.name == "font-family") family = cssFontFamily(d.value, &systemMetrics);
-        else if (d.name == "text-transform") textCase = cssTextCase(d.value, textCase);
+        else if (d.name == "font-family")
+            family = cssFontFamily(d.value, &systemMetrics);
+        else if (d.name == "text-transform")
+            textCase = cssTextCase(d.value, textCase);
         else if (d.name == "-tela-glyph-fallback") {
-            if (equalsNoCase(d.value, "auto")) glyphFallback = 1;
-            if (equalsNoCase(d.value, "none")) glyphFallback = 0;
+            if (equalsNoCase(d.value, "auto"))
+                glyphFallback = 1;
+            if (equalsNoCase(d.value, "none"))
+                glyphFallback = 0;
         }
         else if (d.name == "font-weight") w = cssFontWeight(d.value);
         else if (d.name == "font-style") s = cssFontStyle(d.value);
@@ -1789,7 +1815,9 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
     }
 
 #ifndef LVGL_MOCK_ENABLED
-    if (fontPx > 0 && g_core.app().isHtmlDocument() && emProp() != LV_STYLE_PROP_INV) {
+    const bool storeDocumentFontSize = fontPx > 0 && g_core.app().isHtmlDocument() &&
+        emProp() != LV_STYLE_PROP_INV;
+    if (storeDocumentFontSize) {
         const int drawn = UI::Font::sizeOf(lv_obj_get_style_text_font(o, LV_PART_MAIN));
         lv_style_value_t v{};
         if (computed != fontPx && computed < 256)
@@ -1969,7 +1997,8 @@ void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& d
     // Resolve line-height and nowrap against the selected face.
     applyCssText(o, decls, em, state);
     applyCssTransform(o, decls, em, state);
-    if (!base) return;
+    if (!base)
+        return;
 
     // Apply text-valign AFTER height/font are set
     if (!deferredTextValign.empty())
@@ -1986,8 +2015,10 @@ const Rule* Css::findClass(const P::String& className) const {
             if (s.parts.size() != 1) continue;
             const Compound& c = s.parts[0];
             // just .className: not .className:active, :first-child, :not(), ::placeholder
-            if (c.tag.empty() && c.id.empty() && c.attrs.empty() && c.classes.size() == 1 && c.classes[0] == className &&
-                !c.root && !c.hyperlink && !c.states && !c.extra && c.pseudo == Pseudo::None) {
+            const bool plainClassSelector = c.tag.empty() && c.id.empty() && c.attrs.empty() &&
+                c.classes.size() == 1 && c.classes[0] == className && !c.root && !c.hyperlink && !c.states &&
+                !c.extra && c.pseudo == Pseudo::None;
+            if (plainClassSelector) {
                 return &rule;
             }
         }

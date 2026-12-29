@@ -61,7 +61,8 @@ const FontData& faceData(int face) {
         return data;
     std::unique_ptr<uint8_t[]> bytes(new (std::nothrow) uint8_t[length]);
     in.seekg(0);
-    if (!bytes || !in.read(reinterpret_cast<char*>(bytes.get()), length))
+    const bool readFailed = !bytes || !in.read(reinterpret_cast<char*>(bytes.get()), length);
+    if (readFailed)
         return data;
     data.bytes = std::move(bytes);
     data.size = length;
@@ -126,7 +127,8 @@ int UI::desktopFontFace(const lv_font_t* font, int& logicalSize, FontFamily& fam
     for (const auto& entry : fonts) {
         if (entry.font == font) {
             logicalSize = entry.logical;
-            if (pixels) *pixels = entry.pixels;
+            if (pixels)
+                *pixels = entry.pixels;
             family = static_cast<FontFamily>(entry.face / 4);
             return entry.face % 4;
         }
