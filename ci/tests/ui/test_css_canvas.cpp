@@ -63,6 +63,16 @@ static void expectColor(const char* name, int i, bool has, uint32_t want = 0) {
 int main() {
     printf("=== html {} and body {} on the page ===\n\n");
 
+    g_core.initDynamicApp(nullptr);
+    g_core.app().setHtmlDocument(true);
+    render(R"(<body style="background:#181818"><p>Test</p></body>)");
+    expectBg("standalone inline body background fills page", 0, true, 0x181818);
+    g_core.initDynamicApp(nullptr);
+    g_core.app().setHtmlDocument(true);
+    render(R"(<style>body.night { background: #193753 }</style><body class="night">Test</body>)");
+    expectBg("standalone body class fills page", 0, true, 0x193753);
+    g_core.initDynamicApp(nullptr);
+
     render(R"(<app><style>body { background: #ffffff; color: #101010; }</style>
       <ui default="/a"><page id="a"><p>x</p></page></ui></app>)");
     expectBg("body's background: the page's", 0, true, 0xffffff);

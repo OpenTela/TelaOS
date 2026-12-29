@@ -26,6 +26,8 @@ static const char* APP = R"HTML(
     .lhpx { line-height: 30px; }
     .lhpct { line-height: 200%; }
     .lhbig { font-size: 32px; line-height: 1.25; }
+    .lhzero { line-height: 0; }
+    .lhnormal { line-height: normal; }
     .dots { width: 100px; white-space: nowrap; text-overflow: ellipsis; }
     .cut { width: 100px; white-space: nowrap; }
     .nw { white-space: nowrap; }
@@ -46,6 +48,8 @@ static const char* APP = R"HTML(
       <label class="lhpx" id="lhpx">lhpx</label>
       <label class="lhpct" id="lhpct">lhpct</label>
       <label class="lhbig" id="lhbig">lhbig</label>
+      <label class="lhzero" id="lhzero">zero</label>
+      <label class="lhnormal" id="lhnormal">normal</label>
       <label class="dots" id="dots">a long line that does not fit</label>
       <label class="cut" id="cut">a long line that does not fit</label>
       <label class="nw" id="nw">one line</label>
@@ -100,6 +104,8 @@ int main() {
     expectInt("line-height: 30px", "lhpx", &MW::lineSpace, 14);
     expectInt("line-height: 200%", "lhpct", &MW::lineSpace, 16);
     expectInt("line-height: 1.25 with font-size: 32px", "lhbig", &MW::lineSpace, 8);
+    expectInt("zero keeps a positive LVGL line advance", "lhzero", &MW::lineSpace, -15);
+    expectInt("normal uses the font's own line", "lhnormal", &MW::lineSpace, 0);
 
     printf("\nOne line:\n");
     {

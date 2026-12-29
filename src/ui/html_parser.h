@@ -64,6 +64,8 @@ class Parser {
 public:
     // Parse full document
     static ParsedElement parse(std::string_view html);
+    // BAX reads <ui> attributes here. The page walker consumes its children.
+    static ParsedElement parseHeader(std::string_view html);
     
     // Parse and iterate elements (memory efficient for large docs)
     static void forEach(std::string_view html, 
@@ -77,40 +79,6 @@ public:
     static std::string_view extractSection(std::string_view html, 
                                             std::string_view tag);
 
-private:
-    struct ParseContext {
-        std::string_view src;
-        size_t pos = 0;
-        P::Array<P::String> open;  // elements being parsed, outermost first (for implied end tags)
-        
-        bool eof() const { return pos >= src.size(); }
-        char peek() const { return eof() ? '\0' : src[pos]; }
-        char get() { return eof() ? '\0' : src[pos++]; }
-        void skip(size_t n = 1) { pos += n; }
-        void skipWs();
-        
-        std::string_view remaining() const { 
-            return pos < src.size() ? src.substr(pos) : ""; 
-        }
-        
-        // Extract content until closing tag
-        P::String extractUntilClose(const P::String& tag) {
-            P::String closeTag = P::String("</") + tag.c_str() + ">";
-            size_t closePos = remaining().find(closeTag.c_str());
-            if (closePos == std::string_view::npos) return "";
-            
-            P::String content(remaining().data(), closePos);
-            skip(closePos + closeTag.size());
-            return content;
-        }
-    };
-    
-    static ParsedElement parseElement(ParseContext& ctx);
-    static P::String parseTagName(ParseContext& ctx);
-    static P::Map<P::String, P::String> parseAttrs(ParseContext& ctx);
-    static P::String parseAttrValue(ParseContext& ctx);
-    static P::String parseText(ParseContext& ctx);
-    static void skipComment(ParseContext& ctx);
 };
 
 // ============ STYLE PARSER ============

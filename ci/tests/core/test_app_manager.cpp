@@ -106,7 +106,8 @@ int main() {
         // Should find at least our 3 HTML apps (may include native apps too)
         int htmlCount = 0;
         for (auto& a : apps) {
-            if (a.source == App::AppInfo::HTML) htmlCount++;
+            if (a.source == App::AppInfo::Bax)
+                htmlCount++;
         }
         if (htmlCount >= 3) PASS();
         else { FAIL(""); printf("      html apps: %d, total: %zu\n", htmlCount, apps.size()); }
@@ -160,7 +161,8 @@ int main() {
 
     TEST("source is HTML for fs apps") {
         auto* app = findApp("calc");
-        if (app && app->source == App::AppInfo::HTML) PASS();
+        if (app && app->source == App::AppInfo::Bax)
+            PASS();
         else FAIL("");
     }
 
@@ -260,6 +262,26 @@ int main() {
         else FAIL("new app not found");
     }
 
+    TEST("HTML entries share the launcher with BAX, with BAX first") {
+        setupVFS();
+        LittleFS.writeFile("/apps/calc/index.html", "<title>Do not replace calculator</title>");
+        LittleFS.mkdir("/apps/demo");
+        LittleFS.writeFile("/apps/demo/index.html", "<!doctype html><head><TITLE>Demo</TITLE></head>");
+        LittleFS.mkdir("/apps/page");
+        LittleFS.writeFile("/apps/page/page.htm", "<p>Hello</p>");
+        mgr().init();
+        auto* calc = findApp("calc");
+        auto* demo = findApp("demo");
+        auto* page = findApp("page");
+        const bool bax = calc && !calc->isDocument() && calc->path() == "/apps/calc/calc.bax";
+        const bool index = demo && demo->isDocument() && demo->path() == "/apps/demo/index.html";
+        const bool named = page && page->isDocument() && page->path() == "/apps/page/page.htm";
+        if (bax && index && named && demo->title == "Demo")
+            PASS();
+        else
+            FAIL("wrong HTML entry point or title");
+    }
+
     // === Empty /apps ===
     printf("\nEdge cases:\n");
 
@@ -279,7 +301,8 @@ int main() {
         mgr().init();
         int htmlCount = 0;
         for (auto& a : mgr().apps()) {
-            if (a.source == App::AppInfo::HTML) htmlCount++;
+            if (a.source == App::AppInfo::Bax)
+                htmlCount++;
         }
         if (htmlCount == 0) PASS();
         else { FAIL(""); printf("      html=%d\n", htmlCount); }

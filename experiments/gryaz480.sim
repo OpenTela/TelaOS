@@ -1,0 +1,27 @@
+# --headless --open experiments/gryaz480/gryaz480.bax --script experiments/gryaz480.sim
+wait 900
+expect $beam "Нет звука"
+expect $toneText "ТЕМБР"
+tap "PLAY"
+wait 150
+expect $playText "PLAY"
+tap "REC"
+wait 150
+expect $recText "REC"
+tap "GLITCH"
+wait 130
+tap "1/32"
+wait 150
+tap "BASE"
+wait 180
+shot groove_fx
+expect $pad8 "FM"
+tap "НОТЫ"
+wait 150
+tap "ACID"
+tap "F"
+wait 150
+shot groove_acid
+expect $lane contains "ACID"
+expect mem.dram_failed 0
+quit

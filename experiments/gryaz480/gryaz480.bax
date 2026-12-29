@@ -1,0 +1,357 @@
+<app os="1.0" title="Грязь 480" version="2.2">
+  <ui default="/deck">
+    <page id="deck" bgcolor="#090d19">
+      <button x="8" y="6" w="101" h="44" radius="9" font="20" onclick="play" bgcolor="{playBg}" color="#ffffff">{playText}</button>
+      <button x="116" y="6" w="47" h="44" radius="9" font="24" onclick="slower" bgcolor="#242d44" color="#ffffff">-</button>
+      <label x="174" y="4" color="#ffffff" font="24">{bpm}</label>
+      <label x="177" y="29" color="#cdd7f9" font="14">BPM</label>
+      <button x="229" y="6" w="47" h="44" radius="9" font="24" onclick="faster" bgcolor="#242d44" color="#ffffff">+</button>
+      <button x="283" y="6" w="87" h="44" radius="9" font="18" onclick="record" bgcolor="{recBg}" color="#ffffff">{recText}</button>
+      <button x="377" y="6" w="95" h="44" radius="9" font="18" onclick="switchBank" bgcolor="#29314b" color="#ffffff">{bank}</button>
+      <button x="8" y="56" w="74" h="44" radius="9" font="16" onclick="selectTrack('1')" bgcolor="{t1}" color="#ffffff">KICK</button>
+      <button x="86" y="56" w="74" h="44" radius="9" font="16" onclick="selectTrack('2')" bgcolor="{t2}" color="#ffffff">SNARE</button>
+      <button x="164" y="56" w="74" h="44" radius="9" font="16" onclick="selectTrack('3')" bgcolor="{t3}" color="#ffffff">HAT</button>
+      <button x="242" y="56" w="74" h="44" radius="9" font="16" onclick="selectTrack('4')" bgcolor="{t4}" color="#ffffff">CLAP</button>
+      <button x="320" y="56" w="74" h="44" radius="9" font="16" onclick="selectTrack('5')" bgcolor="{t5}" color="#ffffff">BASS</button>
+      <button x="398" y="56" w="74" h="44" radius="9" font="16" onclick="selectTrack('6')" bgcolor="{t6}" color="#ffffff">ACID</button>
+      <button x="8" y="106" w="120" h="45" radius="9" font="18" onclick="mode" bgcolor="{modeBg}" color="#ffffff">{mode}</button>
+      <label x="136" y="120" color="#9edfc9" font="16">{lane}</label>
+      <label x="294" y="120" color="#d4ddf2" font="16">{beam}</label>
+      <button x="377" y="106" w="95" h="45" radius="9" font="16" onclick="toggleTone" bgcolor="{toneBg}" color="#ffffff">{toneText}</button>
+      <button x="8" y="158" w="54" h="51" radius="9" font="18" onclick="step('1')" bgcolor="{b1}" color="#ffffff">{s1}</button>
+      <button x="66" y="158" w="54" h="51" radius="9" font="18" onclick="step('2')" bgcolor="{b2}" color="#ffffff">{s2}</button>
+      <button x="124" y="158" w="54" h="51" radius="9" font="18" onclick="step('3')" bgcolor="{b3}" color="#ffffff">{s3}</button>
+      <button x="182" y="158" w="54" h="51" radius="9" font="18" onclick="step('4')" bgcolor="{b4}" color="#ffffff">{s4}</button>
+      <button x="244" y="158" w="54" h="51" radius="9" font="18" onclick="step('5')" bgcolor="{b5}" color="#ffffff">{s5}</button>
+      <button x="302" y="158" w="54" h="51" radius="9" font="18" onclick="step('6')" bgcolor="{b6}" color="#ffffff">{s6}</button>
+      <button x="360" y="158" w="54" h="51" radius="9" font="18" onclick="step('7')" bgcolor="{b7}" color="#ffffff">{s7}</button>
+      <button x="418" y="158" w="54" h="51" radius="9" font="18" onclick="step('8')" bgcolor="{b8}" color="#ffffff">{s8}</button>
+      <button x="8" y="215" w="54" h="51" radius="9" font="18" onclick="step('9')" bgcolor="{b9}" color="#ffffff">{s9}</button>
+      <button x="66" y="215" w="54" h="51" radius="9" font="18" onclick="step('10')" bgcolor="{b10}" color="#ffffff">{s10}</button>
+      <button x="124" y="215" w="54" h="51" radius="9" font="18" onclick="step('11')" bgcolor="{b11}" color="#ffffff">{s11}</button>
+      <button x="182" y="215" w="54" h="51" radius="9" font="18" onclick="step('12')" bgcolor="{b12}" color="#ffffff">{s12}</button>
+      <button x="244" y="215" w="54" h="51" radius="9" font="18" onclick="step('13')" bgcolor="{b13}" color="#ffffff">{s13}</button>
+      <button x="302" y="215" w="54" h="51" radius="9" font="18" onclick="step('14')" bgcolor="{b14}" color="#ffffff">{s14}</button>
+      <button x="360" y="215" w="54" h="51" radius="9" font="18" onclick="step('15')" bgcolor="{b15}" color="#ffffff">{s15}</button>
+      <button x="418" y="215" w="54" h="51" radius="9" font="18" onclick="step('16')" bgcolor="{b16}" color="#ffffff">{s16}</button>
+      <button x="8" y="279" w="155" h="53" radius="9" font="18" onclick="grit" bgcolor="{dBg}" color="#ffffff">{drive}</button>
+      <button x="170" y="279" w="144" h="53" radius="9" font="16" onclick="swing" bgcolor="#273653" color="#ffffff">{shuffle}</button>
+      <button x="321" y="279" w="151" h="53" radius="9" font="16" onclick="clearLane" bgcolor="#353048" color="#ffffff">{clearText}</button>
+      <button x="8" y="343" w="112" h="59" radius="9" font="22" onclick="pad('1')" bgcolor="{p1}" color="#ffffff">{pad1}</button>
+      <button x="125" y="343" w="112" h="59" radius="9" font="22" onclick="pad('2')" bgcolor="{p2}" color="#ffffff">{pad2}</button>
+      <button x="242" y="343" w="112" h="59" radius="9" font="22" onclick="pad('3')" bgcolor="{p3}" color="#ffffff">{pad3}</button>
+      <button x="359" y="343" w="112" h="59" radius="9" font="22" onclick="pad('4')" bgcolor="{p4}" color="#ffffff">{pad4}</button>
+      <button x="8" y="409" w="112" h="59" radius="9" font="22" onclick="pad('5')" bgcolor="{p5}" color="#ffffff">{pad5}</button>
+      <button x="125" y="409" w="112" h="59" radius="9" font="22" onclick="pad('6')" bgcolor="{p6}" color="#ffffff">{pad6}</button>
+      <button x="242" y="409" w="112" h="59" radius="9" font="22" onclick="pad('7')" bgcolor="{p7}" color="#ffffff">{pad7}</button>
+      <button x="359" y="409" w="112" h="59" radius="9" font="22" onclick="pad('8')" bgcolor="{p8}" color="#ffffff">{pad8}</button>
+    </page>
+  </ui>
+  <state>
+    <string name="playText" default="PLAY"/>
+    <string name="playBg" default="#177663"/>
+    <string name="bpm" default=""/>
+    <string name="recText" default="REC"/>
+    <string name="recBg" default="#672635"/>
+    <string name="bank" default="LOOP A"/>
+    <string name="lane" default="KICK"/>
+    <string name="beam" default=""/>
+    <string name="toneText" default="ПИСК"/>
+    <string name="toneBg" default="#176370"/>
+    <string name="take" default=""/>
+    <string name="drive" default="ГРЯЗЬ 2"/>
+    <string name="dBg" default="#ad431f"/>
+    <string name="shuffle" default="SWING 0"/>
+    <string name="clearText" default="Стереть ряд"/>
+    <string name="mode" default="GLITCH"/>
+    <string name="modeBg" default="#613e9b"/>
+    <string name="t1" default="#26304a"/>
+      <string name="t2" default="#26304a"/>
+      <string name="t3" default="#26304a"/>
+      <string name="t4" default="#26304a"/>
+      <string name="t5" default="#26304a"/>
+      <string name="t6" default="#26304a"/>
+    <string name="s1" default=""/><string name="b1" default="#26304a"/>
+      <string name="s2" default=""/><string name="b2" default="#26304a"/>
+      <string name="s3" default=""/><string name="b3" default="#26304a"/>
+      <string name="s4" default=""/><string name="b4" default="#26304a"/>
+      <string name="s5" default=""/><string name="b5" default="#26304a"/>
+      <string name="s6" default=""/><string name="b6" default="#26304a"/>
+      <string name="s7" default=""/><string name="b7" default="#26304a"/>
+      <string name="s8" default=""/><string name="b8" default="#26304a"/>
+      <string name="s9" default=""/><string name="b9" default="#26304a"/>
+      <string name="s10" default=""/><string name="b10" default="#26304a"/>
+      <string name="s11" default=""/><string name="b11" default="#26304a"/>
+      <string name="s12" default=""/><string name="b12" default="#26304a"/>
+      <string name="s13" default=""/><string name="b13" default="#26304a"/>
+      <string name="s14" default=""/><string name="b14" default="#26304a"/>
+      <string name="s15" default=""/><string name="b15" default="#26304a"/>
+      <string name="s16" default=""/><string name="b16" default="#26304a"/>
+    <string name="p1" default="#233d65"/><string name="pad1" default=""/>
+      <string name="p2" default="#233d65"/><string name="pad2" default=""/>
+      <string name="p3" default="#233d65"/><string name="pad3" default=""/>
+      <string name="p4" default="#233d65"/><string name="pad4" default=""/>
+      <string name="p5" default="#233d65"/><string name="pad5" default=""/>
+      <string name="p6" default="#233d65"/><string name="pad6" default=""/>
+      <string name="p7" default="#233d65"/><string name="pad7" default=""/>
+      <string name="p8" default="#233d65"/><string name="pad8" default=""/>
+  </state>
+  <timer interval="50" call="pollSynth"/>
+  <script language="lua">
+    local patterns={
+      {"1000100010001000","0000100000001000","0010001000100010","0000000000001000","1030001400010040","0000000000000000"},
+      {"0001100000011000","0000000000000000","0010000000100000","0000000000000000","0050075800500758","0001200000202000"}
+    }
+    local colors={"#cf4228","#a446ae","#237993","#ad5922","#235cc4","#16805c"}
+    local names={"KICK","SNARE","HAT","CLAP","BASS","ACID"}
+    local notes={"C","Eb","F","G","Bb","C+","Eb+","G+"}
+    local bank,track,keys,key,drive,shuffle,bpm=2,1,6,1,0,2,140
+    local running,recording,hit,pitch=0,0,0,1
+    local accepted,retryStop=0,false
+    local audioReady=synth and synth.available
+    local route=audioReady and synth.speaker and "AUDIO" or "SD"
+    local panelTone=audioReady and synth.tone
+    local pitches={523,622,698,784,932,1047,1245,1568}
+    local drums={523,1175,2794,2093}
+    local sounding,manual,hold=false,0,0
+    if not panelTone then state.toneText="ТЕМБР" end
+    local recordError=false
+    local savedTicks=0
+    local lastStatus=""
+    local back=nil
+    local panel,fx,voice=0,0,1
+    local labels={"1/8","1/16","1/32","1/64","REV","TAPE","GATE","WAVE"}
+    local waves={"BASE","FM","FOLD","RING"}
+    local function layout()
+      state.mode=panel==0 and "GLITCH" or "НОТЫ"
+      state.modeBg=panel==1 and "#be3560" or "#613e9b"
+      if panel==1 then
+        state.lane=names[track].."  /  "..(fx==0 and "FX OFF" or labels[fx])
+      else
+        state.lane=names[track].."  /  "..(keys==track and waves[voice] or names[keys]).." "..notes[key]
+      end
+      for i=1,8 do
+        local color=key==i and colors[keys] or (keys==5 and "#1e3765" or "#13453f")
+        local text=notes[i]
+        if panel==1 then
+          text=labels[i]
+          color=fx==i and "#d73950" or "#533482"
+          if i==8 then text=waves[voice] color="#156c72" end
+        end
+        state["p"..i]=color
+        state["pad"..i]=text
+      end
+    end
+    local function status(text)
+      if text~=lastStatus then
+        state.beam=text
+        lastStatus=text
+      end
+    end
+    local function silence()
+      if not sounding then return end
+      panelTone(0)
+      sounding=false
+      hold=0
+      state.toneText="ПИСК"
+      state.toneBg="#176370"
+    end
+    local function stepTone(pos)
+      if hold>0 then
+        hold=hold-1
+        return manual
+      end
+      if pos==0 then return pitches[key] end
+      if fx==5 then pos=17-pos end
+      local rows=patterns[bank]
+      for i=6,1,-1 do
+        local n=tonumber(string.sub(rows[i],pos,pos))
+        if n>0 then
+          if drums[i] then return drums[i] end
+          if i==6 then return pitches[n]*2 end
+          return pitches[n]
+        end
+      end
+      return 500
+    end
+    local function tune(pos)
+      local hz=panelTone(stepTone(pos))
+      if hz==0 then
+        silence()
+        return
+      end
+      local text=tostring(hz).." Гц"
+      if state.toneText~=text then state.toneText=text end
+    end
+    local function publish()
+      if not audioReady then
+        status("Нет звука")
+        return
+      end
+      local grid=table.concat(patterns[bank])
+      local ok=synth.update(running==1,bpm,shuffle,drive,fx,voice-1,hit,pitch,grid)
+      hit=0
+      if ok then
+        accepted=running
+        retryStop=false
+      else
+        retryStop=accepted==1 and running==0
+        running=accepted
+        status("Сбой звука")
+      end
+      state.playText=running==1 and "STOP" or "PLAY"
+      state.playBg=running==1 and "#b64130" or "#14725b"
+    end
+    local function preview(channel,n)
+      hit=channel
+      pitch=n
+      if sounding then
+        manual=drums[channel] or pitches[n]
+        if channel==6 then manual=manual*2 end
+        hold=5
+      end
+    end
+    local function recordButton()
+      state.recText=recording==1 and "SAVE" or (recordError and "SD?" or "REC")
+      state.recBg=recording==1 and "#cf243a" or "#662738"
+    end
+    function pollSynth()
+      if not audioReady then return end
+      local position,capturing=synth.status()
+      if retryStop and position>=0 then
+        running=0
+        publish()
+      end
+      if recording==1 and not capturing then
+        recording=0
+        recordError=true
+        recordButton()
+      end
+      if savedTicks>0 then
+        savedTicks=savedTicks-1
+        if savedTicks==0 then layout() end
+      end
+      if position<0 then
+        silence()
+        running,accepted,retryStop=0,0,false
+        state.playText="PLAY"
+        state.playBg="#14725b"
+        status("Сбой звука")
+      elseif position==0 then
+        status(route)
+      else
+        status(string.format("%s  %02d/16",route,position))
+      end
+      if sounding then tune(position) end
+    end
+    local function redraw()
+      recordButton()
+      state.bank=bank==1 and "LOOP A" or "LOOP B"
+      state.bpm=tostring(bpm)
+      state.drive="ГРЯЗЬ  "..drive
+      state.dBg=drive==0 and "#273653" or (drive==3 and "#d32830" or "#ad431f")
+      state.shuffle="SWING  "..(shuffle*8).."%"
+      state.clearText=back and "Вернуть ряд" or "Стереть ряд"
+      for i=1,6 do state["t"..i]=track==i and colors[i] or "#26304a" end
+      layout()
+      local lane=patterns[bank][track]
+      for i=1,16 do
+        local n=tonumber(string.sub(lane,i,i))
+        state["b"..i]=n>0 and colors[track] or ((i-1)%4==0 and "#3a465e" or "#1d273b")
+        state["s"..i]=(track>=5 and n>0) and notes[n] or tostring(i)
+      end
+      publish()
+    end
+    function mode()
+      panel=1-panel
+      fx=0
+      layout()
+      publish()
+    end
+    function play()
+      if not audioReady then return end
+      running=1-running
+      if running==0 then silence() end
+      fx=0
+      redraw()
+    end
+    function toggleTone()
+      if not panelTone then
+        voice=voice%4+1
+        preview(keys,key)
+        selectTrack(tostring(keys))
+        return
+      end
+      if sounding then
+        silence()
+        return
+      end
+      if running==0 then play() end
+      if running==0 then return end
+      sounding=true
+      state.toneBg="#b64130"
+      tune(0)
+    end
+    function record()
+      if not audioReady then return end
+      local enable=recording==0
+      local ok,path=synth.record(enable)
+      recordError=not ok
+      recording=(ok and enable) and 1 or 0
+      if ok and enable then state.take=path end
+      if ok and not enable then
+        state.lane=path
+        savedTicks=60
+      end
+      recordButton()
+    end
+    function slower() bpm=math.max(80,bpm-4) redraw() end
+    function faster() bpm=math.min(190,bpm+4) redraw() end
+    function switchBank() bank=3-bank back=nil redraw() end
+    function grit() drive=(drive+1)%4 redraw() end
+    function swing() shuffle=(shuffle+1)%4 redraw() end
+    function selectTrack(n)
+      track=tonumber(n)
+      if track>=5 then keys=track end
+      back=nil
+      preview(track,key)
+      redraw()
+    end
+    function pad(n)
+      if panel==1 then
+        local pad=tonumber(n)
+        if pad==8 then
+          voice=voice%4+1
+          fx=0
+          preview(keys,key)
+        else
+          fx=fx==pad and 0 or pad
+          if fx>0 and audioReady then running=1 end
+        end
+        redraw()
+        return
+      end
+      key=tonumber(n)
+      preview(keys,key)
+      publish()
+      layout()
+    end
+    function step(n)
+      local index=tonumber(n)
+      local row=patterns[bank][track]
+      local nextNote=track>=5 and key or 1
+      if tonumber(string.sub(row,index,index))==nextNote then nextNote=0 end
+      patterns[bank][track]=string.sub(row,1,index-1)..nextNote..string.sub(row,index+1)
+      if running==0 and nextNote>0 then preview(track,nextNote) end
+      back=nil
+      redraw()
+    end
+    function clearLane()
+      local row=patterns[bank][track]
+      if back then patterns[bank][track]=back back=nil
+      else back=row patterns[bank][track]="0000000000000000" end
+      redraw()
+    end
+    redraw()
+  </script>
+</app>

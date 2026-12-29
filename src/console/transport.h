@@ -19,9 +19,9 @@ public:
     /**
      * Send command result
      * @param requestId  request ID for response correlation
-     * @param result     execution result (may contain binary)
+     * @param result     execution result, may hand ownership of its payload to the transport
      */
-    virtual void sendResult(int requestId, const Result& result) = 0;
+    virtual void sendResult(int requestId, Result& result) = 0;
     
     /**
      * Send raw text (for Serial CLI)

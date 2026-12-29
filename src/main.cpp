@@ -15,6 +15,7 @@
 #include "utils/task_queue.h"
 #include "console/console.h"
 #include "console/serial_transport.h"
+#include "console/pcm_monitor.h"
 #include "core/call_queue.h"
 
 /// Global Core instance — single owner of DynamicApp and Store
@@ -27,6 +28,7 @@ Core g_core;
 #include "core/crash_log.h"
 #include "core/heap_stats.h"
 #include "ui/ui_shade.h"
+#include "ui/ui_clipboard.h"
 #include "native/counter_app.h"
 
 // The stack of the loop task, where all of TelaOS runs: 16 KB, not Arduino's 8. LVGL draws an
@@ -34,7 +36,10 @@ Core g_core;
 // an HTML page nests 11-13 objects deep; building a page goes as deep as its markup. On 8 KB the
 // watch rebooted on the calculator ("Stack canary watchpoint triggered (loopTask)"). The simulator
 // runs the firmware on this stack and stops where it would run out (sim/sim_stack.h). It is DRAM
-SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+#include "core/script_features.h"
+// The JS parser and callbacks share this task with LVGL. Its size also sets
+// the simulator's stack guard and the corresponding DRAM reservation.
+SET_LOOP_TASK_STACK_SIZE(ScriptFeatures::loopStack);
 
 // BOOT button — PIN_BOOT from board_config.h
 static volatile bool g_buttonPressed = false;
@@ -51,6 +56,9 @@ void IRAM_ATTR buttonISR() {
 void setup() {
     CrashLog::boot();  // before anything can crash: this run's record for the next boot
     HeapStats::begin();  // failed allocations are counted from here (sys mem)
+#if TELA_AUDIO_RECORDER || TELA_AUDIO_NS4168
+    PcmMonitor::configure();
+#endif
     Serial.begin(115200);
     delay(500);
     
@@ -86,6 +94,7 @@ void setup() {
     
     display_lock();
     Shade::instance().init();
+    UI::ClipboardMenu::init();
     display_unlock();
     
     App::Manager::instance().init();
@@ -104,11 +113,20 @@ void loop() {
     static char cmdBuf[256];
     static int cmdPos = 0;
     static int cmdId = 0;
+#if TELA_AUDIO_RECORDER || TELA_AUDIO_NS4168
+    PcmMonitor::poll();
+#endif
     while (Serial.available()) {
         char c = Serial.read();
         if (c == '\n' || c == '\r') {
             if (cmdPos > 0) {
                 cmdBuf[cmdPos] = '\0';
+#if TELA_AUDIO_RECORDER || TELA_AUDIO_NS4168
+                if (PcmMonitor::consume(cmdBuf)) {
+                    cmdPos = 0;
+                    continue;
+                }
+#endif
                 auto result = Console::exec(cmdBuf);
                 Console::SerialTransport::instance().sendResult(++cmdId, result);
                 cmdPos = 0;

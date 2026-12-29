@@ -34,4 +34,19 @@ typedef enum {
 inline esp_reset_reason_t esp_reset_reason() { return ESP_RST_POWERON; }
 
 #include <sys/time.h>
-inline int settimeofday(const struct timeval*, const struct timezone*) { return 0; }
+
+namespace SimTela {
+time_t clockSource();
+void setClockShift(int64_t seconds);
+int64_t savedClockShift();
+void restoreLocalZone();
+}
+
+#if !__has_include("core/system_clock.h")
+// Older firmware calls settimeofday directly. Never pass it to the host.
+inline int simSetTimeOfDay(const struct timeval* value, const void*) {
+    SimTela::setClockShift(value->tv_sec - SimTela::clockSource());
+    return 0;
+}
+#define settimeofday simSetTimeOfDay
+#endif

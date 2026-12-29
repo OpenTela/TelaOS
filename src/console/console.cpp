@@ -22,7 +22,7 @@
 #include "ui/ui_touch.h"
 #include "utils/screenshot.h"
 #include "utils/log_config.h"
-#include "utils/timezone.h"
+#include "core/system_clock.h"
 #include "hal/display_hal.h"
 #include <lvgl.h>
 #include <LittleFS.h>
@@ -435,8 +435,8 @@ static Result execSys(std::string_view cmd, JsonArray args) {
         if (args.size() > 0) {
             // Set time
             time_t ts = argInt(args, 0, 0);
-            struct timeval tv = { .tv_sec = ts, .tv_usec = 0 };
-            settimeofday(&tv, nullptr);
+            if (!SystemClock::instance().setUtc(ts))
+                return Result::errServer("Cannot set clock");
             LOG_I(Log::APP, "Time set to %ld", ts);
         }
         
@@ -453,53 +453,9 @@ static Result execSys(std::string_view cmd, JsonArray args) {
         const char* tz = argStr(args, 2);
         const char* lang = argStr(args, 3, "");
         
-        // Parse ISO 8601 datetime → time_t (UTC)
-        if (datetime[0]) {
-            struct tm tm = {};
-            int parsed = sscanf(datetime, "%d-%d-%dT%d:%d:%d",
-                &tm.tm_year, &tm.tm_mon, &tm.tm_mday,
-                &tm.tm_hour, &tm.tm_min, &tm.tm_sec);
-            
-            if (parsed >= 6) {
-                tm.tm_year -= 1900;
-                tm.tm_mon -= 1;
-                
-                // Force UTC so mktime doesn't apply old timezone
-                setLocalTimezone("UTC0");
-                
-                time_t ts = mktime(&tm);
-                struct timeval tv = { .tv_sec = ts, .tv_usec = 0 };
-                settimeofday(&tv, nullptr);
-                LOG_I(Log::APP, "Sync: time set %s (ts=%ld)", datetime, ts);
-            }
-        }
-        
-        // Apply timezone (after time is set as UTC)
-        if (tz[0]) {
-            int tzH = 0, tzM = 0;
-            char sign = '+';
-            
-            // Handle formats: "+3", "-5", "+3:00", "5", "-5:30"
-            if (tz[0] == '+' || tz[0] == '-') {
-                sign = tz[0];
-                sscanf(tz + 1, "%d:%d", &tzH, &tzM);
-            } else {
-                sscanf(tz, "%d:%d", &tzH, &tzM);
-            }
-            
-            // POSIX TZ inverts sign: UTC+3 → "UTC-3". Hours always signed, minutes in two digits
-            int posixH = (sign == '-') ? tzH : -tzH;
-            P::String tzStr = "UTC";
-            if (posixH >= 0) tzStr += '+';
-            tzStr += std::to_string(posixH).c_str();
-            tzStr += ':';
-            if (tzM >= 0 && tzM < 10) tzStr += '0';
-            tzStr += std::to_string(tzM).c_str();
-            setLocalTimezone(tzStr.c_str());
-            
-            LOG_I(Log::APP, "Sync: timezone %s (POSIX: %s)", tz, tzStr.c_str());
-        }
-        
+        if (!SystemClock::instance().sync(datetime, tz))
+            return Result::errInvalid("Invalid UTC date or timezone");
+
         // Store lang if provided
         if (lang[0]) {
             g_core.store().set("sys.lang", lang);
@@ -805,6 +761,10 @@ static Result execApp(std::string_view cmd, JsonArray args) {
     if (cmd == "delete" || cmd == "rm") {
         const char* name = argStr(args, 0);
         if (!name[0]) return Result::errInvalid("Usage: app delete <name>");
+        const std::string_view folder(name);
+        const bool nested = folder.find_first_of("/\\") != std::string_view::npos;
+        if (nested || folder == "." || folder == "..")
+            return Result::errInvalid("Invalid app folder");
         
         P::String path = P::String(SYS_APPS) + name;
         
@@ -813,10 +773,16 @@ static Result execApp(std::string_view cmd, JsonArray args) {
         if (dir && dir.isDirectory()) {
             File f;
             while ((f = dir.openNextFile())) {
-                LittleFS.remove(f.path());
+                // LittleFS cannot unlink a file while the iterator holds it open.
+                const P::String filePath = f.path();
+                f.close();
+                if (!LittleFS.remove(filePath.c_str()))
+                    return Result::err(ErrorCode::SERVER, "Cannot remove app file");
             }
+            dir.close();
         }
-        LittleFS.rmdir(path.c_str());
+        if (!LittleFS.rmdir(path.c_str()))
+            return Result::err(ErrorCode::SERVER, "Cannot remove app folder");
         
         LOG_I(Log::APP, "app delete %s", name);
         return Result::ok();
