@@ -41,8 +41,7 @@ int main() {
         auto r = Console::exec("app pull calc");
         if (r.success && r.payload && r.payloadSize > 0) PASS();
         else { FAIL(""); printf("      ok=%d payload=%p size=%u\n",
-            r.success, r.payload, r.payloadSize); }
-        if (r.payload) free(r.payload);
+            r.success, r.payload.get(), r.payloadSize); }
     }
 
     TEST("pull returns correct file content") {
@@ -54,10 +53,9 @@ int main() {
 
         auto r = Console::exec("app pull test");
         bool match = r.payload && r.payloadSize == strlen(content) &&
-                     memcmp(r.payload, content, r.payloadSize) == 0;
+                     memcmp(r.payload.get(), content, r.payloadSize) == 0;
         if (match) PASS();
         else { FAIL(""); printf("      size=%u expected=%zu\n", r.payloadSize, strlen(content)); }
-        if (r.payload) free(r.payload);
     }
 
     TEST("pull missing app returns error") {
@@ -85,7 +83,6 @@ int main() {
         auto r = Console::exec("app pull myapp *");
         if (r.success && r.payload && r.payloadSize == 14) PASS(); // 7 + 7
         else { FAIL(""); printf("      ok=%d size=%u\n", r.success, r.payloadSize); }
-        if (r.payload) free(r.payload);
     }
 
     TEST("pull * with resources/ subfolder") {
@@ -99,7 +96,6 @@ int main() {
         auto r = Console::exec("app pull game *");
         if (r.success && r.payloadSize == 7) PASS(); // 4 + 3
         else { FAIL(""); printf("      ok=%d size=%u\n", r.success, r.payloadSize); }
-        if (r.payload) free(r.payload);
     }
 
     // === app delete ===
@@ -127,6 +123,32 @@ int main() {
         LittleFS.reset();
         auto r = Console::exec("app delete");
         if (!r.success) PASS(); else FAIL("should fail");
+    }
+
+    TEST("delete reports an open file and leaves it intact") {
+        LittleFS.reset();
+        LittleFS.mkdir("/apps");
+        LittleFS.mkdir("/apps/probe");
+        LittleFS.writeFile("/apps/probe/probe.bax", "open");
+        LittleFS.setChangeHook([](LittleFSClass::Change kind, const auto&, const auto*) {
+            return kind != LittleFSClass::Change::RemoveFile;
+        });
+        const auto result = Console::exec("app delete probe");
+        LittleFS.setChangeHook(nullptr);
+        const bool kept = LittleFS.exists("/apps/probe/probe.bax");
+        if (!result.success && kept)
+            PASS();
+        else
+            FAIL("delete reported success with an open file");
+    }
+
+    TEST("delete accepts one app name only") {
+        const auto path = Console::exec("app delete probe/folder");
+        const auto parent = Console::exec("app delete ..");
+        if (!path.success && !parent.success)
+            PASS();
+        else
+            FAIL("invalid directory accepted");
     }
 
     TEST("delete missing app — no crash") {

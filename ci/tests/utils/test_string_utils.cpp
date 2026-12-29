@@ -202,6 +202,34 @@ int main() {
         auto r = decodeEntities("&unknown;");
         if (r == "&unknown;") PASS(); else FAIL(r.c_str());
     }
+    TEST("HTML5 names including two code points and longest name") {
+        auto r = decodeEntities("&CounterClockwiseContourIntegral;&NotEqualTilde;&fjlig;&equiv;", EntityContext::Text);
+        if (r == "∳≂\u0338fj≡")
+            PASS();
+        else
+            FAIL(r.c_str());
+    }
+    TEST("Legacy longest prefix in HTML text only") {
+        auto r = decodeEntities("&notin;&notit;&copy!&amp;lt;", EntityContext::Text);
+        if (r == "∉¬it;©!&lt;")
+            PASS();
+        else
+            FAIL(r.c_str());
+    }
+    TEST("Ambiguous attribute, query parameter and nonbreaking space") {
+        auto r = decodeEntities("&notit;&copy=1&copy!&nbsp;", EntityContext::Attribute);
+        if (r == "&notit;&copy=1©!\u00a0")
+            PASS();
+        else
+            FAIL(r.c_str());
+    }
+    TEST("Numeric references: invalid scalar, legacy control, non-BMP, no digits") {
+        auto r = decodeEntities("&#0;&#xD800;&#99999999999999999;&#128;&#X1F50D!&#x;&amp;", EntityContext::Text);
+        if (r == "���€🔍!&#x;&")
+            PASS();
+        else
+            FAIL(r.c_str());
+    }
 
     // === Summary ===
     printf("\n");

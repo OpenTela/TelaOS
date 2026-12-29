@@ -173,18 +173,10 @@ bool writeEntries(FILE* out) {
 }
 
 bool writeTemp(const fs::path& path) {
-#ifdef _WIN32
-    const int fd = _wopen(path.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
-#else
-    const int fd = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
-#endif
-    if (fd < 0)
+    FILE* out = Sim::createExclusive(path);
+    if (!out)
         return false;
-    FILE* out = fdopen(fd, "wb");
-    if (!out) {
-        close(fd);
-        return false;
-    }
+    const int fd = fileno(out);
     bool written = writeEntries(out) && std::fflush(out) == 0;
 #ifdef _WIN32
     written = written && _commit(fd) == 0;

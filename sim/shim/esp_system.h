@@ -27,4 +27,19 @@ inline bool g_esp_restarted = false;
 inline void esp_restart() { g_esp_restarted = true; }
 
 #include <sys/time.h>
-inline int settimeofday(const struct timeval*, const struct timezone*) { return 0; }
+
+namespace SimTela {
+time_t clockSource();
+void setClockShift(int64_t seconds);
+int64_t savedClockShift();
+void restoreLocalZone();
+}
+
+#if !__has_include("core/system_clock.h")
+// Older firmware calls settimeofday directly. Never pass it to the host.
+inline int simSetTimeOfDay(const struct timeval* value, const void*) {
+    SimTela::setClockShift(value->tv_sec - SimTela::clockSource());
+    return 0;
+}
+#define settimeofday simSetTimeOfDay
+#endif

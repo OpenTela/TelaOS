@@ -108,6 +108,7 @@ class BLEAssistant:
         self.address = address
         self.daemon = daemon
         self.client = None
+        self._fetch_bytes = bytearray()
         self.connected = False
         self.synced = False
 
@@ -183,6 +184,17 @@ class BLEAssistant:
     # -- TX notify (JSON responses from watch) --------------
     def _on_tx_notify(self, sender, data: bytearray):
         """Handle JSON messages from watch"""
+        if data[:2] in (b"F+", b"F!") and len(data) > 4:
+            offset, = struct.unpack_from("<H", data, 2)
+            if not offset:
+                self._fetch_bytes.clear()
+            if offset != len(self._fetch_bytes) or offset + len(data) - 4 > 32768:
+                self._fetch_bytes.clear()
+                return
+            self._fetch_bytes.extend(data[4:])
+            if data[:2] == b"F+":
+                return
+            data, self._fetch_bytes = self._fetch_bytes, bytearray()
         text = data.decode("utf-8", errors="replace")
         
         try:
@@ -192,7 +204,7 @@ class BLEAssistant:
             return
 
         # Fetch request from watch: {"id": N, "method": "GET", "url": "..."}
-        if isinstance(msg, dict) and "method" in msg and "url" in msg:
+        if isinstance(msg, dict) and "method" in msg and ("url" in msg or "webUrl" in msg):
             asyncio.get_event_loop().create_task(self._handle_fetch(msg))
             return
 
@@ -283,59 +295,158 @@ class BLEAssistant:
         """Handle HTTP fetch request from watch"""
         rid = msg.get("id", 0)
         method = msg.get("method", "GET")
-        url = msg.get("url", "")
+        url = msg.get("webUrl", msg.get("url", ""))
         body = msg.get("body")
         fmt = msg.get("format")
         fields = msg.get("fields", [])
 
         log("<>", f"fetch[{rid}] {method} {url[:80]}")
 
-        if not requests:
-            await self._send_fetch_response(rid, 0, '{"error":"requests not installed"}')
-            return
-
+        framed = msg.get("frames") == 1
+        limit = 1024 * 1024 if framed and msg.get("document") is True else 256 * 1024
+        status, result, final = 0, b"", ""
         try:
-            headers = {"User-Agent": "TelaOS-BLEProxy/1.0"}
-            
-            resp = requests.request(
-                method=method,
-                url=url,
-                data=body.encode("utf-8") if body else None,
-                headers=headers,
-                timeout=15
-            )
+            if "webUrl" in msg:
+                status, result, final = await asyncio.to_thread(
+                    self._web_request, method, url, body, msg.get("redirects", False),
+                    msg.get("publicOnly", True), msg.get("origin", ""), fmt, limit)
+            else:
+                if not requests:
+                    raise RuntimeError("requests not installed")
+                status, result, final = await asyncio.to_thread(
+                    self._request, method, url, body, fmt, fields, msg.get("redirects", True), limit)
+        except Exception as error:
+            log("X", f"fetch[{rid}] error: {error}")
+            result = json.dumps({"error": str(error)}).encode()
 
-            resp_body = resp.text
+        log("<>", f"fetch[{rid}] -> {status} ({len(result)} bytes)")
+        if not framed:
+            await self._send_fetch_response(rid, status, result.decode("utf-8", "replace"))
+            return
+        mtu = self.client.mtu_size
+        for part in self._response_frames(rid, status, final, result, mtu):
+            await self.client.write_gatt_char(RX_CHAR_UUID, part, response=True)
 
-            # Filter fields if requested
-            if fields and fmt == "json":
+    @staticmethod
+    def _web_request(method, url, body, redirects, public_only, origin, fmt=None, limit=256 * 1024):
+        """Unprivileged requests never inherit proxy settings, cookies or credentials."""
+        import http.client
+        import ipaddress
+        import socket
+        import ssl
+        from urllib.parse import urljoin, urlsplit
+
+        if method not in ("GET", "POST"):
+            raise ValueError("Invalid method")
+        for _ in range(5):
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or parsed.username is not None:
+                raise ValueError("Invalid address")
+            if not parsed.hostname or len(url.encode()) > 1024:
+                raise ValueError("Invalid host")
+            secure = parsed.scheme == "https"
+            port = parsed.port or (443 if secure else 80)
+            host = parsed.hostname
+            # Connect to the checked address itself. TLS still verifies the DNS name.
+            sock = None
+            for family, kind, proto, _, addr in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+                ip = ipaddress.ip_address(addr[0])
+                if public_only and (not ip.is_global or ip.is_multicast or ip.is_reserved):
+                    continue
+                if public_only and ip.version == 6 and (ip.ipv4_mapped or ip.sixtofour or ip.teredo):
+                    continue
+                candidate = socket.socket(family, kind, proto)
                 try:
-                    data = resp.json()
-                    filtered = {k: data[k] for k in fields if k in data}
-                    resp_body = json.dumps(filtered, ensure_ascii=False)
-                except (json.JSONDecodeError, KeyError):
-                    pass  # Return raw body
+                    candidate.settimeout(12)
+                    candidate.connect(addr)
+                except OSError:
+                    candidate.close()
+                    continue
+                sock = candidate
+                break
+            if sock is None:
+                raise OSError("Address unavailable or outside network permission")
+            conn = http.client.HTTPConnection(host, port, timeout=12)
+            conn.auto_open = False
+            try:
+                conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host) if secure else sock
+                headers = {"Host": parsed.netloc, "User-Agent": "TelaOS-BLEProxy/1.0"}
+                if method == "POST" and fmt == "form":
+                    headers["Content-Type"] = "application/x-www-form-urlencoded"
+                if origin:
+                    headers["Origin"] = origin
+                path = (parsed.path or "/") + ("?" + parsed.query if parsed.query else "")
+                conn.request(method, path, body.encode() if body else None, headers)
+                with conn.getresponse() as response:
+                    if response.status in (301, 302, 303, 307, 308) and redirects and not origin:
+                        url = urljoin(url, response.getheader("Location", ""))
+                        if secure and urlsplit(url).scheme != "https":
+                            raise ValueError("Insecure redirect")
+                        if response.status in (301, 302, 303) and method == "POST":
+                            method, body = "GET", None
+                        continue
+                    if origin and response.getheader("Access-Control-Allow-Origin") not in ("*", origin):
+                        raise ValueError("Cross-origin response denied")
+                    result = response.read(limit + 1)
+                    if len(result) > limit:
+                        raise ValueError("Response too large")
+                    return response.status, result, url
+            finally:
+                conn.close()
+                sock.close()
+        raise ValueError("Too many redirects")
 
-            log("<>", f"fetch[{rid}] -> {resp.status_code} ({len(resp_body)} bytes)")
-            await self._send_fetch_response(rid, resp.status_code, resp_body)
+    @staticmethod
+    def _request(method, url, body, fmt, fields, redirects, limit=256 * 1024):
+        from urllib.parse import urljoin, urlsplit
 
-        except requests.Timeout:
-            log("X", f"fetch[{rid}] timeout")
-            await self._send_fetch_response(rid, 408, '{"error":"timeout"}')
-        except Exception as e:
-            log("X", f"fetch[{rid}] error: {e}")
-            await self._send_fetch_response(rid, 0, json.dumps({"error": str(e)}))
+        for _ in range(5):
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or parsed.username is not None:
+                raise ValueError("Invalid address")
+            if len(url.encode()) > 1024:
+                raise ValueError("Address too long")
+            headers = {"User-Agent": "TelaOS-BLEProxy/1.0"}
+            if method == "POST" and fmt == "form":
+                headers["Content-Type"] = "application/x-www-form-urlencoded"
+            with requests.request(method=method, url=url, data=body.encode() if body else None,
+                                  headers=headers, timeout=15,
+                                  allow_redirects=False, stream=True) as resp:
+                if resp.is_redirect and redirects:
+                    url = urljoin(url, resp.headers["Location"])
+                    if parsed.scheme == "https" and urlsplit(url).scheme != "https":
+                        raise ValueError("Insecure redirect")
+                    if resp.status_code in (301, 302, 303) and method == "POST":
+                        method, body = "GET", None
+                    continue
+                result = bytearray()
+                for part in resp.iter_content(8192):
+                    if len(result) + len(part) > limit:
+                        raise ValueError("Response too large")
+                    result.extend(part)
+                if fields and fmt == "json":
+                    try:
+                        data = json.loads(result)
+                        filtered = {k: data[k] for k in fields if k in data}
+                        result = json.dumps(filtered, ensure_ascii=False).encode()
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                return resp.status_code, result, url
+        raise ValueError("Too many redirects")
+
+    @staticmethod
+    def _response_frames(rid, status, url, body, mtu):
+        address = url.encode()
+        data = struct.pack("<HH", status, len(address)) + address + body
+        width = min(512, max(20, mtu - 3)) - 10
+        for offset in range(0, len(data), width):
+            tag = b"R!" if offset + width >= len(data) else b"R+"
+            yield tag + struct.pack("<II", rid, offset) + data[offset:offset + width]
 
     async def _send_fetch_response(self, rid, status, body):
-        """Send fetch response back to watch"""
+        """Legacy firmware accepts one JSON message."""
         msg = json.dumps({"id": rid, "status": status, "body": body}, ensure_ascii=False)
-        
-        # BLE MTU is typically 512, but chunk if needed
-        encoded = msg.encode("utf-8")
-        if len(encoded) > 500:
-            log("<>", f"fetch[{rid}] response large: {len(encoded)} bytes")
-        
-        await self.client.write_gatt_char(RX_CHAR_UUID, encoded)
+        await self.client.write_gatt_char(RX_CHAR_UUID, msg.encode("utf-8"))
 
     # -- Binary send (file push) ----------------------------
     async def send_binary(self, data: bytes, chunk_size=250):
@@ -526,7 +637,8 @@ class BLEAssistant:
             # Maybe it's just a .bax file
             if os.path.isfile(app_dir):
                 app_name = os.path.splitext(os.path.basename(app_dir))[0]
-                data = open(app_dir, "rb").read()
+                with open(app_dir, "rb") as stream:
+                    data = stream.read()
                 files = [(os.path.basename(app_dir), data)]
             else:
                 print(f"  Not found: {app_dir}")
@@ -536,11 +648,24 @@ class BLEAssistant:
             files = []
             for fname in sorted(os.listdir(app_dir)):
                 fpath = os.path.join(app_dir, fname)
-                if os.path.isfile(fpath):
-                    files.append((fname, open(fpath, "rb").read()))
+                if os.path.isfile(fpath) and not os.path.islink(fpath):
+                    with open(fpath, "rb") as stream:
+                        files.append((fname, stream.read()))
+            # BAX resolves relative image names in resources/. The receiver
+            # supports this one subdirectory in the same multi-file transfer.
+            resources = os.path.join(app_dir, "resources")
+            if os.path.isdir(resources) and not os.path.islink(resources):
+                for fname in sorted(os.listdir(resources)):
+                    fpath = os.path.join(resources, fname)
+                    if os.path.isfile(fpath) and not os.path.islink(fpath):
+                        with open(fpath, "rb") as stream:
+                            files.append(("resources/" + fname, stream.read()))
 
         if not files:
             print("  No files to push")
+            return
+        if len(files) > 16 or any(len(name.encode("utf-8")) >= 48 for name, _ in files):
+            print("  app push supports 16 files with paths up to 47 UTF-8 bytes")
             return
 
         log("->", f"Push {app_name}: {len(files)} files")
@@ -625,94 +750,17 @@ class BLEAssistant:
 
 
 def _decode_screenshot(data, w, h, color, fmt, raw_size):
-    """Decode LZ4-compressed screenshot to PNG. Returns filename or None."""
-    try:
-        import lz4.block
-    except ImportError:
-        log("!", "lz4 not installed (pip install lz4), saving raw")
-        return None
-    try:
-        from PIL import Image
-    except ImportError:
-        log("!", "Pillow not installed (pip install Pillow), saving raw")
-        return None
-    
-    if fmt != "lz4":
-        return None
-    
-    # Decompress LZ4
-    pixels_raw = lz4.block.decompress(bytes(data), uncompressed_size=raw_size)
-    
-    img = Image.new("RGB", (w, h))
-    
-    if color == "pal":
-        # Palette format: [1:count][N*2:palette RGB565][pixels: 4bpp if N<=16, 8bpp if N<=256]
-        pos = 0
-        pal_count = pixels_raw[pos]; pos += 1
-        palette = []
-        for i in range(pal_count):
-            lo = pixels_raw[pos]; hi = pixels_raw[pos + 1]; pos += 2
-            rgb565 = lo | (hi << 8)
-            r = ((rgb565 >> 11) & 0x1F) * 255 // 31
-            g = ((rgb565 >> 5) & 0x3F) * 255 // 63
-            b = (rgb565 & 0x1F) * 255 // 31
-            palette.append((r, g, b))
-        
-        px = img.load()
-        if pal_count <= 16:
-            # 4bpp: 2 pixels per byte (high nibble first)
-            pi = 0
-            for y in range(h):
-                for x in range(w):
-                    byte_idx = pi // 2
-                    if pi % 2 == 0:
-                        idx = (pixels_raw[pos + byte_idx] >> 4) & 0x0F
-                    else:
-                        idx = pixels_raw[pos + byte_idx] & 0x0F
-                    if idx < len(palette):
-                        px[x, y] = palette[idx]
-                    pi += 1
-        else:
-            # 8bpp: 1 pixel per byte
-            for y in range(h):
-                for x in range(w):
-                    idx = pixels_raw[pos + y * w + x]
-                    if idx < len(palette):
-                        px[x, y] = palette[idx]
-    
-    elif color == "rgb16":
-        # RGB565: 2 bytes per pixel (little-endian)
-        px = img.load()
-        for y in range(h):
-            for x in range(w):
-                off = (y * w + x) * 2
-                lo = pixels_raw[off]; hi = pixels_raw[off + 1]
-                rgb565 = lo | (hi << 8)
-                r = ((rgb565 >> 11) & 0x1F) * 255 // 31
-                g = ((rgb565 >> 5) & 0x3F) * 255 // 63
-                b = (rgb565 & 0x1F) * 255 // 31
-                px[x, y] = (r, g, b)
-    
-    elif color == "rgb8":
-        # RGB332: 1 byte per pixel
-        px = img.load()
-        for y in range(h):
-            for x in range(w):
-                v = pixels_raw[y * w + x]
-                r = ((v >> 5) & 0x07) * 255 // 7
-                g = ((v >> 2) & 0x07) * 255 // 7
-                b = (v & 0x03) * 255 // 3
-                px[x, y] = (r, g, b)
-    
-    elif color == "gray":
-        img = Image.frombytes("L", (w, h), bytes(pixels_raw[:w*h]))
-    
-    elif color == "bw":
-        img = Image.frombytes("1", (w, h), bytes(pixels_raw[:(w*h+7)//8]))
-    
+    """Save a decoded screenshot, letting the caller preserve raw data on failure."""
+    if __package__:
+        from .tela_screen import decode_screenshot
     else:
+        from tela_screen import decode_screenshot
+    try:
+        img = decode_screenshot(data, w, h, color, fmt, raw_size)
+    except (ImportError, ValueError, RuntimeError) as error:
+        log("!", f"Screenshot decode failed: {error}")
         return None
-    
+
     os.makedirs("screens", exist_ok=True)
     fname = os.path.join("screens", f"screen_{int(time.time())}.png")
     img.save(fname)

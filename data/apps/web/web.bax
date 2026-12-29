@@ -1,0 +1,562 @@
+<app title="Web" version="1.5">
+  <state>
+    <string name="address" default=""/>
+    <string name="needle" default=""/>
+    <string name="backDisabled" default="true"/>
+    <string name="forwardDisabled" default="true"/>
+    <string name="minZoom" default="false"/>
+    <string name="maxZoom" default="false"/>
+  </state>
+  <style>
+    button { padding:0; border:0; border-radius:10px; background-color:#ffffff; }
+    #tab1, #tab2 { padding:0 6px; }
+    #url { padding:7px 12px; border:0; border-radius:18px; font-size:14px; color:#152b51; background-color:#eff3fc; }
+    #go, #stop { border-radius:50%; }
+    #back:disabled, #forward:disabled, #zoomIn:disabled, #zoomOut:disabled { background-color:transparent; opacity:0.32; }
+    #cancelEdit { color:#435879; }
+    #needle { padding:6px 8px; border:0; border-radius:12px; font-size:14px; color:#152b51; background-color:#ffffff; }
+    #find, #previous, #nextHit, #closeFind { background-color:#dfe8fb; color:#213859; }
+    #zoom, #zoomReset { color:#345df0; }
+    #zoomOut, #zoomIn, #closeZoom { background-color:#dfe8fb; color:#213859; }
+    #one, #two { background-color:#ffffff; }
+    @media (max-height:319px) { #url { padding:4px 10px; } #needle { padding:2px 8px; } }
+  </style>
+  <ui default="/main">
+    <page id="main" bgcolor="#ffffff">
+      <webview id="one" src="home.html" x="0" y="0" w="100%" h="100%" network="true" javascript="true" scroll-events="true" lang="ru"/>
+      <webview id="two" src="home.html" x="0" y="0" w="100%" h="100%" network="true" javascript="true" scroll-events="true" lang="ru" hidden/>
+      <webview id="list" x="0" y="0" w="100%" h="100%" javascript="false" hidden/>
+      <label id="strip" x="0" y="0" w="100%" h="38" bgcolor="#dfe8fb"> </label>
+      <button id="tab1" data-keys="Shortcut+1" x="0" y="0" overflow="ellipsis" font="14" onclick="selectTab(1)">Новая вкладка</button>
+      <button id="tab2" data-keys="Shortcut+2" x="0" y="0" overflow="ellipsis" font="14" onclick="selectTab(2)">Новая вкладка</button>
+      <button id="recent" x="0" y="0" icon="recent.png" iconsize="20" onclick="library('recent')"/>
+      <button id="find" data-keys="Shortcut+F" x="0" y="0" onclick="openFind"><span class="material-symbols-outlined" style="font-size:20px">search</span></button>
+      <button id="saved" x="0" y="0" icon="saved.png" iconsize="20" onclick="library('saved')"/>
+      <label id="seam" x="0" y="0" w="100%" h="8" bgcolor="#ffffff"> </label>
+      <button id="back" data-keys="Alt+Left" x="0" y="0" icon="back.png" iconsize="20" disabled="{backDisabled}" onclick="move('back')"/>
+      <button id="forward" data-keys="Alt+Right" x="0" y="0" icon="forward.png" iconsize="20" disabled="{forwardDisabled}" onclick="move('forward')"/>
+      <button id="zoom" x="0" y="0" font="12" onclick="toggleZoom">100%</button>
+      <button id="reload" data-keys="F5" x="0" y="0" icon="reload.png" iconsize="20" onclick="move('reload')"/>
+      <button id="home" x="0" y="0" icon="home.png" iconsize="20" onclick="home"/>
+      <input id="url" data-keys="Shortcut+L" x="0" y="0" font="14" bind="address" placeholder="Адрес или поиск" data-keyboard="default" data-select="all" onfocus="focusAddress" oninput="editAddress" onenter="go"/>
+      <button id="star" x="0" y="0" icon="star.png" iconsize="20" onclick="bookmark"/>
+      <button id="marked" x="0" y="0" icon="marked.png" iconsize="20" onclick="bookmark" hidden/>
+      <button id="go" x="0" y="0" bgcolor="#345df0" icon="go.png" iconsize="20" onclick="go"/>
+      <label id="line" x="0" y="0" w="100%" h="1" bgcolor="#e1e9fa"> </label>
+      <label id="notice" x="0" y="0" w="100%" h="26" color="#96203a" bgcolor="#ffe3e9" font="14" text-align="center center" hidden>Ошибка</label>
+      <input id="needle" data-keys="Shortcut+F" x="0" y="0" bind="needle" placeholder="Найти" data-select="all" oninput="editQuery" onenter="searchPage" maxlength="96" hidden/>
+      <label id="hits" x="0" y="0" font="12" color="#213859" text-align="center center" hidden> </label>
+      <button id="previous" x="0" y="0" onclick="searchPage(-1)" hidden><span class="material-symbols-outlined" style="font-size:20px">expand_less</span></button>
+      <button id="nextHit" x="0" y="0" onclick="searchPage(1)" hidden><span class="material-symbols-outlined" style="font-size:20px">expand_more</span></button>
+      <!-- Escape activates the first visible action. Close search before discarding a draft. -->
+      <button id="closeFind" data-keys="Escape" x="0" y="0" onclick="closeFind" hidden><span class="material-symbols-outlined" style="font-size:20px">close</span></button>
+      <button id="zoomOut" x="0" y="0" font="20" disabled="{minZoom}" onclick="changeZoom(-25)" hidden>−</button>
+      <label id="zoomLevel" x="0" y="0" font="14" color="#213859" text-align="center center" hidden>100%</label>
+      <button id="zoomIn" x="0" y="0" font="20" disabled="{maxZoom}" onclick="changeZoom(25)" hidden>+</button>
+      <button id="zoomReset" x="0" y="0" font="14" onclick="changeZoom(0)" hidden>Сброс</button>
+      <button id="closeZoom" data-keys="Escape" x="0" y="0" onclick="closeZoom" hidden><span class="material-symbols-outlined" style="font-size:20px">close</span></button>
+      <button id="cancelEdit" data-keys="Escape" x="0" y="0" onclick="cancelEdit" hidden><span class="material-symbols-outlined" style="font-size:20px">close</span></button>
+      <button id="stop" data-keys="Escape" x="0" y="0" bgcolor="#e45461" icon="stop.png" iconsize="20" onclick="go" hidden/>
+    </page>
+  </ui>
+  <script>
+    local tabs = {"one", "two"}
+    local tw, screenHeight, pageTop, pageHeight
+    local reading
+    local function layout()
+      local w, h = tonumber(getAttr("one", "w")), tonumber(getAttr("one", "h"))
+      local compact = w < 400
+      local small = h < 320
+      local strip = small and 32 or 40
+      local nav = small and 36 or 48
+      local top = strip + nav
+      local bottom = compact and (small and 34 or 44) or 0
+      screenHeight, pageTop, pageHeight = h, top, h-top-bottom
+      reading = nil
+      local side = small and 28 or 34
+      tw = math.min(200, (w - side*3 - 18)//2)
+      local function place(id, x, y, width, height)
+        setAttr(id, "x", x)
+        setAttr(id, "y", y)
+        setAttr(id, "w", width)
+        setAttr(id, "h", height)
+      end
+      for _, id in ipairs({"one", "two", "list"}) do
+        place(id, 0, top, w, h - top - bottom)
+      end
+      place("strip", 0, 0, w, strip)
+      place("tab1", 6, 5, tw, strip+2)
+      place("tab2", tw+9, 5, tw, strip+2)
+      place("find", w-side*3-4, (strip-side)//2, side, side)
+      place("recent", w-side*2-4, (strip-side)//2, side, side)
+      place("saved", w-side-4, (strip-side)//2, side, side)
+      local field = w - 3*side - 64
+      place("needle", 5, 3, field, strip-6)
+      place("hits", field+6, (strip-20)//2, 54, 16)
+      for i, id in ipairs({"previous", "nextHit", "closeFind"}) do
+        place(id, w-side*(4-i)-4, (strip-side)//2, side, side)
+      end
+      place("seam", 0, strip, w, 9)
+      local unit = math.min(48, (w-120)//3)
+      local offset = (w-3*unit-116)//2
+      local edge = (strip-side)//2
+      place("zoomOut", offset, edge, unit, side)
+      place("zoomLevel", offset+unit, (strip-16)//2, 48, 16)
+      place("zoomIn", offset+unit+48, edge, unit, side)
+      place("zoomReset", offset+2*unit+52, edge, 64, side)
+      place("closeZoom", offset+2*unit+116, edge, unit, side)
+      local cell = compact and w//5 or math.min(38, w//12)
+      local row = compact and h-bottom or strip
+      local x = compact and 0 or 4
+      for _, id in ipairs({"back", "forward", "zoom", "reload", "home"}) do
+        local width = id == "zoom" and not compact and 48 or cell
+        place(id, x, row, width, compact and bottom or nav)
+        x = x + width
+      end
+      local left = compact and 6 or x + 4
+      local y = strip + (nav-side)//2
+      place("url", left, y, w-left-2*side-14, side)
+      for _, id in ipairs({"star", "marked", "cancelEdit"}) do
+        place(id, w-side*2-10, y, side, side)
+      end
+      for _, id in ipairs({"go", "stop"}) do
+        place(id, w-side-6, y, side, side)
+      end
+      place("line", 0, top-1, w, 1)
+      place("notice", 0, top, w, 26)
+    end
+    layout()
+    local active, panel = 1, nil
+    local function showBars(newDocument)
+      if not reading then return end
+      local id = reading
+      reading = nil
+      setAttr(id, "z-index", -1)
+      if newDocument then
+        setAttr(id, "y", pageTop)
+        setAttr(id, "h", pageHeight)
+      else
+        webview.setViewport(id, pageTop, pageHeight)
+      end
+    end
+    function focusAddress()
+      showBars()
+      closeZoom()
+    end
+    local pending, failed, drafts = {}, {}, {}
+    local recent, saved, rows = {}, {}, {}
+    local file = "/apps/web/bookmarks.yaml"
+    local data = YAML.load(file)
+    if data then
+      for i = 1, 24 do
+        local url = data:get("url" .. i)
+        if type(url) == "string" and #url <= 1024 then saved[#saved+1] = url end
+      end
+    end
+    local function index(list, url)
+      for i, item in ipairs(list) do
+        if item == url then return i end
+      end
+    end
+    local pages = {
+      ["home.html"] = {address="tela://home", caption="Начальная страница"},
+      ["help.html"] = {address="tela://help", caption="Как пользоваться", tab="Справка"},
+      ["orbit.html"] = {address="tela://svg", caption="Орбита"}
+    }
+    local function caption(url)
+      return pages[url] and pages[url].caption or url
+    end
+    local function notice(text)
+      setAttr("notice", "text", text)
+      setAttr("notice", "visible", "true")
+    end
+    local function address(url)
+      if url == "home.html" then return "" end
+      return pages[url] and pages[url].address or url
+    end
+    local function tabName(page)
+      if page.loading then return tw < 135 and "Ждём" or "Загрузка" end
+      if page.url == "home.html" or page.url == "" then return tw < 135 and "Старт" or "Новая вкладка" end
+      local localPage = pages[page.url]
+      if localPage then return localPage.tab or localPage.caption end
+      local text = page.title
+      if not text or text == "" then text = page.url:match("://([^/]+)") or page.url end
+      text = text:gsub("%s+", " ")
+      if not utf8.len(text) then return "Web" end
+      -- Bound the size of untrusted titles. The button fits the actual glyphs.
+      local cut = utf8.offset(text, 97)
+      if cut then return text:sub(1, cut-1) end
+      return text
+    end
+    local finding, zooming, query, hit = false, false, "", 0
+    local function toolbar(mode)
+      finding, zooming = mode == "find", mode == "zoom"
+      for _, id in ipairs({"tab1", "tab2", "find", "recent", "saved"}) do
+        setAttr(id, "visible", tostring(not mode))
+      end
+      for _, id in ipairs({"needle", "hits", "previous", "nextHit", "closeFind"}) do
+        setAttr(id, "visible", tostring(finding))
+      end
+      for _, id in ipairs({"zoomOut", "zoomIn", "zoomReset", "zoomLevel", "closeZoom"}) do
+        setAttr(id, "visible", tostring(zooming))
+      end
+    end
+    local function visibleView()
+      if panel then return "list" end
+      return tabs[active]
+    end
+    local function zoomLabel(level)
+      level = level or webview.info(visibleView()).zoom
+      setAttr("zoom", "text", level .. "%")
+      setAttr("zoomLevel", "text", level .. "%")
+      state.minZoom = tostring(level <= 75)
+      state.maxZoom = tostring(level >= 200)
+    end
+    function closeZoom()
+      if zooming then toolbar() end
+    end
+    function toggleZoom()
+      if zooming then closeZoom() return end
+      ui.blur("url")
+      ui.blur("needle")
+      closeFind()
+      toolbar("zoom")
+      zoomLabel()
+    end
+    function changeZoom(step)
+      local id = visibleView()
+      local level = step == 0 and 100 or webview.info(id).zoom + step
+      if webview.setZoom(id, level) then zoomLabel(level) end
+    end
+    function openFind()
+      showBars()
+      ui.blur("url")
+      toolbar("find")
+      setAttr("hits", "text", " ")
+      focus("needle")
+    end
+    function editQuery()
+      if query == "" then return end
+      webview.findText(visibleView(), "")
+      query, hit = "", 0
+      setAttr("hits", "text", " ")
+    end
+    function searchPage(step)
+      ui.blur("needle")
+      local word = state.needle
+      local target = 1
+      if word == query and hit > 0 then target = hit + (step or 1) end
+      local count
+      hit, count = webview.findText(visibleView(), word, target)
+      query = word
+      local label = count > 0 and (hit .. "/" .. count) or "Нет"
+      setAttr("hits", "text", word == "" and " " or label)
+    end
+    function closeFind()
+      if not finding then return end
+      webview.findText(visibleView(), "")
+      toolbar()
+      query, hit = "", 0
+    end
+    local function failurePage(error)
+      local title, detail = "Нет соединения", "Проверьте интернет и повторите попытку"
+      local status = error:match("^http%-(%d+)$")
+      if error == "network-unavailable" then
+        detail = "Подключите BLE-мост для Web"
+      elseif status == "404" then
+        title, detail = "Страница не найдена", "HTTP 404 · Проверьте адрес"
+      elseif status and status ~= "0" then
+        title, detail = "Ошибка загрузки", "HTTP " .. status
+      elseif error == "http-0" then
+        detail = "Проверьте сеть и подключение к мосту"
+      end
+      return '<link rel="stylesheet" href="offline.css"><body>' ..
+        '<div class="picture"><img src="offline.png" width="192" height="128"></div>' ..
+        '<h1 id="failure">' .. title .. '</h1><p id="reason">' .. detail .. '</p>' ..
+        '<p class="action" id="retry"><a href="https://retry.invalid/">Повторить</a></p></body>'
+    end
+    local function currentURL(page)
+      if failed[active] then return failed[active].url end
+      return pending[active] or page.url
+    end
+    local function addressButtons(page)
+      local editing = drafts[active] ~= nil
+      local marked = index(saved, currentURL(page)) ~= nil
+      local stopping = page.loading and not editing
+      setAttr("cancelEdit", "visible", tostring(editing))
+      setAttr("star", "visible", tostring(not editing and not marked))
+      setAttr("marked", "visible", tostring(not editing and marked))
+      setAttr("go", "visible", tostring(not stopping))
+      setAttr("stop", "visible", tostring(stopping))
+    end
+    function editAddress()
+      showBars()
+      closeZoom()
+      closeFind()
+      local started = drafts[active] == nil
+      drafts[active] = state.address
+      setAttr("notice", "visible", "false")
+      if started then
+        addressButtons(webview.info(tabs[active]))
+      end
+    end
+    function cancelEdit()
+      ui.blur("url")
+      setAttr("notice", "visible", "false")
+      drafts[active] = nil
+      local page = webview.info(tabs[active])
+      state.address = address(currentURL(page))
+      addressButtons(page)
+    end
+    local function show()
+      setAttr("notice", "visible", "false")
+      for i, id in ipairs(tabs) do
+        setAttr(id, "visible", tostring(not panel and i == active))
+        local tab = "tab" .. i
+        local errorName = tw < 135 and "Сбой" or "Ошибка"
+        local name = failed[i] and errorName or tabName(webview.info(id))
+        setAttr(tab, "text", name)
+        setAttr(tab, "bgcolor", i == active and "#ffffff" or "#dfe8fb")
+        setAttr(tab, "color", i == active and "#142751" or "#425574")
+      end
+      setAttr("list", "visible", tostring(panel ~= nil))
+      for _, id in ipairs({"recent", "saved"}) do
+        setAttr(id, "bgcolor", panel == id and "#ffffff" or "#dfe8fb")
+      end
+      local page = webview.info(tabs[active])
+      zoomLabel(panel and webview.info("list").zoom or page.zoom)
+      local displayed = drafts[active] or address(currentURL(page))
+      if state.address ~= displayed then state.address = displayed end
+      addressButtons(page)
+      state.backDisabled = tostring(not panel and not page.canGoBack)
+      state.forwardDisabled = tostring(panel ~= nil or not page.canGoForward)
+      setAttr("line", "bgcolor", page.loading and "#345df0" or "#e1e9fa")
+    end
+    function selectTab(n)
+      showBars()
+      closeZoom()
+      ui.blur("url")
+      closeFind()
+      active, panel = n, nil
+      if failed[n] then
+        panel = "error"
+        webview.loadHTML("list", failurePage(failed[n].reason))
+      end
+      show()
+    end
+    local function load(url)
+      showBars()
+      closeZoom()
+      ui.blur("url")
+      closeFind()
+      if not webview.load(tabs[active], url) then
+        notice("Нет адреса")
+        return
+      end
+      panel, failed[active], drafts[active] = nil, nil, nil
+      pending[active] = url
+      show()
+    end
+    function home() load("home.html") end
+    local searchEndpoint = "https://html.duckduckgo.com/html/?q="
+    local function searchURL(text)
+      local encoded = text:gsub("([^%w%-_%.~])", function(byte)
+        return string.format("%%%02X", byte:byte())
+      end)
+      return searchEndpoint .. encoded
+    end
+    local function destination(text)
+      for path, page in pairs(pages) do
+        if text == page.address or text == path then return path end
+      end
+      local scheme, rest = text:match("^([%a][%w+.-]*)://(.*)$")
+      if scheme then
+        scheme = scheme:lower()
+        if scheme ~= "http" and scheme ~= "https" then return nil end
+      else
+        rest = text
+      end
+      local host = rest:match("^([^/?#]+)") or ""
+      local port = host:match(":%d+$")
+      local ipv6 = host:match("^%[[%x:%.]+%]") ~= nil
+      local domain = host:match("^%S+%.[^%s.]+$") ~= nil
+      local localName = host:lower() == "localhost" or rest:match("^[%w_-]+/")
+      -- Keep malformed URLs, credentials and unsupported schemes out of search.
+      if host:find("@") or rest:find("\\", 1, true) then return nil end
+      if not scheme and not port and not ipv6 then
+        if text:match("^[%a][%w+.-]*:") then return nil end
+        if not domain and not localName then return searchURL(text) end
+      end
+      if host == "" or host:find("%s") then return nil end
+      return (scheme or "https") .. "://" .. rest:gsub(" ", "%%20")
+    end
+    function go()
+      local tab = tabs[active]
+      if webview.info(tab).loading and not drafts[active] then
+        pending[active] = nil
+        webview.stop(tab)
+        show()
+        return
+      end
+      local text = state.address:match("^%s*(.-)%s*$")
+      if text == "" then home() return end
+      if #text > 1024 then notice("Слишком длинный запрос") return end
+      local url = destination(text)
+      if not url then notice("Неизвестный адрес") return end
+      if #url > 1024 then notice("Слишком длинный запрос") return end
+      load(url)
+    end
+    function move(direction)
+      showBars()
+      closeZoom()
+      ui.blur("url")
+      closeFind()
+      if panel == "error" then
+        if direction == "reload" then load(failed[active].url) return end
+        failed[active] = nil
+      end
+      if panel then selectTab(active) return end
+      drafts[active] = nil
+      webview[direction](tabs[active])
+      show()
+    end
+    local function escape(s)
+      return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+    end
+    function library(which)
+      showBars()
+      closeZoom()
+      ui.blur("url")
+      closeFind()
+      if panel == which then selectTab(active) return end
+      panel = which
+      rows = {}
+      local source = which == "recent" and recent or saved
+      local title = which == "recent" and "История" or "Закладки"
+      local html = '<link rel="stylesheet" href="pages.css"><body><h2 id="title">' .. title .. '</h2>'
+      if #source == 0 then
+        local hint = "Нажмите звезду рядом с адресом, чтобы сохранить страницу."
+        if which == "recent" then hint = "Здесь появятся страницы, открытые за этот сеанс." end
+        html = html .. '<p id="empty">Список пуст</p><p class="hint">' .. hint .. '</p>'
+      end
+      for i, url in ipairs(source) do
+        rows[i] = url
+        html = html .. '<p id="row' .. i .. '"><a href="https://list.invalid/' .. i .. '">' ..
+          escape(caption(url)) .. '</a></p>'
+      end
+      webview.loadHTML("list", html .. '</body>')
+      show()
+    end
+    function bookmark()
+      local url = currentURL(webview.info(tabs[active]))
+      if not url or url == "" then return end
+      local pos = index(saved, url)
+      if pos then
+        table.remove(saved, pos)
+      elseif #saved >= 24 then
+        notice("Лимит 24")
+        return
+      else
+        table.insert(saved, 1, url)
+      end
+      local doc = YAML.loadText("version: 1")
+      for i, value in ipairs(saved) do doc:set("url" .. i, value) end
+      if not doc:save(file) then
+        if pos then table.insert(saved, pos, url) else table.remove(saved, 1) end
+        notice("Ошибка ФС")
+        return
+      end
+      if panel == "saved" then
+        panel = nil
+        library("saved")
+      else
+        show()
+      end
+    end
+    webview.on("list", function(event, value)
+      if event == "link" and panel == "error" then
+        if value == "https://retry.invalid/" then load(failed[active].url) end
+      elseif event == "link" and panel then
+        local i = tonumber(value:match("^https://list%.invalid/(%d+)$"))
+        if rows[i] then load(rows[i]) end
+      end
+    end)
+    local errors = {
+      ["network-unavailable"] = "Сеть недоступна",
+      ["too-large"] = "Страница слишком велика",
+      ["form-required"] = "Заполните обязательное поле",
+      ["form-too-long"] = "Слишком длинный запрос",
+      ["form-password"] = "Пароль нельзя передать в адресе",
+      ["form-unsupported"] = "Не удалось отправить форму"
+    }
+    for n, id in ipairs(tabs) do
+      webview.on(id, function(event, value)
+        if event == "scroll" then
+          if active ~= n or panel or finding or zooming or drafts[n] then return end
+          if value == "up" then
+            showBars()
+          elseif not reading and not pending[n] then
+            if webview.setViewport(id, 0, screenHeight) then
+              reading = id
+              setAttr(id, "z-index", 1)
+            end
+          end
+        elseif event == "resize" and n == 1 then
+          layout()
+          toolbar(finding and "find" or zooming and "zoom" or nil)
+          show()
+        elseif event == "loadstart" then
+          if active == n then showBars() end
+          if active == n and not panel then closeFind() end
+          if not pending[n] then drafts[n] = nil end
+          pending[n], failed[n] = value, nil
+          if active == n then
+            show()
+          else
+            setAttr("tab" .. n, "text", tabName(webview.info(id)))
+          end
+        elseif event == "location" then
+          if active == n then showBars(true) end
+          drafts[n] = nil
+          if active == n then show() end
+        elseif event == "load" then
+          if active == n then showBars(true) end
+          if active == n and not panel then closeFind() end
+          if not pending[n] then drafts[n] = nil end
+          pending[n] = nil
+          local pos = index(recent, value)
+          if pos then table.remove(recent, pos) end
+          table.insert(recent, 1, value)
+          if #recent > 24 then table.remove(recent) end
+          if active == n then
+            show()
+          else
+            setAttr("tab" .. n, "text", tabName(webview.info(id)))
+          end
+        elseif event == "error" then
+          local requested = pending[n]
+          pending[n] = nil
+          local transportError = value == "network-unavailable" or value:match("^http%-%d+$")
+          if requested and transportError then
+            failed[n] = {url=requested, reason=value}
+            if active == n and not panel then
+              selectTab(n)
+            else
+              setAttr("tab" .. n, "text", tw < 135 and "Сбой" or "Ошибка")
+            end
+            return
+          end
+          setAttr("tab" .. n, "text", tabName(webview.info(id)))
+          if active == n then
+            local entered = state.address
+            show()
+            state.address = entered
+            notice(errors[value] or "Не удалось открыть страницу")
+          end
+        end
+      end)
+    end
+    toolbar()
+    show()
+  </script>
+</app>

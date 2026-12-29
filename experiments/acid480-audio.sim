@@ -1,0 +1,27 @@
+# --audio --open experiments/acid480/acid480.bax. For CI set SDL_AUDIODRIVER=dummy.
+wait 840
+shot start
+expect $playText "PLAY"
+tap 53,129
+wait 320
+expect $playText "STOP"
+tap 127,130
+wait 500
+expect $recText "SAVE"
+tap 306,130
+wait 200
+expect $bpm "150"
+tap 269,315
+wait 200
+expect $cut "3"
+shot playing
+tap 127,130
+wait 225
+expect $recText "REC"
+tap 53,129
+wait 125
+expect $playText "PLAY"
+expect $playing "0"
+wait 200
+expect mem.dram_failed 0
+quit

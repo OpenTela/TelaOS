@@ -111,3 +111,182 @@ shot css_09_pseudo
 tap "Back"
 wait 200
 expect "Selectors" :visible
+
+> ui nav sizing
+wait 200
+expect @contentBox :w 114
+expect @contentBox :h 40
+expect @borderBox :w 100
+expect @borderBox :h 30
+expect @limitedBox :w 106
+expect @limitedBox :h 27
+expect @nativeBtn :w 100
+expect @contentBtn :w 114
+expect @legacyBox :w 100
+expect @legacyBox :h 30
+expect @openBox :h 48
+expect @clipBox :h 56
+expect @stackBox :h 40
+expect @flexBox :h 20
+expect @nextBox :x 88
+tap @sizingToggle
+wait 200
+expect @contentBox :w 100
+expect @contentBox :h 30
+tap @sizingToggle
+wait 200
+expect @contentBox :w 114
+expect @contentBox :h 40
+
+> ui nav vertical
+wait 200
+expect @rule :h 2
+# Coordinates here are inside the body's 8px margin.
+expect @quote :y 18
+expect @richHeight :h 64
+expect @afterRich :y 116
+expect @nestedList :y 18
+expect @plainStack :h 40
+tap @replaceText
+wait 200
+expect @richHeight :h 64
+expect @afterRich :y 116
+
+> ui nav tables
+wait 200
+# Two 18px lines, four 1px cell edges and three 2px spaces.
+expect @firstRow :y 2
+expect @secondRow :y 24
+expect @cities :h 46
+expect @cities :w 82
+expect @afterTable :y 46
+expect @tight :h 20
+expect @padded :h 36
+expect @telaGrid :h 39
+expect @smallTable :h 36
+tap @gapToggle
+wait 200
+expect @cities :h 58
+expect @cities :w 88
+expect @secondRow :y 32
+expect @afterTable :y 58
+tap @gapToggle
+wait 200
+expect @cities :h 46
+expect @afterTable :y 46
+
+> ui nav standalone
+wait 200
+expect @single :h 24
+expect @mixed "A B ok"
+expect @mixed :h 24
+expect @grid :w 180
+expect @grid :h 39
+
+> ui nav columns
+wait 200
+# Same column boundaries even in the row with just one cell.
+expect @autoTable :w 95
+expect @short :w 47
+expect @wideCell :x 49
+expect @last :x 49
+expect @both :w 91
+expect @alone :w 47
+# The spanning heading can set the minimum for the two columns together.
+expect @spanning :w 102
+expect @heading :w 98
+# Three 2px gaps leave 200px to share between the two cells.
+expect @explicit :w 206
+expect @quarter :w 50
+expect @rest :w 150
+expect @wrapTable :w 72
+expect @wrapTable :h 42
+expect @minTable :w 100
+expect @minCell :w 96
+expect @maxTable :w 72
+expect @maxTable :h 42
+expect @asBlock :w 464
+expect @autoCell :w 6
+tap @widen
+wait 200
+expect @autoTable :w 140
+expect @short :w 92
+tap @shrink
+wait 200
+expect @autoTable :w 54
+expect @short :w 6
+tap @cssWidth
+wait 200
+expect @autoTable :w 206
+expect @both :w 202
+tap @cssWidth
+wait 200
+expect @autoTable :w 54
+
+> ui nav lines
+wait 200
+# 16px with line-height 1.5 gives 24px even on a single line.
+expect @oneLine :h 24
+expect @twoLines :h 48
+expect @richLines :h 54
+expect @linksLine :h 24
+expect @normalLine :h 18
+expect @explicitLine :h 32
+expect @compact :h 16
+expect @tightItem :h 16
+# A number follows the child's font, a percentage inherits the resolved px.
+expect @largeLine :h 36
+expect @inheritedPx :h 24
+# The non-breaking space stays in the word even in a 20px container.
+expect @joined :w 27
+expect @joined :h 24
+expect @noBreak "a b   c"
+expect @lineRow :h 26
+expect @rowPeer :h 26
+expect @tallRow :h 34
+expect @tallPeer :h 34
+tap @switchLines
+wait 200
+expect @oneLine :h 18
+expect @twoLines :h 36
+expect @richLines :h 42
+expect @linksLine :h 18
+expect @largeLine :h 28
+tap @switchCell
+wait 200
+expect @lineRow :h 20
+expect @rowPeer :h 20
+tap @switchLines
+wait 200
+expect @oneLine :h 24
+expect @richLines :h 54
+expect @largeLine :h 36
+tap @switchCell
+wait 200
+expect @lineRow :h 26
+expect @rowPeer :h 26
+
+> ui nav runs
+wait 200
+# Only actual cells stretch. Toggling display must clear the old minimum.
+expect @mixedRow :h 66
+expect @ordinaryCell :h 66
+expect @shortCell :h 18
+tap @switchDisplay
+wait 200
+expect @shortCell :h 66
+tap @switchDisplay
+wait 200
+expect @shortCell :h 18
+expect @ordinaryCell :h 66
+# Each nested index moves relative to its immediate parent.
+expect @raised :h 25
+expect @lowered :h 25
+# 24px before, 32px inside the block and 24px after it.
+expect @splitItem :h 80
+# flex-direction alone cannot turn the words or the list marker into a column.
+expect @columnItem :h 24
+expect @columnText :h 18
+expect @smallText :h 21
+# Three lines of 18 + (16 / 3 + 1) px, rounded only at the line boundaries.
+expect @fractional :h 73

@@ -1,7 +1,8 @@
-# Build Configuration Guide v3.0
+# Build Configuration Guide v3.1
 
 ## Changelog
 
+- **v3.1** — Прошивка с JavaScript берёт иконки из LittleFS, если доступна загрузка PNG.
 - **v3.0**: Единый скрипт `create_embedded_icons.py`, авто-определение `USE_BUILTIN_ICONS`, staleness detection
 - **v2.0**: Раздельные скрипты для app/system иконок
 - **v1.0**: Ручная генерация
@@ -12,7 +13,7 @@
 
 ### Overview
 
-Иконки встраиваются в прошивку автоматически при сборке. Скрипт `create_embedded_icons.py` сканирует все `icon.png` в `data/apps/*/` и системные иконки в `data/system/resources/icons/`, конвертирует в RGB565 и генерирует C-хедер.
+По умолчанию в сборках без JavaScript иконки встраиваются в прошивку. Скрипт `create_embedded_icons.py` сканирует все `icon.png` в `data/apps/*/` и системные иконки в `data/system/resources/icons/`, конвертирует в RGB565 и генерирует C-хедер.
 
 **Staleness detection:** каждая встроенная иконка хранит размер исходного PNG. Если файл на LittleFS отличается по размеру (пользователь залил новую иконку без пересборки), используется FS-версия.
 
@@ -100,7 +101,12 @@ build_flags =
 
 ### Large Devices (ESP4848, 480×480)
 
-Гибридный подход: embedded + FS fallback:
+При `TELA_SUPPORT_JS=1` лаунчер читает PNG из LittleFS. Для 13 иконок размером 64 × 64
+это освобождает 104 КиБ под код в каждом разделе OTA. При установке обновите и прошивку,
+и файлы иконок. Для плат с `NO_PNG_ICONS` встраивание сохраняется. Симулятор по-прежнему
+собирается с обоими источниками для переключения в меню.
+
+Без JavaScript встроенные иконки дополняют файлы из LittleFS.
 
 ```ini
 [env:esp4848s040]

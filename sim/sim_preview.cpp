@@ -18,8 +18,10 @@ namespace {
 
 namespace fs = std::filesystem;
 constexpr std::string_view previewDir = "/.telaos-preview";
-constexpr std::string_view previewFile = "/.telaos-preview/preview.bax";
+constexpr std::string_view baxFile = "/.telaos-preview/preview.bax";
+constexpr std::string_view htmlFile = "/.telaos-preview/preview.html";
 fs::path resourceRoot;
+bool htmlPreview = false;
 std::set<std::string> loadedAssets;
 
 bool readFile(const fs::path& file, std::vector<uint8_t>& bytes) {
@@ -54,7 +56,7 @@ void readAsset(const std::string& path) {
         // The firmware resolves stylesheet names under resources/. Standalone BAX projects
         // can also keep those files beside the document.
         const bool missingResource = ec && relative.begin() != relative.end() && *relative.begin() == "resources";
-        if (missingResource)
+        if (missingResource && !htmlPreview)
             source = fs::canonical(resourceRoot / relative.lexically_relative("resources"), ec);
         const auto inside = source.lexically_relative(resourceRoot);
         if (ec || inside.empty() || *inside.begin() == "..")
@@ -80,11 +82,20 @@ bool open(const fs::path& path, std::string& error) {
     std::error_code ec;
     const auto source = fs::canonical(path, ec);
     std::vector<uint8_t> data;
-    const bool cannotReadBax = ext != ".bax" || ec || !readFile(source, data) || data.empty();
-    if (cannotReadBax) {
-        error = "Cannot read BAX file: " + Sim::pathUtf8(path);
+    const bool html = ext == ".html" || ext == ".htm";
+#ifndef TELA_HTML_DOCUMENT
+    // The simulator can also be built against an older firmware checkout.
+    if (html) {
+        error = "This firmware checkout does not support HTML documents";
         return false;
     }
+#endif
+    const bool supported = ext == ".bax" || html;
+    if (!supported || ec || !readFile(source, data) || data.empty()) {
+        error = "Cannot read BAX or HTML file: " + Sim::pathUtf8(path);
+        return false;
+    }
+    const auto previewFile = html ? htmlFile : baxFile;
 
     // Close the previous preview before dropping copies used by its scripts and image cache.
     SimStack::run([] {
@@ -98,19 +109,24 @@ bool open(const fs::path& path, std::string& error) {
     std::erase_if(LittleFS.files, [](const auto& entry) { return isPath(entry.first); });
     std::erase_if(LittleFS.dirs, [](const auto& entry) { return isPath(entry); });
     resourceRoot = source.parent_path();
+    htmlPreview = html;
     loadedAssets.clear();
     LittleFS.dirs.emplace(previewDir);
     LittleFS.files.emplace(std::string(previewFile), std::move(data));
     LittleFS.setReadHook(readAsset);
 
     bool launched = false;
-    SimStack::run([&launched] {
+    SimStack::run([&launched, previewFile] {
         SimHeap::Firmware firmware;
+#ifdef TELA_HTML_DOCUMENT
+        launched = App::Manager::instance().launchPreview(previewFile.data(), htmlPreview);
+#else
         launched = App::Manager::instance().launchPreview(previewFile.data());
+#endif
     });
     if (launched)
         return true;
-    error = "Cannot launch BAX file: " + Sim::pathUtf8(path);
+    error = "Cannot open file: " + Sim::pathUtf8(path);
 #else
     (void)path;
     error = "This firmware checkout does not support opening BAX files";

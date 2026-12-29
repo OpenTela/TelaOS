@@ -45,7 +45,7 @@ struct Markdown : Widget {
         handle = lv_spangroup_create(parent);
         lv_spangroup_set_mode(handle, LV_SPAN_MODE_BREAK);
         lv_spangroup_set_overflow(handle, LV_SPAN_OVERFLOW_CLIP);
-        lv_obj_set_style_text_font(handle, Font::get(UI::Font::SMALL), 0);
+        applyFont(UI::Font::SMALL);
         lv_obj_set_style_text_color(handle, lv_color_hex(color), 0);
 
         if (bgcolor != NO_COLOR) {
@@ -179,7 +179,8 @@ private:
         lv_span_set_text(span, text.c_str());
         lv_style_t* style = lv_span_get_style(span);
         if (font) {
-            lv_style_set_text_font(style, font);
+            const auto* base = lv_obj_get_style_text_font(handle, LV_PART_MAIN);
+            lv_style_set_text_font(style, UI::Font::styled(font, base));
         }
         lv_style_set_text_color(style, lv_color_hex(clr));
     }

@@ -15,6 +15,8 @@
  */
 
 #include "state_store.h"
+#include <initializer_list>
+#include <utility>
 
 class YamlConfig {
 public:
@@ -41,6 +43,10 @@ public:
     void set(const char* key, int value)   { set(key, VarValue(value)); }
     void set(const char* key, bool value)  { set(key, VarValue(value)); }
     void set(const char* key, float value) { set(key, VarValue(value)); }
+
+    // Persist related settings with one file write.
+    using Change = std::pair<const char*, VarValue>;
+    void setMany(std::initializer_list<Change> changes);
 
     // Raw store access
     const Store& store() const { return m_store; }

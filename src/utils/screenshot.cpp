@@ -208,15 +208,42 @@ static void downscaleNearest(uint16_t* src, uint16_t* dst,
     }
 }
 
+#if LV_USE_SNAPSHOT
+// A screen snapshot skips sibling layers. Draw them into the same buffer, in display order.
+static void drawOverlays(lv_event_t* event) {
+    lv_layer_t* layer = lv_event_get_layer(event);
+    lv_obj_redraw(layer, lv_layer_top());
+    lv_obj_redraw(layer, lv_layer_sys());
+}
+
+static lv_result_t captureScreen(lv_draw_buf_t* buffer) {
+    lv_obj_t* screen = lv_scr_act();
+    lv_obj_update_layout(lv_layer_top());
+    lv_obj_update_layout(lv_layer_sys());
+    auto* overlay = lv_obj_add_event_cb(screen, drawOverlays, LV_EVENT_DRAW_POST_END, nullptr);
+    if (!overlay)
+        return LV_RESULT_INVALID;
+
+    auto result = lv_snapshot_take_to_draw_buf(screen, LV_COLOR_FORMAT_RGB565, buffer);
+    lv_obj_remove_event_dsc(screen, overlay);
+    return result;
+}
+#endif
+
 bool capture(CaptureResult& out, const char* mode, int scale, const char* color) {
     ColorFormat colorFmt = parseColorFormat(color);
     bool tinyMode = (strcmp(mode, "tiny") == 0);
     
     LOG_I(Log::UI, "Capture: mode=%s, scale=%d, color=%s", mode, scale, color);
     
-    // Allocate full framebuffer
-    uint32_t fullSize = display_get_width() * display_get_height() * sizeof(lv_color_t);
-    
+    const uint32_t width = display_get_width();
+    const uint32_t height = display_get_height();
+    const uint32_t divisor = tinyMode ? 2 : (scale > 1 ? scale : 1);
+    const uint32_t maxPixels = (width / divisor) * (height / divisor);
+    if (!maxPixels)
+        return false;
+
+    const uint32_t fullSize = width * height * sizeof(uint16_t);
     uint8_t* fullBuffer = (uint8_t*)heap_caps_malloc(fullSize, MALLOC_CAP_SPIRAM);
     if (!fullBuffer) {
         LOG_E(Log::UI, "Failed to allocate full buffer");
@@ -229,9 +256,10 @@ bool capture(CaptureResult& out, const char* mode, int scale, const char* color)
     lv_draw_buf_init(&draw_buf, display_get_width(), display_get_height(), LV_COLOR_FORMAT_RGB565,
                      LV_STRIDE_AUTO, fullBuffer, fullSize);
     
-    lv_obj_t* scr = lv_scr_act();
-    lv_result_t res = lv_snapshot_take_to_draw_buf(scr, LV_COLOR_FORMAT_RGB565, &draw_buf);
-    
+    display_lock();
+    lv_result_t res = captureScreen(&draw_buf);
+    display_unlock();
+
     if (res != LV_RESULT_OK) {
         LOG_E(Log::UI, "Snapshot failed: %d", res);
         heap_caps_free(fullBuffer);
@@ -243,17 +271,29 @@ bool capture(CaptureResult& out, const char* mode, int scale, const char* color)
     return false;
     #endif
     
-    // Allocate work buffers
-    uint32_t maxDownscaledSize = display_get_width() * display_get_height() * sizeof(lv_color_t);
-    
-    uint8_t* downscaledBuffer = (uint8_t*)heap_caps_malloc(maxDownscaledSize, MALLOC_CAP_SPIRAM);
-    uint8_t* colorBuffer = (uint8_t*)heap_caps_malloc(maxDownscaledSize, MALLOC_CAP_SPIRAM);
-    int maxCompressedSize = LZ4_compressBound(maxDownscaledSize);
+    const uint32_t scaledSize = maxPixels * sizeof(uint16_t);
+    const bool downsampling = divisor > 1;
+    uint8_t* downscaledBuffer = nullptr;
+    if (downsampling)
+        downscaledBuffer = (uint8_t*)heap_caps_malloc(scaledSize, MALLOC_CAP_SPIRAM);
+
+    // Palette output may exceed RGB565 for a tiny image with many distinct colors.
+    const bool converting = colorFmt != COLOR_RGB16;
+    const uint32_t paletteHeader = colorFmt == COLOR_PALETTE ? 513 : 0;
+    const uint32_t capacity = scaledSize + paletteHeader;
+    uint8_t* colorBuffer = nullptr;
+    if (converting)
+        colorBuffer = (uint8_t*)heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM);
+
+    int maxCompressedSize = LZ4_compressBound(capacity);
     uint8_t* compressedBuffer = (uint8_t*)heap_caps_malloc(maxCompressedSize, MALLOC_CAP_SPIRAM);
     int lz4StateSize = LZ4_sizeofState();
     void* lz4State = heap_caps_malloc(lz4StateSize, MALLOC_CAP_SPIRAM);
     
-    if (!downscaledBuffer || !colorBuffer || !compressedBuffer || !lz4State) {
+    const bool missingScaled = downsampling && !downscaledBuffer;
+    const bool missingColor = converting && !colorBuffer;
+    const bool allocationFailed = missingScaled || missingColor || !compressedBuffer || !lz4State;
+    if (allocationFailed) {
         LOG_E(Log::UI, "Failed to allocate work buffers");
         if (lz4State) heap_caps_free(lz4State);
         if (compressedBuffer) heap_caps_free(compressedBuffer);
@@ -268,8 +308,13 @@ bool capture(CaptureResult& out, const char* mode, int scale, const char* color)
     uint32_t colorSize = 0;
     const char* actualColor = color;  // may change on palette fallback
     
-    // Helper lambda: convert pixels with palette fallback
+    const uint8_t* compressionInput = colorBuffer;
+    // RGB565 is already in wire format. Pass the pixels straight to LZ4.
     auto doConvert = [&](uint16_t* pixels, uint32_t count, uint32_t w) -> uint32_t {
+        if (!converting) {
+            compressionInput = (uint8_t*)pixels;
+            return count * sizeof(uint16_t);
+        }
         if (colorFmt == COLOR_PALETTE) {
             uint32_t palSize = convertPalette(pixels, colorBuffer, count);
             if (palSize > 0) {
@@ -288,7 +333,7 @@ bool capture(CaptureResult& out, const char* mode, int scale, const char* color)
     auto downscale = (colorFmt == COLOR_PALETTE) ? downscaleNearest : downscaleImage;
     
     if (tinyMode) {
-        for (uint32_t s = 2; s <= 32; s++) {
+        for (uint32_t s = 2; s <= 32 && s <= width && s <= height; s++) {
             outW = display_get_width() / s;
             outH = display_get_height() / s;
             
@@ -299,7 +344,7 @@ bool capture(CaptureResult& out, const char* mode, int scale, const char* color)
             
             compressedSize = LZ4_compress_fast_extState(
                 lz4State,
-                (const char*)colorBuffer, 
+                (const char*)compressionInput,
                 (char*)compressedBuffer,
                 colorSize, 
                 maxCompressedSize,
@@ -331,7 +376,7 @@ bool capture(CaptureResult& out, const char* mode, int scale, const char* color)
         
         compressedSize = LZ4_compress_fast_extState(
             lz4State,
-            (const char*)colorBuffer, 
+            (const char*)compressionInput,
             (char*)compressedBuffer,
             colorSize, 
             maxCompressedSize,
