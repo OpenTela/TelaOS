@@ -46,7 +46,7 @@ std::vector<Window::MenuItem> Window::menuItems() const {
     using Kind = MenuItem::Kind;
     switch (submenu_) {
         case 1:
-            return {{"Открыть BAX", {C::Open}}, {"Недавние ›", {}, 4}, {"Перезагрузить", {C::Reload}},
+            return {{"Открыть", {C::Open}}, {"Недавние ›", {}, 4}, {"Перезагрузить", {C::Reload}},
                     {"На главный экран", {C::Home}}, {"Сохранить снимок", {C::Screenshot}}, {"Выйти", {C::Exit}}};
         case 2: {
             std::vector<MenuItem> rows{

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include "utils/psram_alloc.h"
@@ -27,7 +28,10 @@ bool equals(const char* a, const char* b);
 bool equals(std::string_view a, const char* b);
 bool equalsIgnoreCase(std::string_view a, std::string_view b);
 
-P::String decodeEntities(const P::String& s);
+void appendUtf8(P::String& out, uint32_t cp);
+enum class EntityContext { App, Text, Attribute };
+const char* decodeEntity(const char* p, const char* end, P::String& out, EntityContext context = EntityContext::Text);
+P::String decodeEntities(const P::String& s, EntityContext context = EntityContext::App);
 
 // n in decimal at the end of s, without printf: printf's formatter takes a kilobyte of stack and
 // more, and pages are built deep in it (the watch's loop task has 8 KB: sim/sim_stack.h)

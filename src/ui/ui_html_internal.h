@@ -59,6 +59,7 @@ void ui_unfreeze();
 P::String render_template(const char* tpl);
 // A file the app names (<img src>, icon=, <link href>): from / (or a drive, C:) as it is, otherwise
 // in the app's resources/
+P::String localPath(const P::String& root, P::String directory, std::string_view file);
 P::String resolve_resource_path(const P::String& src);
 // px more around a control for a finger to hit it; html: a control HTML lays out, whose room
 // is its own only where no other control is right under the finger
@@ -113,17 +114,19 @@ void create_button(const char* astart, const char* aend, const char* content, lv
 void create_switch(const char* astart, const char* aend, lv_obj_t* parent);
 void create_slider(const char* astart, const char* aend, lv_obj_t* parent);
 void create_input(const char* astart, const char* aend, const char* content, lv_obj_t* parent);
-void create_image(const char* astart, const char* aend, lv_obj_t* parent);
+bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h, int maxHeight);
+void create_image(const char* astart, const char* aend, lv_obj_t* parent, bool html = false);
 void create_canvas(const char* astart, const char* aend, lv_obj_t* parent);
 void create_markdown(const char* astart, const char* aend, const char* content, lv_obj_t* parent);
 void create_qr(const char* astart, const char* aend, const char* content, lv_obj_t* parent);
 void create_tabs    (const char* astart, const char* aend, const char* content, lv_obj_t* parent);
 void create_select  (const char* astart, const char* aend, const char* content, lv_obj_t* parent);
+bool selectedOptionValue(lv_obj_t* box, P::String& value);
 void create_list    (const char* astart, const char* aend, const char* content, lv_obj_t* parent);
 void list_rebuild_from_array(lv_obj_t* list, int elementIdx, const P::String& arrayName);
 
 // Layout: table/tr/td (recursive child parsing)
-void parse_children(const char *html, int len, lv_obj_t *parent);
+void parse_children(const char *html, int len, lv_obj_t *parent, bool tableRow = false);
 
 // Shared by pointer focus, keyboard navigation and the script focus() command.
 bool showInputKeyboard(lv_obj_t* field);

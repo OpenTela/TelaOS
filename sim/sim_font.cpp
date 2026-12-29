@@ -1,5 +1,6 @@
 #include "sim_tela.h"
 #include "sim_host_path.h"
+#include "sim_heap.h"
 
 #include "utils/font.h"
 
@@ -8,9 +9,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <fstream>
-#include <iterator>
+#include <new>
+#include <memory>
 #include <vector>
+
+#if LV_USE_TINY_TTF
+extern "C" void sim_ttf_configure(lv_font_t* font, bool web);
+#endif
 
 namespace {
 
@@ -26,21 +33,42 @@ struct DesktopFont {
 };
 
 std::vector<DesktopFont> fonts;
-std::array<std::vector<uint8_t>, 4> fontData;
-constexpr std::array faces{"Ubuntu-Regular.ttf", "Ubuntu-Bold.ttf", "Ubuntu-Italic.ttf", "Ubuntu-BoldItalic.ttf"};
+struct FontData {
+    std::unique_ptr<uint8_t[]> bytes;
+    size_t size = 0;
+};
+constexpr std::array families{"Ubuntu", "LiberationSerif", "LiberationSans", "LiberationMono", "DejaVuSans"};
+std::array<FontData, families.size() * 4> fontData;
+constexpr std::array styles{"-Regular.ttf", "-Bold.ttf", "-Italic.ttf", "-BoldItalic.ttf"};
 
-const std::vector<uint8_t>& faceData(int face) {
+const FontData& faceData(int face) {
     auto& data = fontData[face];
-    if (data.empty()) {
-        char* base = SDL_GetBasePath();
-        if (base) {
-            const auto path = Sim::hostPath(base) / "fonts" / faces[face];
-            SDL_free(base);
-            std::ifstream in(path, std::ios::binary);
-            if (in)
-                data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-        }
-    }
+    if (data.bytes)
+        return data;
+
+    // Desktop-only assets, shared by every pixel size. The LVGL faces and
+    // glyph caches are still allocated by the renderer outside this scope.
+    SimHeap::Host host;
+    char* base = SDL_GetBasePath();
+    if (!base)
+        return data;
+    const auto name = std::string(families[face / 4]) + styles[face % 4];
+    const auto path = Sim::hostPath(base) / "fonts" / name;
+    SDL_free(base);
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const std::streamoff length = in.tellg();
+    if (length <= 0)
+        return data;
+    std::unique_ptr<uint8_t[]> bytes(new (std::nothrow) uint8_t[length]);
+    in.seekg(0);
+    if (!bytes || !in.read(reinterpret_cast<char*>(bytes.get()), length))
+        return data;
+    data.bytes = std::move(bytes);
+    data.size = length;
+    size_t total = 0;
+    for (const auto& file : fontData)
+        total += file.size;
+    std::fprintf(stderr, "[sim] desktop TTF: %s, %zu bytes on host in total\n", name.c_str(), total);
     return data;
 }
 #endif
@@ -54,23 +82,28 @@ void SimTela::setFontSmoothing(bool enabled) {
 void SimTela::setDesktopFontScale(int percent) { desktopScale = percent; }
 
 #ifdef TELA_DESKTOP_FONTS
-const lv_font_t* UI::desktopFont(int logicalSize, bool bold, bool italic) {
+namespace UI {
+int desktopFontScale() { return desktopScale ? desktopScale : 100; }
+}
+
+const lv_font_t* UI::desktopFont(int logicalSize, bool bold, bool italic, FontFamily family) {
 #if LV_USE_TINY_TTF
-    if (!desktopScale)
+    if (!desktopScale || family == FontFamily::Inherit)
         return nullptr;
     const int size = std::clamp(logicalSize, 1, 200);
     const int pixels = (size * desktopScale + 50) / 100;
-    const int face = (bold ? 1 : 0) | (italic ? 2 : 0);
+    const int face = static_cast<int>(family) * 4 + ((bold ? 1 : 0) | (italic ? 2 : 0));
     for (const auto& entry : fonts) {
         const bool same = entry.logical == size && entry.pixels == pixels && entry.face == face;
         if (same)
             return entry.font;
     }
     const auto& data = faceData(face);
-    if (data.empty())
+    if (!data.bytes)
         return nullptr;
-    auto* font = lv_tiny_ttf_create_data_ex(data.data(), data.size(), pixels, LV_FONT_KERNING_NORMAL, 32);
+    auto* font = lv_tiny_ttf_create_data_ex(data.bytes.get(), data.size, pixels, LV_FONT_KERNING_NORMAL, 32);
     if (font) {
+        sim_ttf_configure(font, family != FontFamily::Ubuntu);
         // The bundled bitmaps supply the Material Symbols and any borrowed Unicode glyphs.
         const int scale = desktopScale;
         desktopScale = 0;
@@ -83,21 +116,26 @@ const lv_font_t* UI::desktopFont(int logicalSize, bool bold, bool italic) {
     (void)logicalSize;
     (void)bold;
     (void)italic;
+    (void)family;
     return nullptr;
 #endif
 }
 
-int UI::desktopFontFace(const lv_font_t* font, int& logicalSize) {
+int UI::desktopFontFace(const lv_font_t* font, int& logicalSize, FontFamily& family, int* pixels) {
 #if LV_USE_TINY_TTF
     for (const auto& entry : fonts) {
         if (entry.font == font) {
             logicalSize = entry.logical;
-            return entry.face;
+            if (pixels) *pixels = entry.pixels;
+            family = static_cast<FontFamily>(entry.face / 4);
+            return entry.face % 4;
         }
     }
 #else
     (void)font;
+    (void)family;
     (void)logicalSize;
+    (void)pixels;
 #endif
     return -1;
 }

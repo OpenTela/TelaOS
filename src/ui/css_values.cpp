@@ -3,7 +3,10 @@
  */
 #include "ui/css_values.h"
 #include "ui/css_colors.h"
-#include "hal/display_hal.h"
+#include "ui/css_parser.h"
+#include "utils/font.h"
+#include <cctype>
+#include "ui/ui_webview.h"
 
 #include <algorithm>
 #include <array>
@@ -123,18 +126,70 @@ bool alphaOf(const Component& k, uint8_t& alpha) {
     return true;
 }
 
-// rgb(), rgba(), hsl(), hsla()
+bool degrees(const Component& angle, float& h) {
+    h = angle.none ? 0 : angle.value;
+    const auto unit = angle.unit;
+    if (equalsNoCase(unit, "turn"))
+        h *= 360;
+    else if (equalsNoCase(unit, "rad"))
+        h *= 57.29578f;
+    else if (equalsNoCase(unit, "grad"))
+        h *= .9f;
+    else if (!unit.empty() && !equalsNoCase(unit, "deg"))
+        return false;
+    return std::isfinite(h);
+}
+
+// CSS Color 4: polar OKLCH to Oklab, then linear sRGB and its transfer
+// function. Clip to the display gamut before the final byte conversion.
+bool oklch(const std::array<Component, 4>& c, std::array<float, 3>& rgb) {
+    for (size_t i = 0; i < 2; ++i) {
+        if (!c[i].unit.empty() && c[i].unit != "%")
+            return false;
+        if (!std::isfinite(c[i].value))
+            return false;
+    }
+    float hue;
+    if (!degrees(c[2], hue))
+        return false;
+    const float light = std::clamp(c[0].value * (c[0].unit.empty() ? 1.f : .01f), 0.f, 1.f);
+    const float chroma = std::max(0.f, c[1].value * (c[1].unit.empty() ? 1.f : .004f));
+    const float angle = std::fmod(hue, 360.f) * .01745329252f;
+    const float a = chroma * std::cos(angle), b = chroma * std::sin(angle);
+    const auto cube = [](float x) { return x * x * x; };
+    const float l = cube(light + .39633778f * a + .21580376f * b);
+    const float m = cube(light - .10556135f * a - .06385417f * b);
+    const float s = cube(light - .08948418f * a - 1.29148555f * b);
+    rgb = {4.07674166f*l - 3.30771159f*m + .23096993f*s,
+           -1.268438f*l + 2.6097574f*m - .3413194f*s,
+           -.00419609f*l - .70341861f*m + 1.7076147f*s};
+    for (auto& v : rgb) {
+        if (!std::isfinite(v))
+            return false;
+        v = std::clamp(v, 0.f, 1.f);
+        v = 255 * (v <= .0031308f ? 12.92f * v : 1.055f * std::pow(v, 1.f / 2.4f) - .055f);
+    }
+    return true;
+}
+
 bool functionColor(std::string_view name, std::string_view args, CssColor& out) {
     const bool rgb = equalsNoCase(name, "rgb") || equalsNoCase(name, "rgba");
     const bool hsl = equalsNoCase(name, "hsl") || equalsNoCase(name, "hsla");
-    if (!rgb && !hsl) return false;
+    const bool polar = equalsNoCase(name, "oklch");
+    if (!rgb && !hsl && !polar)
+        return false;
+    if (polar && args.find(',') != std::string_view::npos)
+        return false;
     std::array<Component, 4> c{};
     size_t count = 0;
     if (!readComponents(args, c, count)) return false;
     uint8_t alpha = 255;
     if (count == 4 && !alphaOf(c[3], alpha)) return false;
     std::array<float, 3> v{};  // 0..255
-    if (rgb) {
+    if (polar) {
+        if (!oklch(c, v))
+            return false;
+    } else if (rgb) {
         for (size_t k = 0; k < 3; ++k) {
             if (c[k].none) v[k] = 0;
             else if (c[k].unit.empty()) v[k] = c[k].value;
@@ -142,12 +197,9 @@ bool functionColor(std::string_view name, std::string_view args, CssColor& out) 
             else return false;
         }
     } else {
-        float h = c[0].none ? 0 : c[0].value;  // degrees
-        const std::string_view hu = c[0].unit;
-        if (equalsNoCase(hu, "turn")) h *= 360;
-        else if (equalsNoCase(hu, "rad")) h *= 57.29578f;
-        else if (equalsNoCase(hu, "grad")) h *= 0.9f;
-        else if (!hu.empty() && !equalsNoCase(hu, "deg")) return false;
+        float h;
+        if (!degrees(c[0], h))
+            return false;
         std::array<float, 2> sl{};  // 0..1
         for (size_t k = 1; k < 3; ++k) {
             if (!c[k].none && !c[k].unit.empty() && c[k].unit != "%") return false;
@@ -261,21 +313,138 @@ P::Array<std::string_view> cssList(std::string_view value) {
     return items;
 }
 
-bool cssLength(std::string_view text, float em, int32_t& px) {
-    text = trimmed(text);
-    size_t i = 0;
-    float v = 0;
-    if (!cssNumber(text, i, v)) return false;
-    const std::string_view unit = text.substr(i);
+namespace {
+bool lengthUnit(float v, std::string_view unit, float em, float& px) {
     float out = 0;
     if (unit.empty() || equalsNoCase(unit, "px")) out = v;
     else if (equalsNoCase(unit, "em")) out = v * em;
-    else if (equalsNoCase(unit, "rem")) out = v * kCssRemPx;
+    else if (equalsNoCase(unit, "ex"))
+        out = v * em * 0.5f;
+    else if (equalsNoCase(unit, "pt"))
+        out = v * (96.f / 72.f);
+    else if (equalsNoCase(unit, "rem"))
+        out = v * Css::instance().rootFontPx();
     else if (equalsNoCase(unit, "vw"))
-        out = v * display_get_width() / 100.0f;
+        out = v * WebView::width() / 100.0f;
     else if (equalsNoCase(unit, "vh"))
-        out = v * display_get_height() / 100.0f;
+        out = v * WebView::height() / 100.0f;
     else return false;
+    px = out;
+    return true;
+}
+
+// Reduce products before sums. A bounded stack keeps nested CSS off the
+// application's call stack. A percentage requires a known reference size.
+struct Term {
+    float value = 0;
+    bool length = false;
+};
+
+struct Expression {
+    Term sum, product;
+    char add = 0, mul = 0;
+
+    bool push(Term t, char op) {
+        if (mul == '*') {
+            if (product.length && t.length)
+                return false;
+            product = {product.value * t.value, product.length || t.length};
+        } else if (mul == '/') {
+            if (t.length || t.value == 0)
+                return false;
+            product.value /= t.value;
+        } else {
+            product = t;
+        }
+        if (op == '*' || op == '/') {
+            mul = op;
+            return true;
+        }
+        mul = 0;
+        if (add && sum.length != product.length)
+            return false;
+        sum.length = product.length;
+        sum.value += add == '-' ? -product.value : product.value;
+        add = op;
+        return std::isfinite(sum.value);
+    }
+};
+
+bool calculate(std::string_view s, float em, float basis, float& px) {
+    std::array<Expression, 8> stack;
+    size_t level = 0, i = 5;
+    Term term;
+    while (i < s.size()) {
+        while (i < s.size() && isSpace(s[i]))
+            ++i;
+        const bool nested = equalsNoCase(s.substr(i, 5), "calc(");
+        if (nested || s.substr(i, 1) == "(") {
+            if (++level == stack.size())
+                return false;
+            stack[level] = {};
+            i += nested ? 5 : 1;
+            continue;
+        }
+        if (!cssNumber(s, i, term.value))
+            return false;
+        const size_t start = i;
+        while (i < s.size() && isAlpha(s[i]))
+            ++i;
+        term.length = i != start;
+        if (term.length) {
+            if (!lengthUnit(term.value, s.substr(start, i - start), em, term.value))
+                return false;
+        } else if (i < s.size() && s[i] == '%') {
+            if (basis < 0)
+                return false;
+            ++i;
+            term = {term.value * basis / 100, true};
+        }
+        if (!std::isfinite(term.value))
+            return false;
+        for (;;) {
+            while (i < s.size() && isSpace(s[i]))
+                ++i;
+            if (i == s.size())
+                return false;
+            const char op = s[i++];
+            if (op == '+' || op == '-') {
+                const bool spaced = i < s.size() && isSpace(s[i - 2]) && isSpace(s[i]);
+                if (!spaced)
+                    return false;
+            } else if (op != '*' && op != '/' && op != ')') {
+                return false;
+            }
+            if (!stack[level].push(term, op))
+                return false;
+            if (op != ')')
+                break;
+            term = stack[level].sum;
+            if (level == 0) {
+                if (i != s.size() || !term.length || std::abs(term.value) >= 2147483648.f)
+                    return false;
+                px = term.value;
+                return true;
+            }
+            --level;
+        }
+    }
+    return false;
+}
+}  // namespace
+
+bool cssLengthPx(std::string_view text, float em, float& px) {
+    text = trimmed(text);
+    size_t i = 0;
+    float v = 0;
+    if (cssNumber(text, i, v))
+        return lengthUnit(v, text.substr(i), em, px);
+    return equalsNoCase(text.substr(0, 5), "calc(") && calculate(text, em, -1, px);
+}
+
+bool cssLength(std::string_view text, float em, int32_t& px) {
+    float out;
+    if (!cssLengthPx(text, em, out)) return false;
     px = static_cast<int32_t>(std::lround(out));
     return true;
 }
@@ -287,7 +456,14 @@ bool cssPercent(std::string_view text, float& v) {
 }
 
 bool cssCoord(std::string_view text, float em, int32_t screen, int32_t& px) {
+    text = trimmed(text);
     float v = 0;
+    if (equalsNoCase(text.substr(0, 5), "calc(")) {
+        if (!calculate(text, em, screen, v))
+            return false;
+        px = static_cast<int32_t>(std::lround(v));
+        return true;
+    }
     if (cssPercent(text, v)) {
         px = static_cast<int32_t>(std::lround(v * static_cast<float>(screen) / 100));
         return true;
@@ -295,18 +471,20 @@ bool cssCoord(std::string_view text, float em, int32_t screen, int32_t& px) {
     return cssLength(text, em, px);
 }
 
-int cssFontSize(std::string_view text, float parentPx) {
+int cssFontSize(std::string_view text, float parentPx, float* computed) {
     text = trimmed(text);
     float v = 0;
-    if (!text.empty() && text.back() == '%') {
-        size_t i = 0;
-        if (!cssNumber(text, i, v) || i != text.size() - 1) return 0;
-        const long px = std::lround(v * parentPx / 100);
-        return px > 0 ? static_cast<int>(px) : 0;
+    if (equalsNoCase(text.substr(0, 5), "calc(")) {
+        if (!calculate(text, parentPx, parentPx, v)) return 0;
+    } else if (cssPercent(text, v)) {
+        v = v * parentPx / 100;
+    } else if (!cssLengthPx(text, parentPx, v)) {
+        return 0;
     }
-    int32_t px = 0;
-    if (!cssLength(text, parentPx, px)) return 0;
-    return px > 0 ? static_cast<int>(px) : 0;
+    if (!std::isfinite(v) || v < .5f || v > INT16_MAX) return 0;
+    if (computed)
+        *computed = v;
+    return static_cast<int>(std::lround(v));
 }
 
 int cssFontWeight(std::string_view text) {
@@ -317,6 +495,106 @@ int cssFontWeight(std::string_view text) {
     float v = 0;
     if (!cssNumber(text, i, v) || i != text.size() || v < 1 || v > 1000) return 0;
     return static_cast<int>(v);
+}
+
+// The weight in a font shorthand, before its size: font: bold 16px, font: 600 1em; 0 if none
+int fontShorthandWeight(std::string_view value) {
+    const P::Array<std::string_view> parts = cssParts(value);
+    if (parts.size() < 2) return 0;  // font: 16px, or a system font name
+    for (std::string_view p : parts) {
+        if (const int w = cssFontWeight(p)) return w;
+        if (!p.empty() && (std::isdigit(static_cast<unsigned char>(p[0])) || p[0] == '.')) break;  // the size
+    }
+    return 0;
+}
+
+// The style in the font shorthand: font: italic bold 16px sans-serif; 0 for none
+int fontShorthandStyle(std::string_view value) {
+    const P::Array<std::string_view> parts = cssParts(value);
+    if (parts.size() < 2) return 0;
+    for (std::string_view p : parts) {
+        if (equalsNoCase(p, "italic") || equalsNoCase(p, "oblique")) return kCssItalic;
+        if (!p.empty() && (std::isdigit(static_cast<unsigned char>(p[0])) || p[0] == '.')) break;  // the size
+    }
+    return 0;
+}
+
+int fontShorthandSize(std::string_view value, float parentPx, float* computed) {
+    const P::Array<std::string_view> parts = cssParts(value);
+    if (parts.size() == 1)
+        return cssFontSize(parts[0].substr(0, parts[0].find('/')), parentPx, computed);
+    for (std::string_view p : parts) {
+        p = p.substr(0, p.find('/'));  // 12px/1.5: the size, then the line height
+        if (p.empty() || std::isdigit(static_cast<unsigned char>(p.back())) || p.back() == '.') continue;
+        if (const int px = cssFontSize(p, parentPx, computed))
+            return px;
+    }
+    return 0;
+}
+
+TextCase cssTextCase(std::string_view value, TextCase previous) {
+    if (equalsNoCase(value, "uppercase")) return TextCase::Upper;
+    if (equalsNoCase(value, "lowercase")) return TextCase::Lower;
+    if (equalsNoCase(value, "none") || equalsNoCase(value, "initial")) return TextCase::None;
+    if (equalsNoCase(value, "inherit") || equalsNoCase(value, "unset")) return TextCase::Inherit;
+    return previous;
+}
+
+FontFamily cssFontFamily(std::string_view value, bool* systemMetrics) {
+    if (systemMetrics)
+        *systemMetrics = false;
+    for (auto name : cssList(value)) {
+        const bool quoted = name.size() > 1 && (name.front() == '"' || name.front() == '\'') &&
+                            name.front() == name.back();
+        if (quoted)
+            name = name.substr(1, name.size() - 2);
+        if (equalsNoCase(name, "Segoe UI")) {
+            if (systemMetrics)
+                *systemMetrics = true;
+            return FontFamily::Sans;
+        }
+        if (equalsNoCase(name, "Ubuntu"))
+            return FontFamily::Ubuntu;
+        const bool serif = equalsNoCase(name, "Times New Roman") || equalsNoCase(name, "Times") ||
+                           equalsNoCase(name, "Liberation Serif") || (!quoted && equalsNoCase(name, "serif"));
+        if (serif)
+            return FontFamily::Serif;
+        if (equalsNoCase(name, "Verdana") || equalsNoCase(name, "DejaVu Sans"))
+            return FontFamily::DejaVu;
+        const bool sans = equalsNoCase(name, "Arial") || equalsNoCase(name, "Helvetica") ||
+                          equalsNoCase(name, "Liberation Sans") || (!quoted && equalsNoCase(name, "sans-serif"));
+        if (sans)
+            return FontFamily::Sans;
+        const bool mono = equalsNoCase(name, "Courier New") || equalsNoCase(name, "Courier") ||
+                          equalsNoCase(name, "Liberation Mono") || (!quoted && equalsNoCase(name, "monospace"));
+        if (mono)
+            return FontFamily::Mono;
+        if (!quoted && equalsNoCase(name, "system-ui"))
+            return FontFamily::Ubuntu;
+    }
+    return FontFamily::Inherit;
+}
+
+FontFamily fontShorthandFamily(std::string_view value, bool* systemMetrics) {
+    if (systemMetrics)
+        *systemMetrics = false;
+    const auto parts = cssParts(value);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const auto size = parts[i].substr(0, parts[i].find('/'));
+        const bool number = !size.empty() && std::isdigit(static_cast<unsigned char>(size.back()));
+        if (number || !cssFontSize(size, 16))
+            continue;
+        auto rest = trimmed(value.substr(size.data() - value.data() + size.size()));
+        if (!rest.empty() && rest.front() == '/') {
+            rest = trimmed(rest.substr(1));
+            const auto leading = cssParts(rest);
+            if (leading.empty())
+                return FontFamily::Inherit;
+            rest = trimmed(rest.substr(leading.front().size()));
+        }
+        return cssFontFamily(rest, systemMetrics);
+    }
+    return FontFamily::Inherit;
 }
 
 int cssFontStyle(std::string_view text) {

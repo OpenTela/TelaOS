@@ -32,7 +32,7 @@ void Widget::applyCss(const char* tag, const char* id, const char* classNames, s
     P::String style;  // the style="" of a TelaOS widget: its builder gives none, its attributes have it
     if (inlineStyle.empty() && UI::Css::findAttr(attrs, "style", inlineStyle) &&
         inlineStyle.find('&') != std::string_view::npos) {
-        style = UI::StringUtils::decodeEntities(P::String(inlineStyle));
+        style = UI::StringUtils::decodeEntities(P::String(inlineStyle), UI::StringUtils::EntityContext::Attribute);
         inlineStyle = style;
     }
     // the element scripts find (docs/DOM.md); what CSS changes on it is kept for a class change

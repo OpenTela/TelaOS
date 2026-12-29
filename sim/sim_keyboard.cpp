@@ -1,11 +1,18 @@
 #include "sim_keyboard.h"
 
 #include "core/core.h"
+#include "ui/ui_shade.h"
+#if __has_include("ui/ui_webview.h")
+#include "ui/ui_webview.h"
+#endif
 #include "sim_heap.h"
 #include "sim_stack.h"
 
 #include "lvgl.h"
-#include "src/misc/lv_text_private.h"
+#include "../src/ui/ui_text_edit.h"
+#if __has_include("ui/ui_clipboard.h")
+#include "ui/ui_clipboard.h"
+#endif
 
 #include <SDL.h>
 #include <algorithm>
@@ -80,6 +87,23 @@ bool matchesKey(std::string_view keys, std::string_view key) {
     return false;
 }
 
+lv_obj_t* bindingTarget(std::string_view key, bool inputs) {
+    auto& app = g_core.app();
+    for (const auto& binding : app.keyButtons) {
+        if (!matchesKey(binding.keys.c_str(), key))
+            continue;
+        auto* el = app.elementAt(binding.index);
+        if (!el)
+            continue;
+        auto* target = el->parentObj;
+        if (!target && inputs && editable(el->obj()))
+            target = el->obj();
+        if (active(target) && lv_obj_is_visible(target))
+            return target;
+    }
+    return nullptr;
+}
+
 void pressButton(const EditInput& input) {
     std::string_view key;
     switch (input.key) {
@@ -89,16 +113,8 @@ void pressButton(const EditInput& input) {
         case EditKey::Delete: key = "Delete"; break;
         default: return;
     }
-    auto& app = g_core.app();
-    for (const auto& binding : app.keyButtons) {
-        if (!matchesKey(binding.keys.c_str(), key))
-            continue;
-        auto* button = app.elementAt(binding.index)->parentObj;
-        if (active(button) && lv_obj_is_visible(button)) {
-            lv_obj_send_event(button, LV_EVENT_CLICKED, nullptr);
-            return;
-        }
-    }
+    if (auto* button = bindingTarget(key, false))
+        lv_obj_send_event(button, LV_EVENT_CLICKED, nullptr);
 }
 
 Focus focus() {
@@ -114,89 +130,6 @@ Focus focus() {
         }
     }
     return {};
-}
-
-struct Selection {
-    uint32_t first;
-    uint32_t last;
-    bool empty() const { return first == last; }
-};
-
-Selection selection(lv_obj_t* field) {
-    auto* label = lv_textarea_get_label(field);
-    auto first = lv_label_get_text_selection_start(label);
-    auto last = lv_label_get_text_selection_end(label);
-    const bool noSelection = first == LV_DRAW_LABEL_NO_TXT_SEL || last == LV_DRAW_LABEL_NO_TXT_SEL;
-    if (noSelection)
-        return {};
-    return {std::min(first, last), std::max(first, last)};
-}
-
-void select(lv_obj_t* field, uint32_t anchor, uint32_t cursor) {
-    if (anchor == cursor) {
-        lv_textarea_clear_selection(field);
-    } else {
-        auto* label = lv_textarea_get_label(field);
-        lv_label_set_text_selection_start(label, std::min(anchor, cursor));
-        lv_label_set_text_selection_end(label, std::max(anchor, cursor));
-    }
-}
-
-bool stillFocused(lv_obj_t* field) {
-    return lv_obj_is_valid(field) && focus().field == field;
-}
-
-void eraseSelection(lv_obj_t* field, Selection range) {
-    // Delete through the textarea so maxlength, password text and bindings retain their normal behavior.
-    lv_textarea_set_cursor_pos(field, range.last);
-    while (lv_textarea_get_cursor_pos(field) > range.first) {
-        const auto cursor = lv_textarea_get_cursor_pos(field);
-        lv_textarea_delete_char(field);
-        const bool deleteInterrupted = !stillFocused(field) || lv_textarea_get_cursor_pos(field) >= cursor;
-        if (deleteInterrupted)
-            break;  // A callback cancelled the edit, reset the value or left the field.
-    }
-}
-
-bool accepts(lv_obj_t* field, uint32_t code) {
-    if (code < 32 && code != '\n' && code != '\t')
-        return false;
-    const bool rejectedControl = code == 127 || (lv_textarea_get_one_line(field) && (code == '\n' || code == '\t'));
-    if (rejectedControl)
-        return false;
-    const char* accepted = lv_textarea_get_accepted_chars(field);
-    if (!accepted)
-        return true;
-    for (uint32_t i = 0; accepted[i];) {
-        if (lv_text_encoded_next(accepted, &i) == code)
-            return true;
-    }
-    return false;
-}
-
-void insert(lv_obj_t* field, const std::string& text) {
-    bool replacing = true;
-    for (uint32_t offset = 0; offset < text.size();) {
-        auto code = lv_text_encoded_next(text.c_str(), &offset);
-        if (code == '\r') {
-            if (offset < text.size() && text[offset] == '\n')
-                ++offset;
-            code = '\n';
-        }
-        if (!accepts(field, code))
-            continue;
-        if (replacing) {
-            const auto range = selection(field);
-            if (!range.empty())
-                eraseSelection(field, range);
-            if (!stillFocused(field))
-                return;
-            replacing = false;
-        }
-        lv_textarea_add_char(field, lv_text_unicode_to_encoded(code));
-        if (!stillFocused(field))
-            return;
-    }
 }
 
 // Treat letters and numbers from non-ASCII layouts as part of a word too.
@@ -228,7 +161,8 @@ uint32_t wordEdge(lv_obj_t* field, bool right) {
 
 void move(lv_obj_t* field, const EditInput& input) {
     const auto cursor = lv_textarea_get_cursor_pos(field);
-    const auto range = selection(field);
+    UI::TextEdit edit(field);
+    const auto range = edit.selection();
     const auto anchor = !range.empty() && cursor == range.first ? range.last
                        : !range.empty() ? range.first : cursor;
     const bool horizontal = input.key == EditKey::Left || input.key == EditKey::Right;
@@ -248,59 +182,99 @@ void move(lv_obj_t* field, const EditInput& input) {
         }
     }
     if (input.shift)
-        select(field, anchor, lv_textarea_get_cursor_pos(field));
+        edit.select(anchor, lv_textarea_get_cursor_pos(field));
     else
         lv_textarea_clear_selection(field);
 }
 
+void leaveField(lv_obj_t* current) {
+    if (!current)
+        return;
+    lv_indev_reset(nullptr, current);
+    lv_obj_send_event(current, LV_EVENT_DEFOCUSED, nullptr);
+}
+
+void activateShortcut(std::string_view key) {
+    auto* target = bindingTarget(key, true);
+    if (!target)
+        return;
+    leaveField(focus().field);
+    if (!lv_obj_is_valid(target) || !active(target))
+        return;
+    const bool field = lv_obj_check_type(target, &lv_textarea_class);
+    lv_obj_send_event(target, field ? LV_EVENT_FOCUSED : LV_EVENT_CLICKED, nullptr);
+}
+
 void tab(lv_obj_t* current, bool reverse) {
     const auto& app = g_core.app();
-    const int count = app.elementsCount();
+    P::Array<lv_obj_t*> fields;
+    for (const auto& element : app.elements) {
+        auto* obj = element->obj();
+        if (obj && lv_obj_check_type(obj, &lv_textarea_class))
+            fields.push_back(obj);
+#if __has_include("ui/ui_webview.h")
+        UI::WebView::appendInputs(obj, fields);
+#endif
+    }
+    const int count = static_cast<int>(fields.size());
     const int step = reverse ? -1 : 1;
     int index = reverse ? count : -1;
     for (int i = 0; current && i < count; ++i) {
-        if (app.elementAt(i)->obj() == current) {
+        if (fields[i] == current) {
             index = i;
             break;
         }
     }
     for (int i = 0; i < count; ++i) {
         index = (index + step + count) % count;
-        auto* field = app.elementAt(index)->obj();
+        auto* field = fields[index];
         if (!editable(field) || !lv_obj_is_visible(field))
             continue;
         if (current == field)
             return;
-        if (current) {
-            lv_indev_reset(nullptr, current);
-            lv_obj_send_event(current, LV_EVENT_DEFOCUSED, nullptr);
-        }
+        leaveField(current);
         if (lv_obj_is_valid(field) && editable(field))
             lv_obj_send_event(field, LV_EVENT_FOCUSED, nullptr);
         return;
     }
 }
 
-void copy(lv_obj_t* field, bool cut) {
-    const auto range = selection(field);
-    if (range.empty() || lv_textarea_get_password_mode(field))
-        return;
-    const char* value = lv_textarea_get_text(field);
-    const auto start = lv_text_encoded_get_byte_id(value, range.first);
-    const auto end = lv_text_encoded_get_byte_id(value, range.last);
-    const std::string_view selected(value + start, end - start);
-    bool copied = false;
-    SimStack::onHost([&] {
-        SimHeap::Host host;
-        copied = SDL_SetClipboardText(std::string(selected).c_str()) == 0;
-    });
-    if (cut && copied)
-        eraseSelection(field, range);
-}
+class DesktopClipboard final : public Clipboard::Host {
+public:
+    bool writeText(const char* text) override {
+        bool copied = false;
+        SimStack::onHost([&] {
+            SimHeap::Host host;
+            copied = SDL_SetClipboardText(text) == 0;
+        });
+        return copied;
+    }
+
+    P::String readText() override {
+        std::string text;
+        SimStack::onHost([&] {
+            SimHeap::Host host;
+            char* value = SDL_GetClipboardText();
+            if (value) {
+                text = value;
+                SDL_free(value);
+            }
+        });
+        return P::String(text);
+    }
+};
 
 }  // namespace
 
+void connectClipboard() {
+    static DesktopClipboard desktop;
+    Clipboard::system().attach(desktop);
+}
+
 bool hasKeyButtons() { return !g_core.app().keyButtons.empty(); }
+bool hasShortcut(std::string_view key) {
+    return lv_is_initialized() && bindingTarget(key, true) != nullptr;
+}
 bool hasDefaultInput() { return defaultInput() != nullptr; }
 
 void dismissInactiveKeyboards() {
@@ -311,8 +285,7 @@ void dismissInactiveKeyboards() {
         if (field && !onActivePage(field)) {
             // A wheel or Ctrl+Tab does not move LVGL's last pointer focus.
             // Without clearing it, clicking the same field again skips FOCUSED.
-            lv_indev_reset(nullptr, field);
-            lv_obj_send_event(field, LV_EVENT_DEFOCUSED, nullptr);
+            leaveField(field);
         }
     }
 }
@@ -328,6 +301,30 @@ std::optional<InputBounds> keyboardInputBounds() {
 }
 
 void applyKeyboardInput(const EditInput& input) {
+    if (Shade::instance().isOpen()) {
+        if (input.key == EditKey::Cancel) {
+            Shade::instance().close();
+        }
+        return;
+    }
+#if __has_include("ui/ui_clipboard.h")
+    if (UI::ClipboardMenu::active()) {
+        using Action = UI::ClipboardMenu::Action;
+        switch (input.key) {
+            case EditKey::SelectAll: UI::ClipboardMenu::perform(Action::SelectAll); break;
+            case EditKey::Copy: UI::ClipboardMenu::perform(Action::Copy); break;
+            case EditKey::Cut: UI::ClipboardMenu::perform(Action::Cut); break;
+            case EditKey::Paste: UI::ClipboardMenu::perform(Action::Paste); break;
+            case EditKey::Cancel: UI::ClipboardMenu::perform(Action::Close); break;
+            default: break;
+        }
+        return;
+    }
+#endif
+    if (input.key == EditKey::Shortcut) {
+        activateShortcut(input.text);
+        return;
+    }
     auto target = focus();
     if (input.key == EditKey::Tab) {
         tab(target.field, input.shift);
@@ -345,20 +342,24 @@ void applyKeyboardInput(const EditInput& input) {
     auto* field = target.field;
     if (!field)
         return;
+    UI::TextEdit edit(field, [](lv_obj_t* target) { return focus().field == target; });
     switch (input.key) {
         case EditKey::Text:
-            insert(field, input.text);
+            edit.insert(input.text.c_str());
+            break;
+        case EditKey::Paste:
+            edit.paste();
             break;
         case EditKey::Backspace:
         case EditKey::Delete: {
-            auto range = selection(field);
+            auto range = edit.selection();
             if (range.empty() && input.word) {
                 const auto edge = wordEdge(field, input.key == EditKey::Delete);
                 const auto cursor = lv_textarea_get_cursor_pos(field);
                 range = {std::min(cursor, edge), std::max(cursor, edge)};
             }
             if (!range.empty())
-                eraseSelection(field, range);
+                edit.erase(range);
             else if (input.key == EditKey::Backspace)
                 lv_textarea_delete_char(field);
             else
@@ -372,7 +373,7 @@ void applyKeyboardInput(const EditInput& input) {
                 if (lv_obj_is_valid(field))
                     lv_obj_send_event(field, LV_EVENT_READY, nullptr);
             } else {
-                insert(field, "\n");
+                edit.insert("\n");
             }
             break;
         case EditKey::Cancel:
@@ -381,15 +382,12 @@ void applyKeyboardInput(const EditInput& input) {
             if (lv_obj_is_valid(field))
                 lv_obj_send_event(field, LV_EVENT_CANCEL, nullptr);
             break;
-        case EditKey::SelectAll: {
-            const auto end = lv_text_get_encoded_length(lv_textarea_get_text(field));
-            lv_textarea_set_cursor_pos(field, end);
-            select(field, 0, end);
+        case EditKey::SelectAll:
+            edit.selectAll();
             break;
-        }
         case EditKey::Copy:
         case EditKey::Cut:
-            copy(field, input.key == EditKey::Cut);
+            edit.copy(input.key == EditKey::Cut);
             break;
         default:
             move(field, input);

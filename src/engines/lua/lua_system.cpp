@@ -1,6 +1,7 @@
 #include "engines/lua/lua_system.h"
 #include "utils/log_config.h"
 #include "core/core.h"
+#include "core/script_features.h"
 #include <string>
 
 namespace LuaSystem {
@@ -129,6 +130,8 @@ static const luaL_Reg canvas_lib[] = {
 void registerAll(lua_State* L) {
     // app.* namespace
     luaL_newlib(L, app_lib);
+    lua_pushboolean(L, ScriptFeatures::javascript);
+    lua_setfield(L, -2, "supportsJavaScript");
     lua_setglobal(L, "app");
     
     // Alias: exit()

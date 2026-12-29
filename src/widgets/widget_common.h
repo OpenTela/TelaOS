@@ -62,10 +62,12 @@ struct Widget {
     }
     void setBgColor(uint32_t bgcolor) { applyBgColor(bgcolor); }
 
-    void applyFont(int size, bool bold = false, bool italic = false) {
+    void applyFont(int size, bool bold = false, bool italic = false,
+                   UI::FontFamily family = UI::FontFamily::Ubuntu) {
         if (!handle) return;
-        const lv_font_t* f = (size > 0 || bold || italic) ? Font::get(size, bold, italic) : UI::Font::defaultFont();
-        if (f) lv_obj_set_style_text_font(handle, f, 0);
+        const lv_font_t* f = (size > 0 || bold || italic) ? UI::Font::get(size, bold, italic, family) : UI::Font::defaultFont();
+        const auto* previous = lv_obj_get_style_text_font(handle, LV_PART_MAIN);
+        if (f) lv_obj_set_style_text_font(handle, UI::Font::styled(f, previous), 0);
     }
 
     void applyRadius(int radius) {

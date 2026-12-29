@@ -7,14 +7,20 @@
 #include "widgets/widget_common.h"
 #include "hal/display_hal.h"
 #include "ui/ui_shade.h"
+#include "ui/ui_tag_reader.h"
+#include "ui/ui_webview.h"
 #ifndef NO_BLE
 #include "ble/ble_bridge.h"
 #endif
 #include "utils/font.h"
 #include "utils/psram_alloc.h"
 #include "engines/lua/lua_engine.h"
+#include "engines/lua/lua_fetch.h"
 #include "engines/lua/lua_system.h"
 #include "engines/bf/bf_engine.h"
+#if TELA_SUPPORT_JS
+#include "engines/js/js_engine.h"
+#endif
 #include "utils/log_config.h"
 #include "utils/memory_manager.h"
 #include "_generated_icons.h"
@@ -93,11 +99,11 @@ struct AppMeta {
     P::String version;
 };
 
-static AppMeta extractMeta(const P::String& filepath, const P::String& defaultName) {
+static AppMeta extractMeta(const P::String& filepath, const App::AppInfo& app) {
     AppMeta meta;
-    meta.title = defaultName;
+    meta.title = app.name;
     if (!meta.title.empty()) {
-        meta.title[0] = toupper(meta.title[0]);
+        meta.title[0] = toupper(static_cast<unsigned char>(meta.title[0]));
     }
     
     File f = LittleFS.open(filepath.c_str(), "r");
@@ -107,6 +113,31 @@ static AppMeta extractMeta(const P::String& filepath, const P::String& defaultNa
     size_t len = f.readBytes(buf, sizeof(buf) - 1);
     f.close();
     buf[len] = '\0';
+
+    if (app.isDocument()) {
+        UI::TagReader reader({buf, len});
+        UI::StartTag tag;
+        while (!reader.done()) {
+            const auto step = reader.next(tag);
+            if (step == UI::TagReader::Step::End)
+                break;
+            if (step != UI::TagReader::Step::Tag)
+                continue;
+            if (tag.name == "body")
+                break;
+            if (tag.name == "script" || tag.name == "style") {
+                reader.content(tag);
+                continue;
+            }
+            if (tag.name == "title") {
+                const auto title = reader.content(tag);
+                if (!title.empty())
+                    meta.title.assign(title.data(), title.size());
+                break;
+            }
+        }
+        return meta;
+    }
     
     const char* appTag = strstr(buf, "<app");
     if (!appTag) return meta;
@@ -326,10 +357,25 @@ void Manager::mountLittleFS() {
     LOG_I(Log::APP, "LittleFS: %d/%d bytes", (int)used, (int)total);
 }
 
+P::String AppInfo::path() const {
+    if (source == Native)
+        return {};
+    P::String path = SYS_APPS;
+    path += name;
+    path += '/';
+    const bool index = source == IndexHtml || source == IndexHtm;
+    path += index ? "index" : name.c_str();
+    if (source == Bax)
+        path += ".bax";
+    else
+        path += source == NamedHtm || source == IndexHtm ? ".htm" : ".html";
+    return path;
+}
+
 void Manager::scanApps() {
     m_apps.clear();
     
-    // Scan .bax apps from filesystem
+    // One entry per directory. Existing BAX apps keep priority over HTML assets.
     File appsDir = LittleFS.open(SYS_APPS);
     if (!appsDir || !appsDir.isDirectory()) {
         LOG_W(Log::APP, SYS_APPS " not found");
@@ -343,17 +389,24 @@ void Manager::scanApps() {
                 name = name.substr(sizeof(SYS_APPS) - 1);
             }
             
-            char pathBuf[64];
-            snprintf(pathBuf, sizeof(pathBuf), SYS_APPS "%s/%s.bax", name.c_str(), name.c_str());
-            if (!LittleFS.exists(pathBuf)) continue;
-            
             AppInfo app;
             app.name = name;
-            
-            AppMeta meta = extractMeta(pathBuf, name);
+            P::String path;
+            for (auto source : {AppInfo::Bax, AppInfo::IndexHtml, AppInfo::IndexHtm,
+                                AppInfo::NamedHtml, AppInfo::NamedHtm}) {
+                app.source = source;
+                const auto candidate = app.path();
+                if (LittleFS.exists(candidate.c_str())) {
+                    path = candidate;
+                    break;
+                }
+            }
+            if (path.empty())
+                continue;
+            AppMeta meta = extractMeta(path, app);
             app.title = meta.title;
-            app.category = extractCategory(pathBuf);
-            app.source = AppInfo::HTML;
+            if (!app.isDocument())
+                app.category = extractCategory(path.c_str());
             
             if (!meta.icon.empty()) {
                 app.iconPath = meta.icon;
@@ -379,8 +432,9 @@ void Manager::scanApps() {
                     }
                 }
                 if (hasIcon) {
-                    snprintf(pathBuf, sizeof(pathBuf), SYS_LVGL_PREFIX SYS_APPS "%s/icon.png", name.c_str());
-                    app.iconPath = pathBuf;
+                    app.iconPath = SYS_LVGL_PREFIX SYS_APPS;
+                    app.iconPath += name;
+                    app.iconPath += "/icon.png";
                 }
                 // else iconPath stays empty → launcher uses category/builtin fallback
             }
@@ -610,6 +664,14 @@ void Manager::preloadIcons() {
 }
 
 
+void Manager::stopScripts() {
+    if (m_scriptMgr) {
+        m_scriptMgr->shutdown();
+        m_scriptMgr.reset();
+    }
+    m_scriptEngine.reset();
+}
+
 void Manager::showLauncher() {
     LOG_I(Log::APP, "State: %s -> TRANSITIONING -> LAUNCHER", stateToStr(s_appState));
     s_appState = AppState::TRANSITIONING;
@@ -623,13 +685,7 @@ void Manager::showLauncher() {
         m_currentNative = nullptr;
     }
     
-    if (m_scriptMgr) {
-        m_scriptMgr->shutdown();
-        m_scriptMgr.reset();
-    }
-    if (m_scriptEngine) {
-        m_scriptEngine.reset();
-    }
+    stopScripts();
     
     display_lock();
     
@@ -682,7 +738,7 @@ bool Manager::launch(const P::String& name) {
             m_currentAppTitle = app.title.empty() ? app.name : app.title;
             if (app.source == AppInfo::Native)
                 return launchNative(app.nativePtr);
-            return loadApp(app.path());
+            return loadApp(app.path(), app.isDocument());
         }
     }
     LOG_E(Log::APP, "App not found: %s", name.c_str());
@@ -708,7 +764,7 @@ void Manager::relayout(const char* html) {
 #endif
 
 #ifdef TELA_APP_PREVIEW
-bool Manager::launchPreview(const P::String& path) {
+bool Manager::launchPreview(const P::String& path, bool htmlDocument) {
     if (!LittleFS.exists(path.c_str()))
         return false;
     m_pendingLaunch.clear();
@@ -719,7 +775,7 @@ bool Manager::launchPreview(const P::String& path) {
         m_currentNative = nullptr;
     }
     m_currentAppTitle = "Preview";
-    return loadApp(path);
+    return loadApp(path, htmlDocument);
 }
 #endif
 
@@ -728,6 +784,7 @@ bool Manager::launchNative(NativeApp* app) {
     
     LOG_I(Log::APP, "Launching native: %s", app->name());
     s_appState = AppState::TRANSITIONING;
+    stopScripts();
     
     display_lock();
     
@@ -751,19 +808,13 @@ bool Manager::launchNative(NativeApp* app) {
     return true;
 }
 
-bool Manager::loadApp(const P::String& path) {
+bool Manager::loadApp(const P::String& path, bool htmlDocument) {
     LOG_I(Log::APP, "Loading: %s", path.c_str());
     s_appState = AppState::TRANSITIONING;
     
     m_launcher.cleanup();
     
-    if (m_scriptMgr) {
-        m_scriptMgr->shutdown();
-        m_scriptMgr.reset();
-    }
-    if (m_scriptEngine) {
-        m_scriptEngine.reset();
-    }
+    stopScripts();
     
     cleanupScreen();
     WidgetCallbacks::cleanup();
@@ -791,6 +842,7 @@ bool Manager::loadApp(const P::String& path) {
 
     P::String appDir(path.data(), path.rfind('/'));
     g_core.initDynamicApp(appDir.c_str());
+    g_core.app().setHtmlDocument(htmlDocument);
 
     int count = g_core.render(html.c_str());
     LOG_D(Log::APP, "Rendered %d elements", count);
@@ -910,7 +962,17 @@ bool Manager::loadApp(const P::String& path) {
     display_unlock();
     
     const char* scriptCode = g_core.scriptCode();
-    if (scriptCode && scriptCode[0]) {
+    if (htmlDocument) {
+#if TELA_SUPPORT_JS
+        auto& app = g_core.app();
+        if (app.documentHandlers || !app.documentScripts.empty()) {
+            m_scriptEngine = std::make_unique<JsEngine>();
+            if (!m_scriptEngine->init())
+                m_scriptEngine.reset();
+            app.documentScripts.clear();
+        }
+#endif
+    } else if (scriptCode && scriptCode[0]) {
         const char* lang = g_core.scriptLang();
         
         if (lang && strcmp(lang, "brainfuck") == 0) {
@@ -919,6 +981,10 @@ bool Manager::loadApp(const P::String& path) {
         } else {
             LOG_D(Log::APP, "Init LuaEngine...");
             m_scriptEngine = std::make_unique<LuaEngine>();
+            // Defer switching until this callback has returned to the VM.
+            LuaSystem::setLaunchCallback([](const char* name) {
+                Manager::instance().queueLaunch(name);
+            });
             LuaSystem::setHomeCallback([]() {
                 Manager::instance().m_pendingReturnToLauncher = true;
             });
@@ -984,6 +1050,8 @@ void Manager::processPendingLaunch() {
         m_pendingLaunch.clear();
         launch(name);
     }
+    LuaFetch::process();
+    UI::WebView::process();
 }
 
 } // namespace App

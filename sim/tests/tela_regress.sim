@@ -8,3 +8,9 @@ wait 800
 expect @title "Tabs 0 wide"
 wait 500
 expect "Tabs 0 wide" :visible
+
+> ui nav tableRows
+wait 400
+expect @orphan :h 60
+expect @outer "Outer"
+expect "Inner" :visible

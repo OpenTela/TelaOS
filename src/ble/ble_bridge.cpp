@@ -1,4 +1,6 @@
 #include "ble/ble_bridge.h"
+#include "ble/http_frame.h"
+#include <atomic>
 #include "ble/bin_receive.h"
 #include "ble/bin_transfer.h"
 #include "ota/ota_receive.h"
@@ -21,14 +23,18 @@ static const char* RX_CHAR_UUID = "12345678-1234-5678-1234-56789abcdef2";
 static const char* BIN_CHAR_UUID = "12345678-1234-5678-1234-56789abcdef3";
 
 // Global state
-static std::map<int, ResponseCallback> g_pendingRequests;
+struct Fetch {
+    ResponseCallback callback;
+    Reply reply;
+};
+static std::map<int, Fetch> g_pendingRequests;
+static std::atomic<uint16_t> g_peer{BLE_HS_CONN_HANDLE_NONE};
 static int g_requestId = 0;
 
 static NimBLEServer* g_server = nullptr;
 static NimBLECharacteristic* g_txChar = nullptr;
 static NimBLECharacteristic* g_rxChar = nullptr;
 static NimBLECharacteristic* g_binChar = nullptr;
-static bool g_connected = false;
 static bool g_initialized = false;
 
 static std::queue<P::String> g_bleMessageQueue;
@@ -40,12 +46,12 @@ static void handleIncoming(const P::String& data);
 // Server callbacks
 class ServerCallbacks : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer* server, NimBLEConnInfo& connInfo) override {
-        g_connected = true;
+        g_peer = connInfo.getConnHandle();
         LOG_I(Log::BLE, "Client connected");
     }
-    
+
     void onDisconnect(NimBLEServer* server, NimBLEConnInfo& connInfo, int reason) override {
-        g_connected = false;
+        g_peer = BLE_HS_CONN_HANDLE_NONE;
         LOG_I(Log::BLE, "Client disconnected (reason: %d)", reason);
         NimBLEDevice::startAdvertising();
         LOG_I(Log::BLE, "Advertising restarted");
@@ -55,7 +61,8 @@ class ServerCallbacks : public NimBLEServerCallbacks {
 // RX characteristic callbacks
 class RxCallbacks : public NimBLECharacteristicCallbacks {
     void onWrite(NimBLECharacteristic* pChar, NimBLEConnInfo& connInfo) override {
-        P::String value(pChar->getValue().c_str());
+        const auto bytes = pChar->getValue();
+        P::String value(bytes.c_str(), bytes.length());
         if (!value.empty()) {
             LOG_D(Log::BLE, "RX: %d bytes", (int)value.length());
             
@@ -84,6 +91,21 @@ class BinRxCallbacks : public NimBLECharacteristicCallbacks {
 };
 
 static void handleIncoming(const P::String& data) {
+    const bool frame = data.size() > 10 && data[0] == 'R' && (data[1] == '+' || data[1] == '!');
+    if (frame) {
+        const auto it = g_pendingRequests.find(Reply::number(data.data() + 2, 4));
+        if (it == g_pendingRequests.end())
+            return;
+        const auto state = it->second.reply.append(data);
+        if (state == Reply::Result::More)
+            return;
+        auto fetch = std::move(it->second);
+        g_pendingRequests.erase(it);
+        const auto& reply = fetch.reply;
+        if (fetch.callback)
+            fetch.callback(reply.status, reply.data, reply.url);
+        return;
+    }
     auto doc = PsramJsonDoc();
     DeserializationError error = deserializeJson(doc, data);
     
@@ -103,9 +125,10 @@ static void handleIncoming(const P::String& data) {
         LOG_D(Log::BLE, "fetch response[%d] status=%d body=%d bytes", id, status, (int)body.length());
         
         if (g_pendingRequests.count(id)) {
-            auto callback = g_pendingRequests[id];
+            auto callback = std::move(g_pendingRequests[id].callback);
             g_pendingRequests.erase(id);
-            if (callback) callback(status, body);
+            if (callback)
+                callback(status, body, {});
         } else {
             LOG_W(Log::BLE, "fetch response[%d] no callback!", id);
         }
@@ -147,7 +170,7 @@ static void handleIncoming(const P::String& data) {
 }
 
 bool send(const P::String& data) {
-    if (!g_connected || !g_txChar) {
+    if (!isConnected() || !g_txChar) {
         LOG_W(Log::BLE, "Not connected, cannot send");
         return false;
     }
@@ -159,7 +182,7 @@ bool send(const P::String& data) {
         LOG_W(Log::BLE, "Low heap warning! May fail to send");
     }
     
-    g_txChar->setValue(data);
+    g_txChar->setValue(reinterpret_cast<const uint8_t*>(data.data()), data.size());
     g_txChar->notify();
     
     LOG_D(Log::BLE, "TX: %d bytes (heap after: %d)", (int)data.length(), (int)heap_caps_get_free_size(MALLOC_CAP_8BIT));
@@ -167,7 +190,7 @@ bool send(const P::String& data) {
 }
 
 bool sendBinary(const uint8_t* data, size_t len) {
-    if (!g_connected || !g_binChar) {
+    if (!isConnected() || !g_binChar) {
         LOG_W(Log::BLE, "Not connected or BIN char not ready");
         return false;
     }
@@ -183,10 +206,48 @@ bool sendBinary(const uint8_t* data, size_t len) {
     return true;
 }
 
+void cancelFetch(int id) { g_pendingRequests.erase(id); }
+
+bool sendFetchPackets(const P::String& json) {
+    const uint16_t peer = g_peer.load();
+    if (peer == BLE_HS_CONN_HANDLE_NONE || !g_server || !g_txChar)
+        return false;
+
+    // On reconnect the MTU event may precede onConnect. Query the live link.
+    const uint16_t mtu = g_server->getPeerMTU(peer);
+    if (mtu < 23)
+        return false;
+    const size_t capacity = std::min<size_t>(mtu - 3, 512);
+
+    // notify() without a payload queues a read of the mutable characteristic.
+    // Back-to-back writes can then collapse into a single, final fragment.
+    auto transmit = [peer](const P::String& packet) {
+        if (g_peer.load() != peer)
+            return false;
+        const auto* bytes = reinterpret_cast<const uint8_t*>(packet.data());
+        return g_txChar->notify(bytes, packet.size(), peer);
+    };
+    if (json.size() <= capacity)
+        return transmit(json);
+
+    const size_t payload = capacity - 4;
+    for (size_t pos = 0; pos < json.size(); pos += payload) {
+        const size_t n = std::min(payload, json.size() - pos);
+        P::String chunk = pos + n == json.size() ? "F!" : "F+";
+        chunk.push_back(static_cast<char>(pos));
+        chunk.push_back(static_cast<char>(pos >> 8));
+        chunk.append(json.data() + pos, n);
+        if (!transmit(chunk))
+            return false;
+    }
+    return true;
+}
+
 int sendFetchRequest(const char* method, const char* url, const char* body, 
                      bool authorize, const char* format, 
                      const P::Array<P::String>& fields,
-                     ResponseCallback callback) {
+                     ResponseCallback callback, bool redirects,
+                     bool publicOnly, const P::String& corsOrigin, bool document) {
     int id = ++g_requestId;
     
     LOG_D(Log::BLE, "fetch[%d] %s %s (fields=%d)", id, method, url, (int)fields.size());
@@ -194,7 +255,19 @@ int sendFetchRequest(const char* method, const char* url, const char* body,
     auto doc = PsramJsonDoc();
     doc["id"] = id;
     doc["method"] = method;
-    doc["url"] = url;
+    doc["frames"] = 1;
+    doc["redirects"] = redirects;
+    if (document)
+        doc["document"] = true;
+    // Older companions must not perform a request whose policy they
+    // cannot enforce. They only recognise the original "url" key.
+    if (publicOnly || !corsOrigin.empty()) {
+        doc["webUrl"] = url;
+        doc["publicOnly"] = publicOnly;
+        doc["origin"] = corsOrigin;
+    } else {
+        doc["url"] = url;
+    }
     if (body && body[0]) {
         doc["body"] = body;
     }
@@ -214,14 +287,15 @@ int sendFetchRequest(const char* method, const char* url, const char* body,
     P::String json;
     serializeJson(doc, json);
     
-    g_pendingRequests[id] = callback;
-    
-    if (!send(json)) {
+    if (json.size() > 32768)
+        return -1;
+    g_pendingRequests[id].callback = std::move(callback);
+    g_pendingRequests[id].reply.document = document;
+    if (!sendFetchPackets(json)) {
         g_pendingRequests.erase(id);
-        LOG_E(Log::BLE, "fetch[%d] send failed!", id);
         return -1;
     }
-    
+
     LOG_D(Log::BLE, "fetch[%d] sent %d bytes", id, (int)json.length());
     return id;
 }
@@ -292,14 +366,14 @@ void deinit() {
     g_txChar = nullptr;
     g_rxChar = nullptr;
     g_binChar = nullptr;
-    g_connected = false;
+    g_peer = BLE_HS_CONN_HANDLE_NONE;
     g_initialized = false;
     
     LOG_I(Log::BLE, "BLE deinitialized");
 }
 
 bool isConnected() {
-    return g_connected;
+    return g_peer.load() != BLE_HS_CONN_HANDLE_NONE;
 }
 
 void processBleQueue() {

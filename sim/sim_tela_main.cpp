@@ -22,6 +22,9 @@
 
 #include "Arduino.h"
 #include "core/core.h"
+#if __has_include("ui/ui_webview.h")
+#include "ui/ui_webview.h"
+#endif
 #include "hal/display_hal.h"
 #include "ui/dom.h"
 #include "ui/ui_launcher.h"
@@ -64,7 +67,7 @@ struct Options {
     fs::path out_dir = "shots";
     fs::path data_dir;
     fs::path profile_dir;
-    fs::path open_bax;
+    fs::path open_file;
     std::vector<fs::path> extra_data;  // test fixtures flashed on top of data/
     std::vector<fs::path> scripts;
     std::vector<std::string> runs;
@@ -128,7 +131,7 @@ bool parseArgs(const std::vector<std::string>& args, Options& o) {
         else if (a == "--out")
             o.out_dir = Sim::hostPath(v);
         else if (a == "--open" && !v.empty())
-            o.open_bax = Sim::hostPath(v);
+            o.open_file = Sim::hostPath(v);
         else if (a == "--desktop-scale") {
             const char* end = v.data() + v.size();
             const auto scale = std::from_chars(v.data(), end, o.desktop_scale);
@@ -204,7 +207,7 @@ int main(int argc, char** argv) {
 #ifdef TELA_LAUNCHER_ICON_SOURCE
                     "--no-embedded-icons | "
 #endif
-                    "--no-font-smoothing | --open <file.bax> | --desktop-scale <percent> | --color-depth <16"
+                    "--no-font-smoothing | --open <file.bax|file.html|file.htm> | --desktop-scale <percent> | --color-depth <16"
 #ifdef TELA_SUPPORT_32BPP
                     "|32"
 #endif
@@ -356,12 +359,12 @@ int main(int argc, char** argv) {
     }
     if (!SimStorage::healthy())
         return 1;
-    if (!opt.open_bax.empty()) {
+    if (!opt.open_file.empty()) {
         if (has_window) {
-            desktop.open(opt.open_bax);
+            desktop.open(opt.open_file);
         } else {
             std::string message;
-            if (!SimPreview::open(opt.open_bax, message)) {
+            if (!SimPreview::open(opt.open_file, message)) {
                 std::fprintf(stderr, "[sim] %s\n", message.c_str());
                 return 1;
             }
@@ -389,7 +392,14 @@ int main(int argc, char** argv) {
     };
 
     Sim::RobotHooks hooks;
-    hooks.findById = [](const std::string& id) { return g_core.get(id.c_str()); };
+    hooks.findById = [](const std::string& id) {
+#if __has_include("ui/ui_webview.h")
+        const auto pos = id.find("::");
+        if (pos != id.npos)
+            return UI::WebView::find(id.substr(0, pos), id.substr(pos + 2));
+#endif
+        return g_core.get(id.c_str());
+    };
     hooks.stateVar = [](const std::string& var, std::string& value) {
         if (!g_core.store().has(var.c_str())) return false;
         value = g_core.store().getAsString(var.c_str()).c_str();
@@ -499,6 +509,10 @@ int main(int argc, char** argv) {
         return true;
     };
 
+    // Boot and preview loading can take longer than the first scripted wait.
+    // Start pacing at the first command so HTTP can run between frames.
+    if (has_window && automated)
+        wall_start = SDL_GetTicks() - SimTela::now();
     Sim::Robot robot(panel, advance, opt.out_dir, hooks);
     bool ok = true;
     for (const auto& s : opt.scripts) {
@@ -509,7 +523,7 @@ int main(int argc, char** argv) {
     }
     SimStack::setScenario("", "");
 
-    if (has_window && !closed && !robot.quitRequested()) {
+    if (ok && has_window && !closed && !robot.quitRequested()) {
         while (advance(100)) {
         }
     } else if (!has_window && opt.scripts.empty() && opt.runs.empty()) {

@@ -9,6 +9,7 @@
 #include "ui/ui_html_internal.h"
 #ifdef TELAOS_SIM
 #include "ui/dom.h"
+#include "ui/ui_webview.h"
 #endif
 #include "widgets/widget_methods.h"
 #include "core/state_store.h"
@@ -86,6 +87,7 @@ int Core::render(const char* html) {
 #ifdef TELAOS_SIM
 void Core::relayout(const char* html) {
     const auto path = m_app.appPath();
+    const bool document = m_app.isHtmlDocument();
     P::String page = currentPageId();
     const int group = m_app.currentGroup();
     if (group >= 0 && group < m_app.groupsCount())
@@ -122,9 +124,12 @@ void Core::relayout(const char* html) {
     }
 
     // Keep the store live while rebuilding templates, lists and their bindings.
+    UI::WebView::beginRelayout();
     resetWidgets();
     m_app.setAppPath(path);
+    m_app.setHtmlDocument(document);
     ui_html_render_internal(html, false);
+    UI::WebView::endRelayout();
     if (!page.empty())
         showPage(page.c_str());
     syncWidgetValues();
@@ -352,6 +357,26 @@ bool UI::focusInput(const char* id) {
     return true;
 }
 
+static void releaseInput(lv_obj_t* field) {
+    for (auto* keyboard : g_core.app().keyboards) {
+        if (lv_keyboard_get_textarea(keyboard) != field)
+            continue;
+        if (!lv_obj_has_flag(keyboard, LV_OBJ_FLAG_HIDDEN))
+            lv_obj_send_event(keyboard, LV_EVENT_CANCEL, nullptr);
+        lv_keyboard_set_textarea(keyboard, nullptr);
+    }
+    if (s_focusedTextarea == field)
+        s_focusedTextarea = nullptr;
+}
+
+bool UI::blurInput(const char* id) {
+    auto* field = g_core.app().findElement(id);
+    if (!field || !lv_obj_check_type(field, &lv_textarea_class))
+        return false;
+    releaseInput(field);
+    return true;
+}
+
 bool UI::setWidgetAttr(const char* id, const char* attr, const char* value) {
     UI::Element* elem = nullptr;
     for (const auto& el : g_core.app().elements) {
@@ -382,6 +407,11 @@ bool UI::setElementAttr(UI::Element& elem, const char* attr, const char* value) 
         UI::setText(elem.w, value);
     } else if (strcmp(attr, "visible") == 0) {
         bool visible = (strcmp(value, "true") == 0 || strcmp(value, "1") == 0);
+        // A script may hide an editor without a focus change (e.g. closing
+        // Find). Its on-screen keyboard must not cover the page afterwards.
+        const bool hideField = !visible && lv_obj_check_type(elem.obj(), &lv_textarea_class);
+        if (hideField)
+            releaseInput(elem.obj());
         UI::setVisible(elem.box(), visible);
     } else if (strcmp(attr, "x") == 0) {
         UI::setX(elem.box(), parse_coord_w(value));

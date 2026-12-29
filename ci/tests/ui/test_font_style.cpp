@@ -12,6 +12,7 @@
 #include "core/state_store.h"
 #include "ui/css_values.h"
 #include "utils/font.h"
+#include "utils/glyph_fallback.h"
 
 using MW = LvglMock::Widget;
 
@@ -36,6 +37,8 @@ static const char* APP = R"HTML(
       <label class="bad" id="bad">slanted</label>
       <label id="inline" style="font-style: italic">style=""</label>
       <label class="short" id="short">font: italic bold 20px</label>
+      <label id="serif" style="font-family: 'No, such', 'Times New Roman', sans-serif">Serif</label>
+      <p><b><span style="font: italic bold 16px/1.5 Courier New">Fixed</span></b><sup>2</sup></p>
       <h2 class="italic" id="h2">Heading</h2>
       <p class="italic" id="p">Paragraph</p>
       <address id="addr">watch@example.com</address>
@@ -92,7 +95,37 @@ int main() {
     g_core.store().clear();
     g_core.render(APP);
 
+    TEST("Family lists, shorthand and inline styles") {
+        const auto family = [](const MW* w) {
+            return UI::Font::familyOf(w ? static_cast<const lv_font_t*>(w->font) : nullptr);
+        };
+        const auto* fixed = word(LvglMock::g_screen, "Fixed");
+        if (family(byId("serif")) == UI::FontFamily::Serif &&
+            family(byId("short")) == UI::FontFamily::Sans &&
+            family(fixed) == UI::FontFamily::Mono && faceOf(fixed) == "16 bold italic")
+            PASS();
+        else FAIL("font-family");
+    }
     printf("UI::Font:\n");
+    TEST("Glyph alternatives only cover known symbols") {
+        const auto search = UI::glyphAlternative(U'🔍');
+        const auto unknown = UI::glyphAlternative(U'界');
+        if (search.icon && std::string(search.icon) == "search" && !unknown.icon && !unknown.symbol &&
+            UI::glyphAlternative(U'Ａ').symbol == 'A' && UI::glyphAlternative(0xfffd).symbol == '?')
+            PASS();
+        else FAIL("unexpected substitution");
+    }
+    TEST("Verdana fallback, bold and italic") {
+        const auto wide = UI::cssFontFamily("Missing, 'Verdana', sans-serif");
+        const auto* bold = UI::Font::get(16, true, false, wide);
+        const auto* italic = UI::Font::get(16, true, true, wide);
+        if (wide == UI::FontFamily::DejaVu && UI::cssFontFamily("DejaVu Sans") == wide &&
+            UI::cssFontFamily("Arial, Verdana") == UI::FontFamily::Sans &&
+            UI::Font::familyOf(bold) == wide && UI::Font::isBold(bold) &&
+            UI::Font::familyOf(italic) == UI::FontFamily::Sans && UI::Font::isItalic(italic))
+            PASS();
+        else FAIL("wide sans face");
+    }
     TEST("get(20, false, true): the italic face of 20px") {
         const lv_font_t* f = UI::Font::get(20, false, true);
         if (f != UI::Font::get(20) && UI::Font::isItalic(f) && !UI::Font::isBold(f) && UI::Font::sizeOf(f) == 20) PASS();

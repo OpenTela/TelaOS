@@ -27,7 +27,10 @@ set(TELA_SCREEN_H 480 CACHE STRING "SCREEN_HEIGHT (esp4848s040: 480)")
 option(TELA_SIM_ASAN "Build with AddressSanitizer and UBSan" OFF)
 option(TELA_SIM_NATIVE_RUNTIME "Use the host stack and allocator instead of the board's limits" ${APPLE})
 option(TELA_SIM_32BPP "Support XRGB8888 in the simulator display" ON)
+option(TELA_SUPPORT_JPEG "Decode JPEG in HTML and WebView" ON)
+option(TELA_PROGRESSIVE_JPEG "Decode progressive JPEG in HTML and WebView" ON)
 option(TELA_SIM_EMBEDDED_ICONS "Include the firmware's embedded RGB565 launcher icons" ON)
+option(TELA_SUPPORT_JS "Run JavaScript in trusted local HTML documents using QuickJS-NG" OFF)
 if(TELA_SIM_ASAN)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address,undefined)
@@ -54,7 +57,9 @@ list(FILTER LVGL_SRC EXCLUDE REGEX "/libs/fsdrv/lv_fs_stdio\\.c$")
 # The simulator can change the coverage of glyph pixels at draw time, after text layout.
 set_source_files_properties("${TELAOS_DIR}/lib/lvgl/src/draw/lv_draw_label.c" PROPERTIES
   COMPILE_DEFINITIONS "lv_font_get_glyph_bitmap=sim_font_get_glyph_bitmap")
-add_library(tela_lvgl STATIC ${LVGL_SRC})
+# Compile TinyTTF once, inside the simulator's missing-glyph adapter.
+list(REMOVE_ITEM LVGL_SRC "${TELAOS_DIR}/lib/lvgl/src/libs/tiny_ttf/lv_tiny_ttf.c")
+add_library(tela_lvgl STATIC ${LVGL_SRC} sim_tiny_ttf.c)
 target_include_directories(tela_lvgl PUBLIC "${TELAOS_DIR}/include" "${TELAOS_DIR}/lib/lvgl")
 target_compile_definitions(tela_lvgl PUBLIC ${TELA_DEFINES})
 target_compile_options(tela_lvgl PRIVATE -w)
@@ -112,13 +117,39 @@ endif()
 set(SIM_SRC
   sim_tela_main.cpp sim_tela_device.cpp sim_tela_shim.cpp sim_tela_fs.cpp
   sim_panel.cpp sim_window.cpp sim_keyboard.cpp sim_scroll.cpp sim_sdl_menu.cpp sim_sdl_text.cpp sim_fs_viewer.cpp
-  sim_robot.cpp sim_png.cpp sim_host_path.cpp
+  sim_robot.cpp sim_bounds.cpp sim_png.cpp sim_host_path.cpp
   sim_heap.cpp sim_timers.cpp sim_storage.cpp sim_font.cpp sim_preview.cpp sim_desktop.cpp)
 # The simulator's own code: the body of `if` goes on its own line, braces optional (CONTRIBUTING
 # «Код»), so a line indented as if `if` guarded it stops the build. TelaCI does the same for src/
 set_source_files_properties(${SIM_SRC} PROPERTIES COMPILE_OPTIONS "-Werror=misleading-indentation")
 
 add_executable(telaos_sim ${TELA_SRC} ${SIM_SRC} third_party/tlsf/tlsf.c)
+if(EXISTS "${TELAOS_DIR}/src/core/http.h")
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  set(CURL_NO_CURL_CMAKE TRUE)
+  find_package(CURL REQUIRED)
+  target_sources(telaos_sim PRIVATE sim_http.cpp)
+  target_link_libraries(telaos_sim PRIVATE CURL::libcurl)
+  if(WIN32)
+    target_link_libraries(telaos_sim PRIVATE ws2_32)
+    if(MINGW AND NOT CMAKE_CROSSCOMPILING)
+      # Use the same recursive import walk as the ZIP, including SDL's dynamic SDL3 load.
+      get_filename_component(compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+      get_filename_component(crypto_lib "${MBEDCRYPTO_LIBRARY}" DIRECTORY)
+      get_filename_component(png_lib "${PNG_LIBRARY_RELEASE}" DIRECTORY)
+      add_custom_command(TARGET telaos_sim POST_BUILD
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/package_windows.py"
+          --exe "$<TARGET_FILE:telaos_sim>" --stage-runtime --objdump "${CMAKE_OBJDUMP}"
+          --runtime-bin "${CURL_INCLUDE_DIR}/../bin" --runtime-bin "${SDL2_DIR}/../../../bin"
+          --runtime-bin "${crypto_lib}/../bin" --runtime-bin "${png_lib}/../bin"
+          --runtime-bin "${compiler_bin}"
+        VERBATIM)
+    endif()
+  endif()
+endif()
+if(TELA_SUPPORT_JS AND EXISTS "${TELAOS_DIR}/src/engines/js/js_engine.h")
+  include(javascript.cmake)
+endif()
 
 # Use the firmware checkout's flash layout in the statistics window.
 set(TELA_PARTITION_FILE "${TELAOS_DIR}/partitions.csv")
@@ -136,6 +167,13 @@ if(EXISTS "${TELA_PARTITION_FILE}")
 endif()
 configure_file(sim_flash_layout.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/sim_flash_layout.h" @ONLY)
 set_property(SOURCE sim_fs_viewer.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
+if(NOT TELA_PROGRESSIVE_JPEG)
+  set_property(SOURCE "${TELAOS_DIR}/src/ui/ui_jpeg.cpp" APPEND PROPERTY COMPILE_DEFINITIONS TELA_PROGRESSIVE_JPEG=0)
+endif()
+if(NOT TELA_SUPPORT_JPEG)
+  set_property(SOURCE "${TELAOS_DIR}/src/ui/ui_jpeg.cpp" "${TELAOS_DIR}/src/ui/ui_jpeg_codec.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS TELA_SUPPORT_JPEG=0)
+endif()
 if(NOT TELA_SIM_EMBEDDED_ICONS)
   target_compile_definitions(telaos_sim PRIVATE NO_BUILTIN_ICONS=1)
 endif()
@@ -164,6 +202,14 @@ add_dependencies(telaos_sim tela_sim_data)
 foreach(face Regular Bold Italic BoldItalic)
   configure_file("${CMAKE_CURRENT_SOURCE_DIR}/../fonts/ubuntu/Ubuntu-${face}.ttf"
     "${resource_dir}/fonts/Ubuntu-${face}.ttf" COPYONLY)
+  foreach(family Serif Sans Mono)
+    configure_file("${TELAOS_DIR}/fonts/liberation/Liberation${family}-${face}.ttf"
+      "${resource_dir}/fonts/Liberation${family}-${face}.ttf" COPYONLY)
+  endforeach()
+endforeach()
+foreach(face Regular Bold)
+  configure_file("${TELAOS_DIR}/fonts/dejavu/DejaVuSans-${face}.ttf"
+    "${resource_dir}/fonts/DejaVuSans-${face}.ttf" COPYONLY)
 endforeach()
 # Order matters: sim shims first, real LVGL before TelaCI stubs (which carry a mock lvgl.h)
 target_include_directories(telaos_sim PRIVATE
@@ -273,10 +319,50 @@ if(BUILD_TESTING)
         "-DNATIVE_RUNTIME=${TELA_SIM_NATIVE_RUNTIME}" "-DCOLOR32=${TELA_SIM_32BPP}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_display_memory.cmake")
       set_tests_properties(simulator_display_memory PROPERTIES TIMEOUT 60)
+      add_test(NAME simulator_html_document COMMAND "${CMAKE_COMMAND}"
+        "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/html-tests"
+        "-DJAVASCRIPT=${TELA_SUPPORT_JS}"
+        "-DPYTHON=${Python3_EXECUTABLE}"
+        "-DNATIVE_RUNTIME=${TELA_SIM_NATIVE_RUNTIME}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_html_document.cmake")
+      set_tests_properties(simulator_html_document PROPERTIES TIMEOUT 60)
+      add_test(NAME simulator_webview COMMAND "${CMAKE_COMMAND}"
+        "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/webview-tests"
+        "-DJAVASCRIPT=${TELA_SUPPORT_JS}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_webview.cmake")
+      set_tests_properties(simulator_webview PROPERTIES TIMEOUT 60)
+      add_test(NAME simulator_browser COMMAND "${CMAKE_COMMAND}"
+        "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/browser-tests"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_browser.cmake")
+      set_tests_properties(simulator_browser PROPERTIES TIMEOUT 90)
+      add_test(NAME simulator_svg COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_svg.py" "$<TARGET_FILE:telaos_sim>" "${TELA_SIM_32BPP}")
+      set_tests_properties(simulator_svg PROPERTIES TIMEOUT 40)
+      add_test(NAME simulator_glyphs COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_glyphs.py" "$<TARGET_FILE:telaos_sim>")
+      set_tests_properties(simulator_glyphs PROPERTIES TIMEOUT 90)
+      add_test(NAME simulator_font_files COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_font_files.py" "$<TARGET_FILE:telaos_sim>")
+      set_tests_properties(simulator_font_files PROPERTIES TIMEOUT 60)
+      add_test(NAME simulator_web_bounds COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_web_bounds.py" "$<TARGET_FILE:telaos_sim>")
+      set_tests_properties(simulator_web_bounds PROPERTIES TIMEOUT 55)
+      foreach(group IN ITEMS web_paint web_layout web_media http_images http browser_tasks browser_input)
+        add_test(NAME simulator_${group} COMMAND "${Python3_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_http.py" "$<TARGET_FILE:telaos_sim>" "${TELA_SUPPORT_JS}"
+          "${TELA_SUPPORT_JPEG}" "${TELA_PROGRESSIVE_JPEG}" "${group}")
+        set_tests_properties(simulator_${group} PROPERTIES TIMEOUT 55)
+      endforeach()
       add_test(NAME simulator_keyboard COMMAND "${CMAKE_COMMAND}"
         "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/keyboard-tests"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_keyboard.cmake")
       set_tests_properties(simulator_keyboard PROPERTIES TIMEOUT 30)
+      if(EXISTS "${TELAOS_DIR}/src/ui/ui_clipboard.h")
+        add_test(NAME simulator_clipboard COMMAND "${CMAKE_COMMAND}"
+          "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/clipboard-tests"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_clipboard.cmake")
+        set_tests_properties(simulator_clipboard PROPERTIES TIMEOUT 45)
+      endif()
       add_test(NAME simulator_pointer COMMAND "${CMAKE_COMMAND}"
         "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/pointer-tests"
         "-DNATIVE_RUNTIME=${TELA_SIM_NATIVE_RUNTIME}"
