@@ -1,5 +1,9 @@
 // sim_window.cpp — SDL2 presenter for the virtual panel.
 #include "sim_window.h"
+#include "ui/ui_shade.h"
+#if __has_include("ui/ui_clipboard.h")
+#include "ui/ui_clipboard.h"
+#endif
 #include "sim_host_path.h"
 #include "sim_sdl_text.h"
 #ifdef _WIN32
@@ -49,6 +53,39 @@ bool wordModifier(uint16_t modifiers) {
 #endif
 }
 
+// Only offer application shortcuts that leave clipboard and simulator commands intact.
+std::string_view applicationKey(const SDL_Keysym& key, bool editing) {
+    const auto mods = key.mod & (KMOD_SHIFT | KMOD_CTRL | KMOD_ALT | KMOD_GUI | KMOD_MODE);
+    if (!mods && key.sym == SDLK_ESCAPE)
+        return "Escape";
+    if (!mods && key.sym == SDLK_F5)
+        return "F5";
+    bool navigation = (mods & KMOD_ALT) && !(mods & ~KMOD_ALT);
+#ifdef __APPLE__
+    navigation = navigation && !editing;  // Option+arrow edits by word.
+#else
+    (void)editing;
+#endif
+    if (navigation && key.sym == SDLK_LEFT)
+        return "Alt+Left";
+    if (navigation && key.sym == SDLK_RIGHT)
+        return "Alt+Right";
+    const bool unsupportedModifiers = !shortcutModifier(mods) || (mods & (KMOD_ALT | KMOD_SHIFT | KMOD_MODE));
+    if (unsupportedModifiers)
+        return {};
+    switch (key.sym) {
+        case SDLK_l: return "Shortcut+L";
+        case SDLK_f: return "Shortcut+F";
+        case SDLK_1: return "Shortcut+1";
+        case SDLK_2: return "Shortcut+2";
+#ifdef __APPLE__
+        case SDLK_LEFTBRACKET: return "Alt+Left";
+        case SDLK_RIGHTBRACKET: return "Alt+Right";
+#endif
+        default: return {};
+    }
+}
+
 }  // namespace
 
 #ifdef _WIN32
@@ -73,6 +110,7 @@ bool Window::open(Panel& panel, int zoom, const char* title) {
         std::fprintf(stderr, "[sim] SDL_Init failed: %s\n", SDL_GetError());
         return false;
     }
+    connectClipboard();
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");  // nearest: crisp pixels when zoomed
     uint32_t flags = SDL_WINDOW_SHOWN;
 #ifdef __APPLE__
@@ -161,7 +199,11 @@ bool Window::editKey(const SDL_KeyboardEvent& event) {
     if (!composition_.empty())
         return true;  // Leave navigation, Enter and Escape to the host IME while it is composing.
     const auto sym = event.keysym.sym;
-    if (!inputBounds_ && sym != SDLK_TAB) {
+    bool editing = inputBounds_.has_value() || Shade::instance().isOpen();
+#if __has_include("ui/ui_clipboard.h")
+    editing |= UI::ClipboardMenu::active();
+#endif
+    if (!editing && sym != SDLK_TAB) {
         const bool buttonKey = sym == SDLK_RETURN || sym == SDLK_KP_ENTER ||
                                sym == SDLK_DELETE || sym == SDLK_BACKSPACE;
         const bool directEdit = sym == SDLK_BACKSPACE || (sym == SDLK_v && shortcutModifier(event.keysym.mod));
@@ -202,15 +244,12 @@ bool Window::editKey(const SDL_KeyboardEvent& event) {
         case SDLK_v:
             if (!shortcut)
                 return false;
-            if (sym == SDLK_v) {
-                char* clipboard = SDL_GetClipboardText();
-                if (!clipboard)
-                    return true;
-                edit.text = clipboard;
-                SDL_free(clipboard);
-            } else {
-                edit.key = sym == SDLK_a ? EditKey::SelectAll : sym == SDLK_c ? EditKey::Copy : EditKey::Cut;
-            }
+            if (sym == SDLK_v)
+                edit.key = EditKey::Paste;
+            else if (sym == SDLK_a)
+                edit.key = EditKey::SelectAll;
+            else
+                edit.key = sym == SDLK_c ? EditKey::Copy : EditKey::Cut;
             break;
         default:
             return false;
@@ -249,6 +288,8 @@ bool Window::pushKeyboard(bool text, std::string_view input) {
         const auto modifier = input.substr(0, split);
         if (modifier == "Ctrl")
             event.key.keysym.mod |= KMOD_LCTRL;
+        else if (modifier == "Alt")
+            event.key.keysym.mod |= KMOD_LALT;
         else if (modifier == "Shift")
             event.key.keysym.mod |= KMOD_LSHIFT;
         else if (modifier == "Shortcut")
@@ -344,6 +385,14 @@ void Window::pointerEvent(const SDL_Event& ev) {
         const auto window = motion ? ev.motion.windowID : ev.button.windowID;
         if (window != id || which == SDL_TOUCH_MOUSEID)
             return;
+        if (start && ev.button.button == SDL_BUTTON_RIGHT) {
+            if (pointer_ == Pointer::None && ev.button.y >= bar) {
+                WindowAction action{WindowCommand::Context};
+                action.point = {ev.button.x, ev.button.y - bar};
+                post(std::move(action));
+            }
+            return;
+        }
         if (!motion && ev.button.button != SDL_BUTTON_LEFT)
             return;
         x = mouseX_ = motion ? ev.motion.x : ev.button.x;
@@ -408,7 +457,7 @@ void Window::pushPointer(std::string_view command, int x, int y, float right, fl
     } else {
         event.button.type = SDL_MOUSEBUTTONDOWN;
         event.button.windowID = id;
-        event.button.button = SDL_BUTTON_LEFT;
+        event.button.button = command == "rightclick" ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
         event.button.x = x;
         event.button.y = y;
         if (command != "mouseup")
@@ -446,6 +495,16 @@ bool Window::pump() {
                     const bool previous = ev.key.keysym.mod & KMOD_SHIFT;
                     scrollAt(panel_->width() / 2, panel_->height() / 2, previous ? -1.f : 1.f, 0, true);
                     break;
+                }
+                const auto binding = applicationKey(ev.key.keysym, inputBounds_.has_value());
+                bool allowApp = textWindowFocused_ && composition_.empty() && !Shade::instance().isOpen();
+#if __has_include("ui/ui_clipboard.h")
+                allowApp = allowApp && !UI::ClipboardMenu::active();
+#endif
+                if (allowApp && !binding.empty() && hasShortcut(binding)) {
+                    if (!ev.key.repeat)
+                        post({WindowCommand::Edit, 0, {}, {EditKey::Shortcut, false, false, std::string(binding)}});
+                    return true;
                 }
                 if (editKey(ev.key)) {
                     if (!inputBounds_ || ev.key.keysym.sym == SDLK_TAB)
@@ -541,6 +600,9 @@ void Window::present() {
     SDL_UpdateTexture(tex_, nullptr, panel_->gram(), panel_->pitch());
     SDL_RenderClear(ren_);
     const SDL_Rect frame{0, toolbarHeight(), panel_->width(), panel_->height()};
+    // Backlight is a property of the panel, not of its pixels or desktop menu.
+    const auto brightness = panel_->brightness();
+    SDL_SetTextureColorMod(tex_, brightness, brightness, brightness);
     SDL_RenderCopy(ren_, tex_, nullptr, &frame);
     if (inputBounds_ && !composition_.empty()) {
         const int x = std::clamp(inputBounds_->x, 0, std::max(0, frame.w - 24));
@@ -714,8 +776,8 @@ std::filesystem::path Window::chooseFile(bool save) const {
     if (pipe(channel) != 0)
         return {};
     const char* args[] = {
-        "zenity", "--file-selection", save ? "--title=Сохранить снимок" : "--title=Открыть BAX",
-        save ? "--file-filter=PNG | *.png" : "--file-filter=TelaOS BAX | *.bax *.BAX",
+        "zenity", "--file-selection", save ? "--title=Сохранить снимок" : "--title=Открыть BAX или HTML",
+        save ? "--file-filter=PNG | *.png" : "--file-filter=BAX, HTML | *.bax *.BAX *.html *.HTML *.htm *.HTM",
         save ? "--save" : nullptr, save ? "--confirm-overwrite" : nullptr, nullptr,
     };
     posix_spawn_file_actions_t actions;
@@ -729,7 +791,7 @@ std::filesystem::path Window::chooseFile(bool save) const {
     ::close(channel[1]);
     if (started != 0) {
         ::close(channel[0]);
-        report("File dialogs require Zenity. To open BAX, use --open FILE.bax or drop the file on the window.");
+        report("File dialogs require Zenity. Use --open FILE or drop a BAX or HTML file on the window.");
         return {};
     }
     std::string file;

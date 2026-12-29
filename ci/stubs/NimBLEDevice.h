@@ -10,7 +10,11 @@ class NimBLEServer;
 class NimBLEService;
 class NimBLECharacteristic;
 class NimBLEAdvertising;
-class NimBLEConnInfo {};
+constexpr uint16_t BLE_HS_CONN_HANDLE_NONE = 0xffff;
+class NimBLEConnInfo {
+public:
+    uint16_t getConnHandle() const { return 1; }
+};
 class NimBLEAddress { public: std::string toString() { return ""; } };
 
 class NimBLECharacteristicCallbacks {
@@ -25,6 +29,11 @@ public:
     void setValue(const uint8_t*, size_t) {}
     std::string getValue() { return ""; }
     void notify() {}
+    using Notify = bool (*)(const uint8_t*, size_t, uint16_t);
+    static inline Notify onNotify = nullptr;
+    bool notify(const uint8_t* data, size_t size, uint16_t peer) {
+        return !onNotify || onNotify(data, size, peer);
+    }
     void setCallbacks(NimBLECharacteristicCallbacks*) {}
 };
 
@@ -40,6 +49,7 @@ public:
 class NimBLEServerCallbacks {
 public:
     virtual void onConnect(NimBLEServer*, NimBLEConnInfo&) {}
+    virtual void onMTUChange(uint16_t, NimBLEConnInfo&) {}
     virtual void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) {}
     virtual ~NimBLEServerCallbacks() = default;
 };
@@ -57,9 +67,11 @@ public:
         static NimBLEService s;
         return &s;
     }
-    void setCallbacks(NimBLEServerCallbacks* c) { callbacks = c; }
+    NimBLEServerCallbacks* callbacks = nullptr;
+    uint16_t mtu = 23;
+    uint16_t getPeerMTU(uint16_t) const { return mtu; }
+    void setCallbacks(NimBLEServerCallbacks* cb) { callbacks = cb; }
     NimBLEAdvertising* getAdvertising();
-    NimBLEServerCallbacks* callbacks = nullptr;  // tests connect a client: callbacks->onConnect()
 };
 
 class NimBLEDevice {

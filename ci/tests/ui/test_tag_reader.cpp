@@ -38,6 +38,40 @@ int main() {
     int passed = 0, total = 0;
     char why[160];
 
+    TEST("JSON metadata with markup does not escape into content") {
+        TagReader r(R"(<div data-meta='{"map":"<div>text</div>","x":"1 > 0"}' id="card">Map</div>next)");
+        StartTag t;
+        const bool ok = nextTag(r, t) && t.attrs.get("id") == "card" && r.content(t) == "Map" && r.rest() == "next";
+        if (ok)
+            PASS();
+        else
+            FAIL("truncated metadata");
+    }
+
+    TEST("closing tag in a child's attribute, script or comment stays inert") {
+        TagReader r(R"(<div><b title="</div>">X</b><script>let v='</div>';</script><!-- </div> --></DIV>next)");
+        StartTag t;
+        const bool ok = nextTag(r, t) && !r.content(t).empty() && r.rest() == "next";
+        if (ok)
+            PASS();
+        else
+            FAIL("container ended in a child");
+    }
+
+    TEST("unterminated quoted tag never consumes a following bounded slice") {
+        constexpr std::string_view input = R"(<label data-rule='a > b' id="ok">)";
+        bool ok = true;
+        for (size_t n = 0; n < input.size(); ++n) {
+            TagReader r(input.substr(0, n));
+            StartTag t;
+            ok &= !nextTag(r, t) && r.done();
+        }
+        if (ok)
+            PASS();
+        else
+            FAIL("partial tag accepted");
+    }
+
     TEST("start tag: lower-case name, id, attributes") {
         TagReader r(R"(<Label id="a" x=4>Hi</label>)");
         StartTag t;
@@ -165,6 +199,33 @@ int main() {
         nextTag(r, u);
         if (selfClosing && c.empty() && u.attrs.get("id") == "dir" && str(r.content(u)) == "D") PASS();
         else FAIL("self-closing tag swallowed its sibling");
+    }
+
+    TEST("mixed case cell ends do not close a row") {
+        TagReader r("<tr><td>A</TD><td>B</tD></TR>after");
+        StartTag t;
+        r.next(t);
+        const auto row = r.content(t);
+        if (row == "<td>A</TD><td>B</tD>" && r.rest() == "after")
+            PASS();
+        else
+            FAIL("mixed-case closing tag lost a cell or the end of the row");
+    }
+
+    TEST("nested rows and cells close inside their own table") {
+        TagReader r("<tr><td><table><tr><td>A</td></tr></table></td><td>B</td></tr>after");
+        StartTag t;
+        r.next(t);
+        TagReader cells(r.content(t));
+        cells.next(t);
+        const auto first = cells.content(t);
+        cells.next(t);
+        const auto second = cells.content(t);
+        const bool nested = first == "<table><tr><td>A</td></tr></table>";
+        if (nested && second == "B" && r.rest() == "after")
+            PASS();
+        else
+            FAIL("an inner end tag closed the outer cell or row");
     }
 
     TEST("implied end: <li>a<li>b") {

@@ -41,6 +41,9 @@ static const char* APP = R"HTML(
     .nocolon { stray; color: #246801; }
     .imp { color: #345678 !important; }
     #inl { color: #FF0000; }
+    #urls a { color: #141414; }
+    #urls a:link { color: #151515; }
+    #urls a:any-link.other { color: #161616; }
     #runp { color: #0D0D0D; }
     #runp * { color: #FF0000; }
     .lx i { color: #0E0E0E; }
@@ -80,6 +83,7 @@ static const char* APP = R"HTML(
       <p class="imp" id="imp" style="color: #FF0000">sheet !important</p>
       <p id="inl" style="color: #456789">inline</p>
       <p id="inlimp" class="must" style="color: #567890 !important">inline !important</p>
+      <p id="urls"><a href="/abc">Link</a> <a class="other" href="/xyz">Other</a> <a>Plain</a></p>
       <p id="runp">n {n} <a href="/x">a</a> <a href="/y">b</a></p>
       <label class="lx" id="lx">E=mc<sup>2</sup> <i>opt</i></label>
       <button class="bx" id="bx"><b>Save</b> x<sup>2</sup></button>
@@ -199,6 +203,9 @@ int main() {
                    plain && live && live->hasColor == plain->hasColor && live->color == plain->color,
                    live ? ("color " + (live->hasColor ? hex(live->color) : std::string("not set"))).c_str() : "no widget");
     }
+    expectColor(":link matches href", word(byId("urls"), "Link"), 0x151515);
+    expectColor(":any-link with class", word(byId("urls"), "Other"), 0x161616);
+    expectColor("an anchor without href", word(byId("urls"), "Plain"), 0x141414);
     expectColor("#runp *: a link inside is an element", word(byId("runp"), "a"), 0xFF0000);
 
     printf("\nParsing:\n");

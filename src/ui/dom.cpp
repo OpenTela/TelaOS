@@ -18,6 +18,8 @@
  * defaultPrevented(), the last tells that the event is over on that object.
  */
 #include "ui/dom.h"
+#include "ui/xml_utils.h"
+#include "ui/ui_webview.h"
 
 #include "core/core.h"
 #include "ui/css_parser.h"
@@ -58,7 +60,12 @@ struct Entry {
     uint8_t listens = 0;  // the event types it has listeners for: passed on again when it is built again
 };
 
+}  // namespace
+
 struct Tree {
+    uint32_t generation = 0;
+    Dispatch dispatch = nullptr;
+    lv_obj_t* limbo = nullptr;
     P::Array<Entry> nodes;
     // While the pages are built: where each element's attributes are in the text being built
     // (that tells it apart), and the elements whose content is being built, outermost first
@@ -70,16 +77,26 @@ struct Tree {
     P::Array<uint32_t> known;  // while appendChild builds: the script's elements in the markup
 };
 
+Tree* createTree() { return P::create<Tree>().release(); }
+
+void destroy(Tree* owned) {
+    P::Ptr<Tree> release(owned);
+}
+
+namespace {
 // Never destroyed: the app is cleared from its destructor, which may run after statics are gone
 Tree& tree() {
+    auto& app = g_core.app();
+    if (app.viewport)
+        return *app.documentTree;
     static Tree* const t = P::create<Tree>().release();
     return *t;
 }
 P::Array<Entry>& nodes() { return tree().nodes; }
 P::Array<uint32_t>& opened() { return tree().open; }
 
-uint32_t s_build = 0;
-bool s_building = false;
+uint32_t nextGeneration = 0;
+bool buildingDocument = false;
 int s_paused = 0;
 
 // The step before: an element got its object, or one was left
@@ -92,14 +109,6 @@ bool s_asOn = false;  // Dom::As
 constexpr bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
 constexpr char lowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
 
-bool equalsNoCase(std::string_view a, std::string_view b) {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (lowerAscii(a[i]) != lowerAscii(b[i])) return false;
-    }
-    return true;
-}
-
 P::String lower(std::string_view s) {
     P::String out(s);
     for (char& c : out) c = lowerAscii(c);
@@ -108,15 +117,16 @@ P::String lower(std::string_view s) {
 
 Entry& node(uint32_t i) { return nodes()[i - 1]; }
 
-Node handle(uint32_t i) { return i ? (s_build << kIndexBits) | i : 0; }
+Node handle(uint32_t i) { return i ? (tree().generation << kIndexBits) | i : 0; }
 
 uint32_t indexOf(Node n) {
-    if (!n || (n >> kIndexBits) != s_build) return 0;
+    if (!n || (n >> kIndexBits) != tree().generation)
+        return 0;
     const uint32_t i = n & kIndexMask;
     return i <= nodes().size() ? i : 0;
 }
 
-bool recording() { return s_building && s_paused == 0; }
+bool recording() { return buildingDocument && s_paused == 0; }
 
 bool sameSource(uint32_t i, std::string_view attrs) {
     const P::Array<std::string_view>& src = tree().sources;
@@ -222,65 +232,16 @@ void dropChildren(uint32_t i) {
 
 // ---- Attributes in the start tag's text ----
 
-struct Attr {
-    size_t start = 0, end = 0;  // where it is in the text, value and quotes included
-    std::string_view name, value;
-};
-
-// The next attribute from i, read as UI::Css reads them: name, name=v, name="v", name='v'
-bool nextAttr(std::string_view s, size_t& i, Attr& a) {
-    const size_t n = s.size();
-    while (i < n) {
-        while (i < n && (isSpace(s[i]) || s[i] == '/')) ++i;
-        if (i >= n) return false;
-        a.start = i;
-        while (i < n && !isSpace(s[i]) && s[i] != '=' && s[i] != '/' && s[i] != '>') ++i;
-        a.name = s.substr(a.start, i - a.start);
-        a.end = i;
-        a.value = {};
-        size_t j = i;
-        while (j < n && isSpace(s[j])) ++j;
-        if (j < n && s[j] == '=') {
-            ++j;
-            while (j < n && isSpace(s[j])) ++j;
-            if (j < n && (s[j] == '"' || s[j] == '\'')) {
-                const char q = s[j++];
-                const size_t vs = j;
-                while (j < n && s[j] != q) ++j;
-                a.value = s.substr(vs, j - vs);
-                if (j < n) ++j;
-            } else {
-                const size_t vs = j;
-                while (j < n && !isSpace(s[j]) && s[j] != '>') ++j;
-                a.value = s.substr(vs, j - vs);
-            }
-            i = a.end = j;
-        }
-        if (a.name.empty()) {  // a stray '=' or '>': step over it
-            ++i;
-            continue;
-        }
-        return true;
-    }
-    return false;
-}
+using Attr = XmlUtils::Attribute;
 
 // The first one counts, as in HTML
 bool findAttr(std::string_view attrs, std::string_view name, Attr& out) {
-    size_t i = 0;
-    Attr a;
-    while (nextAttr(attrs, i, a)) {
-        if (equalsNoCase(a.name, name)) {
-            out = a;
-            return true;
-        }
-    }
-    return false;
+    return XmlUtils::AttributeReader(attrs).find(name, out);
 }
 
 P::String decoded(std::string_view v) {
     if (v.find('&') == std::string_view::npos) return P::String(v);
-    return StringUtils::decodeEntities(P::String(v));
+    return StringUtils::decodeEntities(P::String(v), StringUtils::EntityContext::Attribute);
 }
 
 // name="value", the value escaped for the quotes
@@ -300,11 +261,11 @@ P::String written(std::string_view name, std::string_view value) {
 // repeated one goes, as HTML drops it
 P::String edited(std::string_view attrs, std::string_view name, const std::string_view* value) {
     P::String out;
-    size_t copied = 0, i = 0;
+    size_t copied = 0;
     bool done = false;
+    XmlUtils::AttributeReader reader(attrs);
     Attr a;
-    while (nextAttr(attrs, i, a)) {
-        if (!equalsNoCase(a.name, name)) continue;
+    while (reader.find(name, a)) {
         out.append(attrs.data() + copied, a.start - copied);
         if (value && !done) out += written(name, *value);
         copied = a.end;
@@ -369,6 +330,8 @@ void apply(const Entry& e, std::string_view name, std::string_view value, bool o
     if (!o) return;
     const bool set = on && flagOn(value);
     const P::String v = on && !value.empty() ? P::String(value) : P::String();
+    if (e.tag == "webview")
+        WebView::attribute(o, name, v);
     if (name == "id") {
         if (!on) return;
         forRegistered(o, [&](UI::Element& el) { el.id = v; });  // ui.setAttr(id) finds it by the new id
@@ -474,7 +437,7 @@ void restyleOne(uint32_t i) {
     else e.undo = P::create<CssUndo>(std::move(undo));
     Attr hidden;  // hidden= still says what it says
     if (findAttr(e.attrs, "hidden", hidden) && flagOn(hidden.value)) lv_obj_add_flag(e.obj, LV_OBJ_FLAG_HIDDEN);
-    HtmlFlow::restyled(e.obj, e.tag.c_str());
+    HtmlFlow::restyled(e.obj, e.tag.c_str(), el.attrs);
 }
 
 void restyleTree(uint32_t i) {
@@ -619,7 +582,6 @@ lv_event_code_t codeOf(uint8_t bit, lv_obj_t* obj) {
     }
 }
 
-Dispatch s_dispatch = nullptr;
 
 // The LVGL event a listener prevented: what TelaOS does next on it asks defaultPrevented(), on the
 // object it happened on and on those it goes up to (LV_OBJ_FLAG_EVENT_BUBBLE). The next event that
@@ -642,28 +604,38 @@ uint32_t elementOf(lv_obj_t* obj) {
     return 0;
 }
 
+bool dispatchEvent(uint32_t target, std::string_view type, bool bubbles) {
+    if (!target || !tree().dispatch)
+        return false;
+    Event ev;
+    ev.type = type;
+    ev.target = handle(target);
+    const uint32_t build = tree().generation;
+    for (uint32_t p = target; p; p = bubbles ? node(p).parent : 0) {
+        ev.currentTarget = handle(p);
+        tree().dispatch(ev);
+        if (ev.stopped || tree().generation != build || !tree().dispatch)
+            break;
+    }
+    return ev.defaultPrevented && tree().generation == build;
+}
+
 // Before what TelaOS does on the object: the event goes to the listeners of its element and up
 void onEvent(lv_event_t* e) {
+    WebView::Scope scope(e);
     const auto bit = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));
     const EventType* type = eventType(bit);
     lv_obj_t* const here = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
     lv_obj_t* const target = static_cast<lv_obj_t*>(lv_event_get_target(e));
     const uint32_t t = elementOf(target);
-    if (!type || !s_dispatch || !t || node(t).obj != here) return;  // once: where it happened
+    if (!type || !tree().dispatch || !t || node(t).obj != here)
+        return;  // once: where it happened
     if (s_open != e) {  // the first callback of this event: the one before is over
         s_open = e;
         s_prevented = {};
     }
-    Event ev;
-    ev.type = type->name;
-    ev.target = handle(t);
-    const uint32_t build = s_build;
-    for (uint32_t p = t; p; p = type->bubbles ? node(p).parent : 0) {
-        ev.currentTarget = handle(p);
-        s_dispatch(ev);
-        if (ev.stopped || s_build != build) break;  // stopPropagation(), or the app is gone
-    }
-    if (ev.defaultPrevented && s_build == build) s_prevented = {e, target, lv_event_get_code(e)};
+    if (dispatchEvent(t, type->name, type->bubbles))
+        s_prevented = {e, target, lv_event_get_code(e)};
 }
 
 // After TelaOS's own callbacks on the object: the next event is another one
@@ -811,17 +783,19 @@ void textsAfter(uint32_t i) {
 }
 
 // Where the objects of an element out of the document wait, hidden: they come back as they were
-lv_obj_t* s_limbo = nullptr;
 
-void onLimboDelete(lv_event_t*) { s_limbo = nullptr; }
+void onLimboDelete(lv_event_t* e) {
+    static_cast<Tree*>(lv_event_get_user_data(e))->limbo = nullptr;
+}
 
 lv_obj_t* limbo() {
-    if (!s_limbo) {
-        s_limbo = lv_obj_create(lv_screen_active());
-        lv_obj_add_flag(s_limbo, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_event_cb(s_limbo, onLimboDelete, LV_EVENT_DELETE, nullptr);
+    if (!tree().limbo) {
+        auto* root = g_core.app().viewport;
+        tree().limbo = lv_obj_create(root ? root : lv_screen_active());
+        lv_obj_add_flag(tree().limbo, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_event_cb(tree().limbo, onLimboDelete, LV_EVENT_DELETE, &tree());
     }
-    return s_limbo;
+    return tree().limbo;
 }
 
 // i's objects and those of the elements in it go (or went)
@@ -876,13 +850,13 @@ bool isElementObj(lv_obj_t* obj) {
 class Fragment {
 public:
     explicit Fragment(uint32_t p) {
-        s_building = true;
+        buildingDocument = true;
         opened().assign(1, p);
         s_last = Last::None;
         tree().sources.assign(nodes().size(), std::string_view());
     }
     ~Fragment() {
-        s_building = false;
+        buildingDocument = false;
         opened().clear();
         s_last = Last::None;
         tree().sources.clear();
@@ -924,7 +898,8 @@ void build(uint32_t p, uint32_t c) {
 // out, then put into an element it made
 void moveIn(uint32_t c) {
     for (uint32_t k = node(c).first; k; k = node(k).next) {
-        if (node(k).obj && lv_obj_get_parent(node(k).obj) == s_limbo) {
+        const bool parked = node(k).obj && lv_obj_get_parent(node(k).obj) == tree().limbo;
+        if (parked) {
             lv_obj_set_parent(node(k).obj, hostIn(c, k, isHtml(node(k).tag)));
             place(k);
         } else if (!node(k).obj) {
@@ -978,13 +953,28 @@ bool isAncestor(uint32_t i, uint32_t p) {
 
 // ============ Recording ============
 
+void targetFragment(std::string_view id) {
+    auto& fragment = Css::instance().fragment;
+    if (id == std::string_view(fragment))
+        return;
+    // External handles include the tree generation. Restyling walks
+    // the current tree by its local, one-based indices.
+    const auto old = fragment.empty() ? 0 : indexOf(getElementById(fragment));
+    const auto next = id.empty() ? 0 : indexOf(getElementById(id));
+    fragment.assign(id.data(), id.size());
+    if (old)
+        restyleFrom(old, true);
+    if (next)
+        restyleFrom(next, true);
+}
+
 void begin() {
     clear();
-    s_building = true;
+    buildingDocument = true;
 }
 
 void end() {
-    s_building = false;
+    buildingDocument = false;
     opened().clear();
     s_last = Last::None;
     tree().sources.clear();  // the text they pointed into is gone
@@ -998,15 +988,15 @@ void clear() {
     tree().styledAs.clear();
     tree().texts.clear();
     tree().known.clear();
-    s_limbo = nullptr;  // it went with the app's objects
+    tree().limbo = nullptr;  // it went with the app's objects
     opened().clear();
-    s_building = false;
+    buildingDocument = false;
     s_paused = 0;
     s_last = Last::None;
     s_lastNode = 0;
     s_asOn = false;
-    s_build = (s_build + 1) & kBuildMask;
-    if (!s_build) s_build = 1;
+    nextGeneration = nextGeneration % kBuildMask + 1;
+    tree().generation = nextGeneration;
 }
 
 bool enter(std::string_view tag, std::string_view attrs) {
@@ -1122,6 +1112,8 @@ P::String tagName(Node n) {
 
 P::String textContent(Node n) {
     const uint32_t i = indexOf(n);
+    if (i && node(i).tag == "webview")
+        return {};
     if (!i || HtmlFlow::isVoid(node(i).tag.c_str())) return "";  // <input>, <img>: no content
     if (!node(i).obj) {  // made by createElement: the text it is to show, then what is in it
         if (!(node(i).flags & kDetached)) return "";
@@ -1135,6 +1127,8 @@ P::String textContent(Node n) {
 
 bool setTextContent(Node n, std::string_view text) {
     const uint32_t i = indexOf(n);
+    if (i && node(i).tag == "webview")
+        return false;
     if (!i || HtmlFlow::isVoid(node(i).tag.c_str())) return false;
     if (!node(i).obj && (node(i).flags & kDetached)) {  // never built: it shows the text when it is
         dropChildren(i);
@@ -1303,6 +1297,40 @@ Node createElement(std::string_view tag) {
     return handle(static_cast<uint32_t>(nodes().size()));
 }
 
+bool insertHtml(Node parent, Node ref, std::string_view html) {
+    const auto p = indexOf(parent);
+    const auto r = indexOf(ref);
+    if (!p || !inDocument(p) || !node(p).obj)
+        return false;
+    if (ref && (!r || node(r).parent != p))
+        return false;
+    auto* box = HtmlFlow::contentOf(node(p).obj);
+    if (!lv_obj_check_type(box, &lv_obj_class))
+        return false;
+    const auto last = node(p).last;
+    {
+        Fragment fragment(p);
+        HtmlFlow::renderFragment(html, box);
+    }
+    // The layout walker appends. Restore the requested insertion position
+    // for both the DOM and its LVGL children, preserving their order.
+    auto current = last ? node(last).next : node(p).first;
+    while (current) {
+        const auto next = node(current).next;
+        if (r) {
+            unlink(current);
+            link(p, current, r);
+            if (node(current).obj)
+                place(current);
+        }
+        listenAgain(current);
+        current = next;
+    }
+    restyleChildren(p);
+    lv_obj_mark_layout_as_dirty(box);
+    return true;
+}
+
 TreeChange insertBefore(Node parent, Node child, Node ref) {
     const uint32_t p = indexOf(parent), c = indexOf(child), r = ref ? indexOf(ref) : 0;
     if (!p || !c || (ref && !r)) return TreeChange::Done;  // an element of an app gone: nothing to change
@@ -1311,6 +1339,8 @@ TreeChange insertBefore(Node parent, Node child, Node ref) {
     if (r && node(r).parent != p) return TreeChange::NotAChild;
     if (r == c) return TreeChange::Done;  // before itself: where it is
     const bool built = inDocument(p);
+    if (node(p).tag == "webview")
+        return TreeChange::NotABox;
     if (built && !lv_obj_check_type(HtmlFlow::contentOf(node(p).obj), &lv_obj_class)) return TreeChange::NotABox;
     const uint32_t from = node(c).parent;
     unlink(c);
@@ -1409,9 +1439,21 @@ void release(Node n) {
     lv_obj_delete_async(o);  // the collector may run anywhere, an LVGL event included
 }
 
-void setDispatch(Dispatch d) { s_dispatch = d; }
+void setDispatch(Dispatch d) { tree().dispatch = d; }
+
+Node nodeOf(lv_obj_t* obj) {
+    const auto index = elementOf(obj);
+    return index ? handle(index) : 0;
+}
+
+bool submitPrevented(Node form) {
+    return dispatchEvent(indexOf(form), "submit", true);
+}
 
 bool listen(Node n, std::string_view type) {
+    // Both Enter and the submit button dispatch this event on the form.
+    if (type == "submit")
+        return true;
     const EventType* t = eventType(type);
     if (!t) return false;
     const uint32_t i = indexOf(n);

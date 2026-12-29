@@ -40,6 +40,8 @@ public:
     static void flushCb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map);
     static void touchReadCb(lv_indev_t* indev, lv_indev_data_t* data);
 
+    static void setBrightness(uint8_t level);
+    uint8_t brightness() const { return brightness_; }
     int width() const { return cfg_.width; }
     int height() const { return cfg_.height; }
     PanelConfig config() const { return cfg_; }
@@ -63,6 +65,8 @@ public:
     using FlushWatch = std::function<void(const lv_area_t& area, bool last)>;
     void watchFlushes(FlushWatch watch) { watch_ = std::move(watch); }
 
+    // Redirect a diagnostic repaint away from GRAM and the frame counters.
+    std::vector<uint8_t> probeRedraw(const lv_area_t& area);
     bool savePng(const std::filesystem::path& path) const;
 
 private:
@@ -70,6 +74,7 @@ private:
 
     PanelConfig cfg_;
     std::vector<uint8_t> gram_;
+    std::vector<uint8_t>* probe_ = nullptr;
     int touch_x_ = 0;
     int touch_y_ = 0;
     bool touch_pressed_ = false;
@@ -78,6 +83,7 @@ private:
     std::deque<Sample> samples_;
     uint32_t frames_ = 0;
     uint32_t flushes_ = 0;
+    uint8_t brightness_ = 255;
     bool dirty_ = true;
     FlushWatch watch_;
 };

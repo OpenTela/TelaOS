@@ -53,9 +53,6 @@ private:
     int getDay();
     const char* getMonthShort();
     
-    // Title truncation (UTF-8 aware)
-    P::String truncateTitle(const P::String& title, size_t maxChars);
-    
     // Icon loading - returns created icon widget or nullptr
     lv_obj_t* loadIcon(lv_obj_t* cell, const LauncherAppInfo& app, size_t appIdx);
     
@@ -106,6 +103,7 @@ private:
     // Time tracking
     uint32_t m_startMillis = 0;
     bool m_timeInitialized = false;
+    bool m_twelveHour = false;
 };
 
 } // namespace UI

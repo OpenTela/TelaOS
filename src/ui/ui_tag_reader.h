@@ -2,15 +2,13 @@
  * ui_tag_reader.h — a page read tag by tag, with types: which tag it is (TagId), its
  * attributes (Attrs), its content (TagReader::content).
  *
- * The page walker (parse_children) reads pages with it. The other places that still read
- * tags on raw pointers (templates, @for, tabs, the HTML flow layer) move onto it next, one
- * at a time, each time with every screen unchanged.
+ * TagReader adapts the shared XmlUtils lexer to the UI element types.
  *
  * Everything here is a view (std::string_view) into the page text: valid while that text is.
  */
 #pragma once
 
-#include "utils/psram_alloc.h"
+#include "ui/xml_utils.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +27,7 @@ enum class TagId : uint8_t {
     Canvas,
     Image,
     Markdown,
+    WebView,
     Qr,
     Tabs,
     Select,
@@ -55,10 +54,12 @@ public:
     Attrs() = default;
     explicit Attrs(std::string_view text) : text_(text) {}
 
-    // Value of the attribute `name`; "" if it is absent or empty
+    // Attribute names ignore ASCII case. Values keep their spelling.
     P::String get(const char* name) const;
     // The attribute is there, with a value or without one (`checked`, `selected`); any case
     bool has(std::string_view name) const;
+    // Iterate in source order, preserving the original case and unquoted value.
+    bool next(size_t& pos, std::string_view& name, std::string_view& value) const;
     // <label ... />
     bool selfClosing() const { return !text_.empty() && text_.back() == '/'; }
     std::string_view text() const { return text_; }
@@ -88,9 +89,10 @@ public:
         End,   // nothing more: the end, or a start tag without its '>'
     };
 
-    explicit TagReader(std::string_view html) : html_(html) {}
+    explicit TagReader(std::string_view html) : reader(html) {}
 
-    Step next(StartTag& tag);
+    // On Skip, closed receives the original name of an end tag, if any.
+    Step next(StartTag& tag, std::string_view* closed = nullptr);
 
     // Content of the start tag just read: up to its end tag (counting nested ones of the same
     // name in a container), or up to where its end is implied (<li>a<li>b). The reader moves
@@ -99,20 +101,16 @@ public:
     std::string_view content(const StartTag& tag);
 
     // Not read yet
-    std::string_view rest() const { return html_.substr(pos_); }
-    bool done() const { return pos_ >= html_.size(); }
+    std::string_view rest() const { return reader.rest(); }
+    bool done() const { return reader.done(); }
     // The caller has taken the next n characters (an inline run)
-    void skip(size_t n) { pos_ = n < html_.size() - pos_ ? pos_ + n : html_.size(); }
+    void skip(size_t n) { reader.skip(n); }
 
     // Longer tag names are cut, as the walker always did (no tag is that long)
     static constexpr size_t kMaxName = 31;
 
 private:
-    // Start of the end tag of `name` after the reader, npos if there is none
-    size_t endTag(std::string_view name, bool nested) const;
-
-    std::string_view html_;
-    size_t pos_ = 0;
+    XmlUtils::MarkupReader reader;
 };
 
 }  // namespace UI

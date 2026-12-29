@@ -11,7 +11,16 @@
 
 namespace UI {
 
-constexpr int kCssRemPx = 16;  // the root font size: 1rem, as in a browser
+enum class TextCase : uint8_t;
+TextCase cssTextCase(std::string_view value, TextCase previous);
+enum class FontFamily : uint8_t;
+FontFamily cssFontFamily(std::string_view value, bool* systemMetrics = nullptr);
+FontFamily fontShorthandFamily(std::string_view value, bool* systemMetrics = nullptr);
+int fontShorthandSize(std::string_view value, float parentPx, float* computed = nullptr);
+int fontShorthandWeight(std::string_view value);
+int fontShorthandStyle(std::string_view value);
+
+constexpr int kCssRemPx = 16;  // initial font size, also used in media queries
 
 // A number at s[i] (12, -0.5, .5, 1e3); i moves past it
 bool cssNumber(std::string_view s, size_t& i, float& v);
@@ -26,6 +35,7 @@ P::Array<std::string_view> cssList(std::string_view value);
 
 // A length in pixels: a number (px), px, em (em px each), rem, vw and vh (1% of the screen).
 // false for anything else, % too: what % is of depends on the property.
+bool cssLengthPx(std::string_view text, float em, float& px);
 bool cssLength(std::string_view text, float em, int32_t& px);
 
 // A percentage: "50%" → 50
@@ -36,7 +46,7 @@ bool cssCoord(std::string_view text, float em, int32_t screen, int32_t& px);
 
 // A font size in pixels: a length or a percentage, both of the parent's font size (parentPx), as
 // font-size takes them; 0 if it does not read or is not positive
-int cssFontSize(std::string_view text, float parentPx);
+int cssFontSize(std::string_view text, float parentPx, float* computed = nullptr);
 
 // A font weight, 1 to 1000: normal 400, bold 700; bolder 700 and lighter 400 — with the two faces
 // the watch has, what a browser draws for them whatever the parent's; 0 if it does not read

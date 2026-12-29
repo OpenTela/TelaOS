@@ -14,8 +14,8 @@ std::filesystem::path chooseMacFile(bool save) {
             dialog.nameFieldStringValue = @"TelaOS.png";
         } else {
             NSOpenPanel* open = [NSOpenPanel openPanel];
-            open.title = @"Открыть BAX";
-            open.allowedFileTypes = @[@"bax"];
+            open.title = @"Открыть BAX или HTML";
+            open.allowedFileTypes = @[@"bax", @"html", @"htm"];
             dialog = open;
         }
         if ([dialog runModal] != NSModalResponseOK)
