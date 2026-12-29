@@ -7,6 +7,7 @@
 #include "widgets/widget_common.h"
 #include "hal/display_hal.h"
 #include "ui/ui_shade.h"
+#include "core/system_clock.h"
 #include "ui/ui_tag_reader.h"
 #include "ui/ui_webview.h"
 #ifndef NO_BLE
@@ -82,6 +83,7 @@ static void cleanupScreen() {
     }
     
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(scr, LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -318,8 +320,11 @@ void Manager::init() {
     else { LOG_I(Log::SD, "no SD card"); }
 
     // System config
+    SystemClock::defineSettings(systemConfig);
     systemConfig.define("display.brightness",  VarType::Int,  255);
+    systemConfig.define("display.pwm_min",     VarType::Int,  0);
     systemConfig.define("power.auto_sleep",    VarType::Bool, true);
+    systemConfig.define("power.gradual_dim",   VarType::Bool, true);
     systemConfig.define("power.nudge_timeout", VarType::Int,  30);
     systemConfig.define("power.dim_timeout",   VarType::Int,  45);
     systemConfig.define("power.sleep_timeout", VarType::Int,  60);
@@ -332,6 +337,7 @@ void Manager::init() {
         systemConfig.save();
     }
 
+    SystemClock::instance().load(systemConfig);
     Shade::instance().applyConfig();
 
     scanApps();

@@ -32,6 +32,26 @@ public:
     Core(const Core&) = delete;
     Core& operator=(const Core&) = delete;
     
+    // Temporarily bind a secondary BAX view without replacing the running application.
+    class ViewScope {
+    public:
+        ViewScope(Core& core, DynamicApp& app, Store& state)
+            : core(core), previous(core.activeApp), store(core.activeStore) {
+            core.activeApp = &app;
+            core.activeStore = &state;
+        }
+        ~ViewScope() {
+            core.activeApp = previous;
+            core.activeStore = store;
+        }
+        ViewScope(const ViewScope&) = delete;
+        ViewScope& operator=(const ViewScope&) = delete;
+    private:
+        Core& core;
+        DynamicApp* previous;
+        Store* store;
+    };
+
     // Lifecycle
     void initDynamicApp(const char* appPath);   // HTML app: placement new reset + set path
     void    resetUI();                              // Launcher/native: reset LVGL objects only

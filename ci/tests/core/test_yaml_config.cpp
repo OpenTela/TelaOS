@@ -38,6 +38,41 @@ int main() {
     // === Load ===
     printf("\nLoad:\n");
 
+    TEST("Windows line endings on section headers") {
+        LittleFS.reset();
+        LittleFS.writeFile("/windows.yml", "display:\r\n  brightness: 87\r\npower:\r\n  auto_sleep: false\r\n");
+        YamlConfig cfg("/windows.yml", "test");
+        cfg.define("display.brightness", VarType::Int, 255);
+        cfg.define("power.auto_sleep", VarType::Bool, true);
+        const bool loaded = cfg.load() && cfg.getInt("display.brightness") == 87 && !cfg.getBool("power.auto_sleep");
+        if (loaded)
+            PASS();
+        else
+            FAIL("section keys not loaded");
+    }
+
+    TEST("save related values together, retain other sections") {
+        LittleFS.reset();
+        auto settings = [] {
+            YamlConfig cfg("/settings.yml", "test");
+            cfg.define("display.brightness", VarType::Int, 255);
+            cfg.define("power.auto_sleep", VarType::Bool, false);
+            cfg.define("power.sleep_timeout", VarType::Int, 60);
+            return cfg;
+        };
+        auto cfg = settings();
+        cfg.set("display.brightness", 107);
+        cfg.setMany({{"power.auto_sleep", true}, {"power.sleep_timeout", 120}});
+        auto restored = settings();
+        const bool changed = restored.load() && restored.getBool("power.auto_sleep")
+                             && restored.getInt("power.sleep_timeout") == 120;
+        const bool retained = restored.getInt("display.brightness") == 107;
+        if (changed && retained)
+            PASS();
+        else
+            FAIL("incomplete settings");
+    }
+
     TEST("load overrides defaults from file") {
         LittleFS.reset();
         LittleFS.writeFile("/cfg.yml",

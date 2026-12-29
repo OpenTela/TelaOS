@@ -10,6 +10,13 @@ namespace Sim {
 
 Panel* Panel::s_active = nullptr;
 
+void Panel::setBrightness(uint8_t level) {
+    if (s_active && s_active->brightness_ != level) {
+        s_active->brightness_ = level;
+        s_active->dirty_ = true;
+    }
+}
+
 void Panel::init(const PanelConfig& cfg) {
     cfg_ = cfg;
     gram_.assign(static_cast<size_t>(pitch()) * cfg.height, 0);

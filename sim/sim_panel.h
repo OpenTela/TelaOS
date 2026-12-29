@@ -40,6 +40,8 @@ public:
     static void flushCb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map);
     static void touchReadCb(lv_indev_t* indev, lv_indev_data_t* data);
 
+    static void setBrightness(uint8_t level);
+    uint8_t brightness() const { return brightness_; }
     int width() const { return cfg_.width; }
     int height() const { return cfg_.height; }
     PanelConfig config() const { return cfg_; }
@@ -81,6 +83,7 @@ private:
     std::deque<Sample> samples_;
     uint32_t frames_ = 0;
     uint32_t flushes_ = 0;
+    uint8_t brightness_ = 255;
     bool dirty_ = true;
     FlushWatch watch_;
 };

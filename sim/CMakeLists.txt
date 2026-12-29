@@ -259,7 +259,7 @@ else()
 endif()
 if(APPLE)
   # Mach-O has no --wrap. Redirect the firmware and Lua sources that read the clock.
-  foreach(source src/console/console.cpp src/ui/ui_launcher.cpp
+  foreach(source src/console/console.cpp src/ui/ui_launcher.cpp src/core/system_clock.cpp
       lib/lua/src/lmathlib.c lib/lua/src/loslib.c lib/lua/src/lstate.c lib/lua/src/ltablib.c)
     set_property(SOURCE "${TELAOS_DIR}/${source}" APPEND PROPERTY COMPILE_OPTIONS
       -include "${CMAKE_CURRENT_SOURCE_DIR}/shim/sim_clock_redirect.h")
@@ -362,6 +362,17 @@ if(BUILD_TESTING)
           "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/clipboard-tests"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_clipboard.cmake")
         set_tests_properties(simulator_clipboard PROPERTIES TIMEOUT 45)
+      endif()
+      if(EXISTS "${TELAOS_DIR}/src/ui/ui_settings.cpp")
+        add_test(NAME simulator_settings COMMAND "${Python3_EXECUTABLE}" -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_settings.py" "$<TARGET_FILE:telaos_sim>")
+        set_tests_properties(simulator_settings PROPERTIES TIMEOUT 65)
+      endif()
+      if(EXISTS "${TELAOS_DIR}/src/ui/ui_system_controls.h")
+        add_test(NAME simulator_shade COMMAND "${CMAKE_COMMAND}"
+          "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/shade-tests"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_shade.cmake")
+        set_tests_properties(simulator_shade PROPERTIES TIMEOUT 60)
       endif()
       add_test(NAME simulator_pointer COMMAND "${CMAKE_COMMAND}"
         "-DSIMULATOR=$<TARGET_FILE:telaos_sim>" "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/pointer-tests"

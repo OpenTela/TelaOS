@@ -600,6 +600,9 @@ void Window::present() {
     SDL_UpdateTexture(tex_, nullptr, panel_->gram(), panel_->pitch());
     SDL_RenderClear(ren_);
     const SDL_Rect frame{0, toolbarHeight(), panel_->width(), panel_->height()};
+    // Backlight is a property of the panel, not of its pixels or desktop menu.
+    const auto brightness = panel_->brightness();
+    SDL_SetTextureColorMod(tex_, brightness, brightness, brightness);
     SDL_RenderCopy(ren_, tex_, nullptr, &frame);
     if (inputBounds_ && !composition_.empty()) {
         const int x = std::clamp(inputBounds_->x, 0, std::max(0, frame.w - 24));

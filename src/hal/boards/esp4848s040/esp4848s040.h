@@ -11,12 +11,19 @@
 
 class Esp4848S040 : public Device {
 public:
+    Esp4848S040() : Device(BACKLIGHT_MIN_DUTY_PERCENT) {}
+
     bool initPanel() override;
     bool initTouch() override;
+    bool canDimBacklight() const override { return true; }
     void setBrightness(uint8_t level) override;
 
     bool mountSdCard() override;
 
     lv_display_flush_cb_t  getFlushCallback() override;
     lv_indev_read_cb_t     getTouchCallback() override;
+
+private:
+    void applyBrightness(uint8_t level);
+    bool pwmAttached_ = false;
 };

@@ -286,15 +286,45 @@ bool Esp4848S040::initTouch() {
     return true;
 }
 
+namespace {
+constexpr uint32_t periodTicks = 1u << BACKLIGHT_PWM_BITS;
+static_assert(BACKLIGHT_MIN_DUTY_PERCENT <= 100, "Invalid backlight minimum");
+} // namespace
+
 void Esp4848S040::setBrightness(uint8_t level) {
-    static bool initialized = false;
-    if (!initialized) {
-        ledcSetup(0, 5000, 8);           // channel 0, 5kHz, 8-bit
-        ledcAttachPin(PIN_BACKLIGHT, 0);  // attach pin to channel 0
-        initialized = true;
-    }
-    ledcWrite(0, level);
+    applyBrightness(level);
 }
+
+void Esp4848S040::applyBrightness(uint8_t level) {
+    // Keep off and full brightness independent of the PWM timer.
+    if (level == 0 || level == 255) {
+        if (pwmAttached_) {
+            ledcDetachPin(PIN_BACKLIGHT);
+            pwmAttached_ = false;
+        }
+        pinMode(PIN_BACKLIGHT, OUTPUT);
+        digitalWrite(PIN_BACKLIGHT, level ? HIGH : LOW);
+        return;
+    }
+
+    if (!pwmAttached_) {
+        const auto frequency = ledcSetup(BACKLIGHT_PWM_CHANNEL, BACKLIGHT_PWM_HZ, BACKLIGHT_PWM_BITS);
+        if (!frequency) {
+            Serial.println("[Backlight] PWM unavailable, using full brightness");
+            pinMode(PIN_BACKLIGHT, OUTPUT);
+            digitalWrite(PIN_BACKLIGHT, HIGH);
+            return;
+        }
+        ledcAttachPin(PIN_BACKLIGHT, BACKLIGHT_PWM_CHANNEL);
+        pwmAttached_ = true;
+    }
+    // Full duty has a special representation in the Arduino LEDC driver.
+    const auto raw = backlightDuty(level, periodTicks);
+    const auto duty = raw >= periodTicks ? periodTicks - 1 : raw;
+    ledcWrite(BACKLIGHT_PWM_CHANNEL, duty);
+    log_d("Backlight level %u, duty %u/%u", level, duty, periodTicks);
+}
+
 
 lv_display_flush_cb_t Esp4848S040::getFlushCallback() {
     return esp4848s040_flush;

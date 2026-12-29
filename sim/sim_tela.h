@@ -7,6 +7,7 @@
 
 namespace SimTela {
 
+void initializeClock(bool automated);
 uint32_t now();                                         // virtual ms since power-on
 void setDelayHook(std::function<void(uint32_t ms)> h);  // runs inside every delay()
 void setFontSmoothing(bool enabled);

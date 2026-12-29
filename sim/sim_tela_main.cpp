@@ -28,7 +28,6 @@
 #include "hal/display_hal.h"
 #include "ui/dom.h"
 #include "ui/ui_launcher.h"
-#include "../src/utils/timezone.h"  // also when TELAOS_DIR points to the PR base
 
 #include <SDL.h>
 
@@ -262,7 +261,8 @@ int main(int argc, char** argv) {
     SimStack::init(static_cast<size_t>(stack), watch);
 #endif
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    setLocalTimezone("UTC0");  // like the watch before its first BLE time sync
+    const bool automated = opt.headless || !opt.scripts.empty() || !opt.runs.empty();
+    SimTela::initializeClock(automated);
 
     if (opt.data_dir.empty()) {
         const std::unique_ptr<char, decltype(&SDL_free)> base(SDL_GetBasePath(), SDL_free);
@@ -294,7 +294,6 @@ int main(int argc, char** argv) {
         }
         std::printf("[sim] TelaOS: + %d fixture files from %s\n", extras, name.c_str());
     }
-    const bool automated = opt.headless || !opt.scripts.empty() || !opt.runs.empty();
     const bool useDefaultProfile = opt.profile_dir.empty() && !opt.ephemeral && !automated && opt.extra_data.empty();
     if (useDefaultProfile) {
         opt.profile_dir = Sim::userProfilePath();

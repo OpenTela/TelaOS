@@ -22,12 +22,11 @@ public:
         return true;
     }
     bool initTouch() override { return true; }
-    void setBrightness(uint8_t level) override { brightness_ = level; }
+    bool canDimBacklight() const { return true; }
+    void setBrightness(uint8_t level) override { Sim::Panel::setBrightness(backlightDuty(level, 255)); }
     lv_display_flush_cb_t getFlushCallback() override { return &Sim::Panel::flushCb; }
     lv_indev_read_cb_t getTouchCallback() override { return &Sim::Panel::touchReadCb; }
 
-private:
-    uint8_t brightness_ = 255;
 };
 
 SimDevice s_device;
