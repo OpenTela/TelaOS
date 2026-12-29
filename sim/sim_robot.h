@@ -24,7 +24,8 @@
 //   mem                      log the watch's memory
 //   > <console line>         type a line into the firmware serial console (TelaOS)
 //   shot <name>              save <out>/<name>.png
-//   tree <name>              save <out>/<name>.json: widget tree with boxes, values and
+//   tree <name> [bounds]     optional paint/clip diagnostics for WebView
+//                            save <out>/<name>.json: widget tree with boxes, values and
 //                            the ids the app gave its elements ("name"); the app's elements
 //                            as its script sees them, with the boxes of their objects ("dom")
 //   idle <name> <ms>         <ms> without a touch; what the panel redrew meanwhile into
@@ -92,7 +93,7 @@ private:
     bool resolve(const std::string& target, Point& p, std::string& err);
     bool tap(const Point& p, uint32_t hold_ms);
     bool drag(const Point& from, const Point& to, uint32_t ms);
-    bool saveTree(const std::filesystem::path& path);
+    bool saveTree(const std::filesystem::path& path, bool bounds);
 
     lv_obj_t* findById(const std::string& id) const;
 

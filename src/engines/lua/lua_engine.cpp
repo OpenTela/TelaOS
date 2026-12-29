@@ -1,9 +1,11 @@
 #include "engines/lua/lua_engine.h"
 #include "engines/lua/lua_system.h"
+#include "engines/lua/lua_synth.h"
 #include "core/core.h"
 #include "engines/lua/lua_timer.h"
 #include "engines/lua/lua_fetch.h"
 #include "engines/lua/lua_ui.h"
+#include "engines/lua/lua_webview.h"
 #include "engines/lua/lua_dom.h"
 #include "engines/lua/lua_csv.h"
 #include "engines/lua/lua_yaml.h"
@@ -57,9 +59,11 @@ bool LuaEngine::init() {
     createConfigTable();
     
     LuaSystem::registerAll(m_lua);
+    LuaSynth::attach(m_lua);
     LuaTimer::registerAll(m_lua);
     LuaFetch::registerAll(m_lua);
     LuaUI::registerAll(m_lua);
+    LuaWebView::registerAll(m_lua);
     LuaDom::registerAll(m_lua);
     LuaCSV::registerAll(m_lua);
     LuaYAML::registerAll(m_lua);
@@ -240,6 +244,9 @@ void LuaEngine::shutdown() {
     LOG_I(Log::LUA, "shutdown()");
     
     if (m_lua) {
+        LuaSynth::shutdown(m_lua);
+        LuaFetch::shutdown(m_lua);
+        LuaWebView::shutdown(m_lua);
         LuaDom::shutdown(m_lua);  // no event goes to a listener in a closed state
         lua_close(m_lua);
         m_lua = nullptr;

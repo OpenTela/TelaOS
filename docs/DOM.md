@@ -1,11 +1,19 @@
-# DOM v0.6
+# DOM v0.12
 
-DOM в TelaOS: элементы приложения для его скрипта на Lua — так, как браузер даёт их JavaScript.
-Браузер без JS — всё остальное должно быть: HTML (`docs/HTML_TAGS.md`), CSS (`docs/CSS.md`)
-и DOM.
+Общее дерево элементов TelaOS доступно из Lua в BAX и из JavaScript в HTML
+при включённой опции `TELA_SUPPORT_JS`.
 
 ## Changelog
 
+- **v0.12** — Событие `submit` у формы в WebView. Вызов `preventDefault()` отменяет отправку.
+
+- **v0.11** — Сетевой JS, вставка HTML, язык страницы и правила fetch.
+
+- **v0.10** — Изменение дерева через JS, обработка событий, таймеры и fetch.
+
+- **v0.9** — [WebView](#webview) с отдельным DOM, сообщениями и историей переходов.
+- **v0.8** — Привязка JS используется в общем ядре, включая сборку для ESP32-S3.
+- **v0.7** — Первая привязка JavaScript к `UI::Dom` для HTML в симуляторе.
 - **v0.6**: Дерево: `document:createElement`, `appendChild`, `insertBefore`, `removeChild`; к ним
   `el.parentElement`. Новый элемент строится так, как его построила бы разметка; вынутый ждёт
   скрытым и возвращается таким, каким был. Работает 20 из 20.
@@ -26,6 +34,75 @@ DOM в TelaOS: элементы приложения для его скрипт�
   `setAttribute` делает то, что атрибут делает в разметке: `hidden`, `disabled`, `checked`, `value`…
 
 ---
+
+## WebView
+
+Lua видит [контейнер WebView](UI_HTML_SPEC.md#webview) в своём дереве.
+JavaScript видит только документ внутри этого окна. Сообщения передаются строками
+до 4096 байт. При переполнении очереди из 16 записей отправитель получает `false`.
+События обрабатываются в главном цикле. Содержимое строки не исполняется.
+Для сетевой страницы оба направления обмена доступны только при совпадении её источника
+с `bridge-origin` в [настройках WebView](UI_HTML_SPEC.md#webview).
+
+В [примере на JS](../sim/examples/webview/resources/book.js) документ передаёт выбор
+приложению через `TelaOS.postMessage("save")`. Lua получает событие `message` и отвечает
+через `webview.postMessage("reader", "saved")`. Страница принимает ответ так
+
+```js
+window.addEventListener("message", event => {
+    if (event.data === "saved") {
+        document.getElementById("save").textContent = "В избранном";
+    }
+});
+```
+
+Для навигации доступны `location.href`, `location.assign(path)`, `location.reload()`,
+`history.back()` и `history.forward()`. Адрес локального документа относителен к
+`resources/`. Заголовок документа доступен в `document.title`. При открытии HTML
+отдельно от BAX объекта `window.TelaOS` нет. Используйте доверенные страницы.
+WebView разделяет состояние документов внутри одного процесса.
+
+## JavaScript в HTML
+
+[Пример со счётчиком](../sim/tests/counter.html) использует отдельный контекст QuickJS
+для каждого открытия документа. После выполнения скриптов приходят `DOMContentLoaded`
+на `document` и `load` на `window`. Сообщения `console.log`, `warn` и `error` идут в журнал симулятора.
+
+- Поиск через `document.getElementById`, `querySelector` и `querySelectorAll` (возвращает массив).
+  У элемента есть оба метода поиска по селектору. Повторный поиск даёт тот же объект.
+- Доступны `textContent`, `value`, `id`, `checked`, `disabled`, атрибуты, `className`,
+  `classList`, `style.cssText` и отдельные свойства `style`. `tagName` доступно для чтения.
+- `document.createElement` создаёт элемент. `appendChild`, `insertBefore`, `removeChild`
+  и `remove` меняют то же дерево, с которым работает Lua. Для обхода служат `parentNode`,
+  `firstChild`, `nextSibling` и `children`. Это дерево элементов. Список детей возвращается
+  снимком. Текстовых узлов и живых коллекций браузера нет.
+- `append` и `prepend` принимают элементы. Метод `insertAdjacentHTML(position, html)`
+  вставляет фрагмент в позицию `beforebegin`, `afterbegin`, `beforeend` или `afterend`.
+  Вложенные теги `<script>` при вставке не исполняются.
+- `element.lang` отражает атрибут элемента. Язык интерфейса для `navigator.language`
+  и `navigator.languages` задаёт WebView. В нём доступны `document.URL`,
+  `document.location` и `location.origin`.
+- Обработчики `click`, `input`, `change`, `focus`, `blur`, `submit` задаются атрибутами HTML,
+  свойствами вроде `onclick` или через `addEventListener` и `removeEventListener`.
+  Есть `target`, `currentTarget`, `preventDefault()`, `stopPropagation()`, `stopImmediatePropagation()`
+  и одноразовые слушатели. Всплывающие события можно принимать на документе и окне.
+  Фаза перехвата не реализована.
+- `setTimeout`, `setInterval` и их отмена, `queueMicrotask`, Promise и `async/await`.
+  До 32 таймеров на документ. `requestAnimationFrame` ставит таймер на 16 мс без
+  синхронизации с развёрткой. Время `performance.now()` берётся из часов LVGL.
+- `await fetch(url, {method: "POST", body: "text"})` принимает абсолютный URL HTTP
+  или HTTPS и текстовое тело. По умолчанию используется GET. Ответ даёт `status`,
+  `ok`, `url`, `bodyUsed`, `text()` и `json()`. Ответ 404 разрешает Promise,
+  ошибка транспорта отклоняет его. До четырёх запросов одновременно на документ.
+  Выгрузка документа отменяет таймеры и запросы.
+
+В сетевом документе `fetch("/api")` также принимает относительные адреса. Для GET и POST
+на другой источник сервер должен разрешить чтение ответа через единственный заголовок
+`Access-Control-Allow-Origin` со значением `*` или точным источником страницы.
+Запрос может дойти до сервера даже при отказе в чтении ответа. Переход с HTTPS на HTTP
+и автоматические редиректы в таком fetch отключены. Произвольные заголовки, cookies
+и предварительные запросы OPTIONS не поддерживаются. Для локальных файлов используйте
+только доверенные скрипты. Их запросы не проходят эти проверки источника.
 
 ## Как это выглядит
 

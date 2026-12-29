@@ -2,12 +2,13 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace Sim {
 
 enum class EditKey {
     Text, Left, Right, Up, Down, Home, End, Backspace, Delete,
-    Enter, Cancel, Tab, SelectAll, Copy, Cut
+    Enter, Cancel, Tab, SelectAll, Copy, Cut, Paste, Shortcut
 };
 
 struct EditInput {
@@ -28,7 +29,9 @@ struct InputBounds {
 
 // Coordinates in the firmware panel. Apply edits on the firmware stack.
 std::optional<InputBounds> keyboardInputBounds();
+void connectClipboard();
 bool hasKeyButtons();
+bool hasShortcut(std::string_view key);
 bool hasDefaultInput();
 void dismissInactiveKeyboards();
 void applyKeyboardInput(const EditInput& input);

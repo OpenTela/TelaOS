@@ -34,8 +34,8 @@ static size_t bufferLimit() {
     // Native heap queries report nominal board sizes, not a host allocation limit.
     return SIZE_MAX;
 #else
-    if (!s_buf)
-        return heap_caps_get_largest_free_block(kBufferCaps);
+    // A full heap walk under the allocator lock can trip the S3 interrupt watchdog.
+    // The allocation itself checks contiguity. On failure the boot loop halves the size.
     return s_bufSize + heap_caps_get_free_size(kBufferCaps);
 #endif
 }
@@ -225,7 +225,7 @@ void display_sleep() {
     s_asleep = true;
 }
 
-void display_wake() {
+void display_wake(uint8_t level) {
     // TODO: per-board wake sequence (re-init panel if needed)
     if (s_display && s_asleep) {
         lv_display_enable_invalidation(s_display, true);
@@ -236,7 +236,7 @@ void display_wake() {
         lv_refr_now(s_display);
     }
     s_asleep = false;
-    Device::inst().setBrightness(255);
+    Device::inst().setBrightness(level);
 }
 
 // ============================================

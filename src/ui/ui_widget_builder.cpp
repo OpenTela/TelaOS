@@ -11,6 +11,15 @@
 
 #include "lvgl.h"
 #include "core/core.h"
+#include "ui/ui_webview.h"
+#ifndef LVGL_MOCK_ENABLED
+#include "ui/ui_text_edit.h"
+#endif
+#include "ui/ui_html_form.h"
+#include "ui/ui_svg.h"
+#include "ui/ui_jpeg.h"
+#include "ui/ui_png.h"
+#include <LittleFS.h>
 #include "ui/ui_html_internal.h"
 #include "ui/xml_utils.h"
 #include "ui/css_parser.h"
@@ -33,6 +42,7 @@
 
 #include "esp_heap_caps.h"
 #if !defined(LVGL_MOCK_ENABLED)
+#include "src/draw/lv_image_decoder_private.h"
 #include "src/core/lv_obj_event_private.h"  // lv_hit_test_info_t: the point of a hit test and its answer
 #endif
 
@@ -60,9 +70,40 @@ namespace Defaults {
 
 // ============ Helpers ============
 
+P::String localPath(const P::String& root, P::String path, std::string_view file) {
+    const bool absolute = file.empty() || file.front() == '/' || file.find_first_of(":\\") != file.npos;
+    if (absolute || file.find('\0') != file.npos)
+        return {};
+    for (size_t i = 0; i < file.size();) {
+        const auto slash = file.find('/', i);
+        const auto part = file.substr(i, slash - i);
+        if (part == "..") {
+            if (path.size() <= root.size())
+                return {};
+            path.resize(path.rfind('/'));
+        } else if (!part.empty() && part != ".") {
+            path += '/';
+            path.append(part.data(), part.size());
+        }
+        if (slash == file.npos)
+            break;
+        i = slash + 1;
+    }
+    return path.size() > root.size() ? path : P::String{};
+}
+
 P::String resolve_resource_path(const P::String& src) {
-    if (src.empty()) return src;
-    
+    if (src.empty())
+        return src;
+    auto& app = g_core.app();
+    if (app.isHtmlDocument()) {
+        if (UI::WebView::remote())
+            return {};
+        const auto file = std::string_view(src).substr(0, src.find_first_of("?#"));
+        const auto& root = app.resourceRoot.empty() ? app.appPath() : app.resourceRoot;
+        return localPath(root, app.appPath(), file);
+    }
+
     // Already absolute path (starts with / or A:)
     if (src[0] == '/' || (src.length() > 1 && src[1] == ':')) {
         return src;
@@ -159,7 +200,9 @@ static void roomHitTest(lv_event_t* e) {
 void fingerRoom(lv_obj_t* o, int px, bool html) {
     lv_obj_set_ext_click_area(o, px);
 #if !defined(LVGL_MOCK_ENABLED)
-    if (!html) return;
+    // A toolbar drawn over a WebView must not take taps on links at its edge.
+    if (!html && !UI::WebView::present())
+        return;
     lv_obj_add_flag(o, LV_OBJ_FLAG_ADV_HITTEST);
     lv_obj_add_event_cb(o, roomHitTest, LV_EVENT_HIT_TEST, nullptr);
 #else
@@ -233,6 +276,7 @@ static bool stripLiteral(P::String& text) {
 }
 
 static void button_click_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     g_core.app().beginCallback();
     
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -271,7 +315,11 @@ static void button_click_handler(lv_event_t *e) {
         
         // Then handle href (navigation), unless a listener called preventDefault() (docs/DOM.md)
         if (!g_core.app().elements[idx]->href.empty() && !UI::Dom::defaultPrevented(e)) {
-            navigate(g_core.app().elements[idx]->href.c_str());
+            const auto& href = g_core.app().elements[idx]->href;
+            if (g_core.app().isHtmlDocument())
+                UI::WebView::follow(href);
+            else
+                navigate(href.c_str());
         }
     }
     
@@ -280,6 +328,7 @@ static void button_click_handler(lv_event_t *e) {
 
 // Switch event handler - UI updates directly
 static void switch_event_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     if (g_core.app().isUpdatingFromBinding()) return;
     
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -308,6 +357,7 @@ static void switch_event_handler(lv_event_t *e) {
 
 // Slider event handler - live UI updates with throttle
 static void slider_event_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     if (g_core.app().isUpdatingFromBinding()) return;
     
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -360,6 +410,7 @@ static void slider_event_handler(lv_event_t *e) {
 
 // Input (textarea) event handler — fires on every character
 static void input_event_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     if (g_core.app().isUpdatingFromBinding()) return;
     
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -387,6 +438,7 @@ static void input_event_handler(lv_event_t *e) {
 
 // Input defocus - sync Lua state and call onchange
 static void input_complete_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
     if (idx < 0 || idx >= (int)g_core.app().elements.size()) return;
     
@@ -405,15 +457,170 @@ static void input_complete_handler(lv_event_t *e) {
     }
 }
 
+#ifndef LVGL_MOCK_ENABLED
+// The keyboard belongs to the host page. Only move the document inside
+// the WebView (or the page itself for standalone HTML).
+static lv_obj_t* inputDocument(lv_obj_t* field, lv_obj_t* kb) {
+    auto* page = lv_obj_get_parent(kb);
+    for (auto* p = lv_obj_get_parent(field); p; p = lv_obj_get_parent(p)) {
+        if (p == page)
+            return g_core.app().isHtmlDocument() ? page : nullptr;
+        if (UI::WebView::isFrame(lv_obj_get_parent(p)))
+            return p;
+    }
+    return nullptr;
+}
+
+// A short document may have no scroll range. Reserve only the necessary
+// extra space while editing, without resizing the viewport or its children.
+static void editingHeight(lv_event_t* e) {
+    auto* size = static_cast<lv_point_t*>(lv_event_get_param(e));
+    const auto needed = reinterpret_cast<intptr_t>(lv_event_get_user_data(e));
+    size->y = std::max<int32_t>(size->y, needed);
+}
+
+static void revealInput(lv_obj_t* field, lv_obj_t* kb) {
+    auto* doc = inputDocument(field, kb);
+    if (!doc)
+        return;
+    // The keyboard must stay anchored while a standalone HTML page scrolls.
+    if (doc == lv_obj_get_parent(kb))
+        lv_obj_add_flag(kb, LV_OBJ_FLAG_FLOATING);
+    lv_obj_update_layout(doc);
+    lv_area_t box, keys, viewport;
+    lv_obj_get_coords(field, &box);
+    lv_obj_get_coords(kb, &keys);
+    lv_obj_get_content_coords(doc, &viewport);
+    const int32_t bottom = std::min(viewport.y2, keys.y1 - 1);
+    const int32_t delta = std::min(box.y2 - bottom + 4, box.y1 - viewport.y1);
+    if (bottom < viewport.y1 || delta <= 0)
+        return;
+    const auto target = lv_obj_get_scroll_y(doc) + delta;
+    lv_obj_remove_event_cb(doc, editingHeight);
+    if (lv_obj_get_scroll_bottom(doc) < delta) {
+        const intptr_t needed = lv_obj_get_content_height(doc) + target;
+        lv_obj_add_event_cb(doc, editingHeight, LV_EVENT_GET_SELF_SIZE, reinterpret_cast<void*>(needed));
+    }
+    lv_obj_scroll_to_y(doc, target, LV_ANIM_OFF);
+}
+
+// A pointer press focuses the field before LVGL finishes positioning its
+// cursor. Defer select-all until a short tap ends, preserving drag selections.
+static constexpr auto selectOnFocus = LV_OBJ_FLAG_WIDGET_1;
+static constexpr auto firstTap = LV_OBJ_FLAG_WIDGET_2;
+
+// Keep the start of long single-line values visible outside an edit. Setting
+// the text starts LVGL's animated scroll to the end, even on an unfocused field.
+static void showStart(lv_obj_t* field) {
+    if (lv_textarea_get_one_line(field))
+        lv_obj_scroll_to_x(field, 0, LV_ANIM_OFF);
+}
+
+static void selectValue(lv_obj_t* field) {
+    UI::TextEdit(field).selectAll();
+    // Keep the caret on the visible edge. Right then reveals the far end.
+    if (lv_textarea_get_one_line(field))
+        lv_textarea_set_cursor_pos(field, 0);
+    showStart(field);
+}
+
+static void refreshSelection(lv_event_t* event) {
+    auto* field = static_cast<lv_obj_t*>(lv_event_get_target(event));
+    for (auto* kb : g_core.app().keyboards) {
+        const bool open = !lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN);
+        if (open && lv_keyboard_get_textarea(kb) == field)
+            return;
+    }
+    showStart(field);
+}
+
+static void selectOnTap(lv_event_t* event) {
+    auto* field = static_cast<lv_obj_t*>(lv_event_get_target(event));
+    if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
+        lv_obj_remove_flag(field, firstTap);
+        lv_textarea_clear_selection(field);
+        return;
+    }
+    const bool initial = lv_obj_has_flag(field, firstTap);
+    if (initial && UI::TextEdit(field).selection().empty())
+        selectValue(field);
+    lv_obj_remove_flag(field, firstTap);
+}
+
+// LVGL's keyboard inserts at the cursor even when text is highlighted.
+// Share the hardware keyboard's replacement rules, leaving layout keys to LVGL.
+static void editSelection(lv_event_t* event) {
+    auto* kb = static_cast<lv_obj_t*>(lv_event_get_target(event));
+    auto* field = lv_keyboard_get_textarea(kb);
+    const auto button = lv_buttonmatrix_get_selected_button(kb);
+    if (!field || button == LV_BUTTONMATRIX_BUTTON_NONE)
+        return;
+    const char* text = lv_buttonmatrix_get_button_text(kb, button);
+    if (!text)
+        return;
+    const std::string_view key(text);
+    const bool enter = key == LV_SYMBOL_NEW_LINE || key == "Enter";
+    if (enter && lv_textarea_get_one_line(field)) {
+        lv_event_stop_processing(event);
+        lv_obj_send_event(kb, LV_EVENT_READY, nullptr);
+        if (lv_obj_is_valid(field))
+            lv_obj_send_event(field, LV_EVENT_READY, nullptr);
+        return;
+    }
+    UI::TextEdit edit(field);
+    const auto selection = edit.selection();
+    if (selection.empty())
+        return;
+    if (key == LV_SYMBOL_LEFT || key == LV_SYMBOL_RIGHT) {
+        lv_event_stop_processing(event);
+        lv_textarea_clear_selection(field);
+        const auto edge = key == LV_SYMBOL_LEFT ? selection.first : selection.last;
+        lv_textarea_set_cursor_pos(field, edge);
+        return;
+    }
+    if (key == LV_SYMBOL_BACKSPACE) {
+        lv_event_stop_processing(event);
+        edit.erase(selection);
+        return;
+    }
+    const bool layout = key == "ABC" || key == "abc" || key == "1#" || key == "+/-";
+    const bool control = key == LV_SYMBOL_OK || key == LV_SYMBOL_CLOSE || key == LV_SYMBOL_KEYBOARD;
+    if (layout || control)
+        return;
+    lv_event_stop_processing(event);
+    edit.insert(enter ? "\n" : text);
+}
+#endif
+
+static void hideKeyboard(lv_obj_t* kb) {
+    lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+#ifndef LVGL_MOCK_ENABLED
+    auto* field = lv_keyboard_get_textarea(kb);
+    if (field && lv_obj_has_flag(field, selectOnFocus)) {
+        lv_textarea_clear_selection(field);
+        showStart(field);
+    }
+    auto* doc = field ? inputDocument(field, kb) : nullptr;
+    if (doc && lv_obj_remove_event_cb(doc, editingHeight))
+        lv_obj_readjust_scroll(doc, LV_ANIM_OFF);
+#endif
+}
+
 static void keyboard_event_handler(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
     if (code != LV_EVENT_READY && code != LV_EVENT_CANCEL)
         return;
     lv_obj_t *kb = (lv_obj_t*)lv_event_get_target(e);
     lv_obj_t *ta = lv_keyboard_get_textarea(kb);
-    lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    hideKeyboard(kb);
     if (!ta)
         return;
+#ifndef LVGL_MOCK_ENABLED
+    // The soft keyboard does not take pointer focus. Otherwise tapping the
+    // same input again after OK or Cancel skips LV_EVENT_FOCUSED.
+    if (lv_indev_get_active_obj() == kb)
+        lv_indev_reset(lv_indev_active(), ta);
+#endif
     lv_obj_clear_state(ta, LV_STATE_FOCUSED);
     if (code != LV_EVENT_READY || !g_onclick_handler)
         return;
@@ -425,11 +632,30 @@ static void keyboard_event_handler(lv_event_t *e) {
     }
 }
 
+// The keyboard belongs to the host page. The field can disappear on
+// WebView navigation or when a script replaces a subtree.
+static void detachInput(lv_event_t* e) {
+    UI::WebView::Scope host(static_cast<UI::WebView::View*>(nullptr));
+    auto* field = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    for (auto* kb : g_core.app().keyboards) {
+        if (lv_keyboard_get_textarea(kb) == field) {
+            lv_keyboard_set_textarea(kb, nullptr);
+            lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+static void forgetKeyboard(lv_event_t* e) {
+    auto& keyboards = g_core.app().keyboards;
+    auto* kb = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    keyboards.erase(std::remove(keyboards.begin(), keyboards.end(), kb), keyboards.end());
+}
+
 static void input_defocus_handler(lv_event_t* e) {
     auto* field = static_cast<lv_obj_t*>(lv_event_get_target(e));
     for (auto* kb : g_core.app().keyboards) {
         if (lv_keyboard_get_textarea(kb) == field)
-            lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+            hideKeyboard(kb);
     }
 }
 
@@ -446,6 +672,8 @@ static lv_obj_t* inputPage(lv_obj_t* field) {
 }
 
 bool showInputKeyboard(lv_obj_t* field) {
+    if (lv_obj_has_state(field, LV_STATE_DISABLED))
+        return false;
     auto* page = inputPage(field);
     if (!page)
         return false;
@@ -462,21 +690,55 @@ bool showInputKeyboard(lv_obj_t* field) {
         if (!kb)
             return false;
         keyboards.push_back(kb);
+#ifndef LVGL_MOCK_ENABLED
+        const auto beforeKey = static_cast<lv_event_code_t>(LV_EVENT_VALUE_CHANGED | LV_EVENT_PREPROCESS);
+        lv_obj_add_event_cb(kb, editSelection, beforeKey, nullptr);
+#endif
         lv_obj_add_event_cb(kb, keyboard_event_handler, LV_EVENT_ALL, nullptr);
+        lv_obj_add_event_cb(kb, forgetKeyboard, LV_EVENT_DELETE, nullptr);
         lv_obj_set_size(kb, lv_pct(FULL_SIZE_PCT), lv_pct(KEYBOARD_HEIGHT_PCT));
         lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
         lv_obj_add_flag(kb, LV_OBJ_FLAG_GESTURE_BUBBLE);
         lv_obj_add_flag(kb, LV_OBJ_FLAG_EVENT_BUBBLE);
     }
+    const bool changed = lv_keyboard_get_textarea(kb) != field;
+#ifndef LVGL_MOCK_ENABLED
+    const bool opening = changed || lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    if (opening && lv_obj_has_flag(field, selectOnFocus)) {
+        if (lv_obj_has_state(field, LV_STATE_PRESSED))
+            lv_obj_add_flag(field, firstTap);
+        else
+            selectValue(field);
+    }
+#endif
+    if (changed)
+        hideKeyboard(kb);
     lv_keyboard_set_textarea(kb, field);
     lv_obj_clear_flag(kb, LV_OBJ_FLAG_HIDDEN);
+#ifndef LVGL_MOCK_ENABLED
+    lv_obj_move_foreground(kb);
+    revealInput(field, kb);
+#endif
     return true;
 }
 
 static void input_focus_handler(lv_event_t* e) {
     auto* field = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    if (lv_obj_has_state(field, LV_STATE_DISABLED))
+        return;
     if (!showInputKeyboard(field))
         LOG_W(Log::UI, "Cannot show keyboard for %p", field);
+}
+
+static void inputFocusAction(lv_event_t* event) {
+    auto* field = static_cast<lv_obj_t*>(lv_event_get_target(event));
+    const bool ignoreFocus = !g_onclick_handler || lv_obj_has_state(field, LV_STATE_DISABLED);
+    if (ignoreFocus)
+        return;
+    P::String action;
+    UI::Dom::getAttribute(UI::Dom::nodeOf(field), "onfocus", action);
+    if (!action.empty())
+        g_onclick_handler(action.c_str());
 }
 
 // CSS named colors: color="teal", bgcolor="navy" (same table as CSS, see css_colors.h)
@@ -732,6 +994,9 @@ void create_label(const char *astart, const char *aend, const char *content, lv_
         if (fontSize > 0) look.applyFont(fontSize);
         if (radiusVal > 0) look.applyRadius(radiusVal);
     } else {
+        // A span that produced no runs is empty. Its source is not label text.
+        if (rich && g_core.app().isHtmlDocument())
+            rendered.clear();
         // Create via Label widget — handles LVGL creation + static visuals
         Label widget = {
             .text    = rendered.c_str(),
@@ -1011,6 +1276,9 @@ void create_button(const char *astart, const char *aend, const char *content, lv
     };
     widget.create(parent);
     auto *btn = widget.handle;
+    const UI::Attrs markup({astart, static_cast<size_t>(aend - astart)});
+    if (g_core.app().isHtmlDocument() && markup.has("hidden"))
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
     if (rich) {  // HTML inside: rendered where the label would be, after the icon
         UI::CssScope inside("button", std::string_view(astart, static_cast<size_t>(aend - astart)),
                             std::string_view(flat.markup.c_str(), flat.markup.size()));  // .x b {} sees it
@@ -1040,6 +1308,24 @@ void create_button(const char *astart, const char *aend, const char *content, lv
         lv_obj_set_style_pad_bottom(btn, 1, LV_PART_MAIN);
         lv_obj_set_style_border_width(btn, 2, LV_PART_MAIN);
         lv_obj_set_style_border_opa(btn, LV_OPA_TRANSP, LV_PART_MAIN);
+        if (g_core.app().isHtmlDocument()) {
+            const bool dark = UI::Css::instance().darkScheme();
+            lv_obj_set_style_bg_color(btn, lv_color_hex(dark ? 0x6b6b6b : 0xefefef), 0);
+            lv_obj_set_style_border_color(btn, lv_color_hex(dark ? 0x858585 : 0x767676), 0);
+            lv_obj_set_style_border_opa(btn, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(btn, 1, 0);
+            lv_obj_set_style_radius(btn, 2, 0);
+            lv_obj_set_style_pad_left(btn, 7, 0);
+            lv_obj_set_style_pad_right(btn, 7, 0);
+            lv_obj_set_style_pad_top(btn, 2, 0);
+            // Ubuntu at 14 px has a 16 px line. Match the default HTML
+            // control height of 21 px without clipping the glyphs.
+            const bool text = widget.label.handle && fontSize == 0;
+            lv_obj_set_style_pad_bottom(btn, text ? 1 : 2, 0);
+            lv_obj_set_style_text_color(btn, lv_color_hex(dark ? 0xffffff : 0), 0);
+            if (widget.label.handle)
+                lv_obj_remove_local_style_prop(widget.label.handle, LV_STYLE_TEXT_COLOR, 0);
+        }
         // its text in the button's font, not in the label's own 16px: CSS sizes the button
         if (widget.label.handle && fontSize == 0) {
             lv_obj_remove_local_style_prop(widget.label.handle, LV_STYLE_TEXT_FONT, LV_PART_MAIN);
@@ -1077,9 +1363,20 @@ void create_button(const char *astart, const char *aend, const char *content, lv
     // Apply HTML default font on label, then override if font attr specified (a browser-sized
     // button's label takes the button's font: its 14px, or its CSS)
     if (widget.label.handle) {
-        if (!browser) lv_obj_set_style_text_font(widget.label.handle, UI::Font::get(), LV_PART_MAIN);
+        if (!browser)
+            widget.label.applyFont(0);
         if (fontSize > 0) {
             widget.label.applyFont(fontSize);
+        }
+        // Fit a dynamic caption to the actual font and button content width.
+        // Rich content and icon rows own their layout.
+        const bool plain = !rich && !hasIcon && !g_core.app().isHtmlDocument();
+        if (plain && getAttr(astart, aend, "overflow") == "ellipsis") {
+            auto* label = widget.label.handle;
+            const auto* font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+            lv_obj_set_size(label, lv_pct(FULL_SIZE_PCT), lv_font_get_line_height(font));
+            lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+            lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
         }
     }
     
@@ -1148,6 +1445,8 @@ void create_button(const char *astart, const char *aend, const char *content, lv
     if (!href.empty() || !onclick.empty()) {
         widget.on(LV_EVENT_CLICKED, button_click_handler, idx);
     }
+    if (g_core.app().viewport && href.empty())
+        lv_obj_add_event_cb(btn, UI::HtmlForm::activate, LV_EVENT_CLICKED, nullptr);
     
     if (!onhold.empty()) {
         widget.on(LV_EVENT_LONG_PRESSED, button_click_handler, idx);
@@ -1339,6 +1638,9 @@ void create_input(const char *astart, const char *aend, const char *content, lv_
     auto onblur = getAttr(astart, aend, "onblur");
     auto oninput = getAttr(astart, aend, "oninput");
     auto placeholder = getAttr(astart, aend, "placeholder");
+    if (contains(placeholder, '&')) {
+        placeholder = decodeEntities(placeholder, EntityContext::Attribute);
+    }
     auto bgcolorAttr = getAttr(astart, aend, "bgcolor");
     auto colorAttr = getAttr(astart, aend, "color");
     const int maxLength = getAttrInt(astart, aend, "maxlength", 0);
@@ -1373,23 +1675,40 @@ void create_input(const char *astart, const char *aend, const char *content, lv_
     };
     widget.create(parent);
     auto *ta = widget.handle;
-#ifdef TELAOS_SIM
-    // The host keyboard skips readonly inputs, including fields focused by a script.
+#ifndef LVGL_MOCK_ENABLED
+    // The touch menu and hardware keyboard use the same permission.
     if (readOnly)
         lv_obj_add_flag(ta, LV_OBJ_FLAG_USER_4);
-    else
-        lv_textarea_set_text_selection(ta, !isPassword);
+    UI::TextEdit(ta).enableSelection();
+    const bool selectable = !readOnly && !isPassword && !g_core.app().isHtmlDocument();
+    if (selectable && getAttr(astart, aend, "data-select") == "all") {
+        lv_obj_add_flag(ta, selectOnFocus);
+        if (!isMultiline)
+            lv_obj_set_scrollbar_mode(ta, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_add_event_cb(ta, selectOnTap, LV_EVENT_PRESSED, nullptr);
+        lv_obj_add_event_cb(ta, selectOnTap, LV_EVENT_SHORT_CLICKED, nullptr);
+        lv_obj_add_event_cb(ta, refreshSelection, LV_EVENT_VALUE_CHANGED, nullptr);
+    }
 #endif
     if (maxLength > 0) lv_textarea_set_max_length(ta, static_cast<uint32_t>(maxLength));
     
-    // Apply bgcolor: explicit or transparent
+    // The document's color scheme supplies the defaults before author CSS.
+    const bool document = g_core.app().isHtmlDocument();
+    if (document) {
+        const bool dark = UI::Css::instance().darkScheme();
+        lv_obj_set_style_bg_color(ta, lv_color_hex(dark ? 0x3b3b3b : 0xffffff), 0);
+        lv_obj_set_style_text_color(ta, lv_color_hex(dark ? 0xffffff : 0), 0);
+        // The LVGL theme uses a dark hint even on a dark document.
+        // Set the browser default before the author's ::placeholder rules.
+        if (dark && !placeholder.empty())
+            lv_obj_set_style_text_color(ta, lv_color_hex(0xb8b8b8), LV_PART_TEXTAREA_PLACEHOLDER);
+        lv_obj_set_style_radius(ta, 0, 0);
+    }
     if (!bgcolorAttr.empty()) {
         uint32_t bgc = parse_color(bgcolorAttr.c_str());
         lv_obj_set_style_bg_color(ta, lv_color_hex(bgc), 0);
-        lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, 0);
-    } else {
-        lv_obj_set_style_bg_opa(ta, LV_OPA_TRANSP, 0);
     }
+    lv_obj_set_style_bg_opa(ta, document || !bgcolorAttr.empty() ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     
     // Apply text color
     if (!colorAttr.empty()) {
@@ -1436,10 +1755,23 @@ void create_input(const char *astart, const char *aend, const char *content, lv_
     const bool defaultInput = !readOnly && idx >= 0 && getAttr(astart, aend, "data-keyboard") == "default";
     if (defaultInput)
         g_core.app().defaultInputs.push_back(idx);
+    if (!readOnly && idx >= 0 && !document) {
+        auto keys = getAttr(astart, aend, "data-keys");
+        if (!keys.empty())
+            g_core.app().keyButtons.push_back({idx, keys});
+    }
 #endif
     
     widget.on(LV_EVENT_VALUE_CHANGED, input_event_handler, idx);
     if (!readOnly) widget.on(LV_EVENT_FOCUSED, input_focus_handler, idx);
+    const bool focusAction = !readOnly && !document && !getAttr(astart, aend, "onfocus").empty();
+    if (focusAction)
+        widget.on(LV_EVENT_FOCUSED, inputFocusAction, idx);
+    if (g_core.app().viewport) {
+        lv_obj_add_event_cb(ta, detachInput, LV_EVENT_DELETE, nullptr);
+        if (!isMultiline)
+            lv_obj_add_event_cb(ta, UI::HtmlForm::activate, LV_EVENT_READY, nullptr);
+    }
     widget.on(LV_EVENT_DEFOCUSED, input_defocus_handler, idx);
     widget.on(LV_EVENT_DEFOCUSED, input_complete_handler, idx);
 }
@@ -1457,11 +1789,164 @@ static bool image_exists(const char* lvglPath) {
 #endif
 }
 
-// Image element - displays PNG image with optional click handler
-void create_image(const char *astart, const char *aend, lv_obj_t *parent) {
+#ifndef LVGL_MOCK_ENABLED
+// A decoded PNG larger than the LVGL cache cannot be inserted, even after eviction.
+// Keep its buffer only when it fits. Otherwise retain a reduced raster.
+struct LargePng {
+    lv_image_decoder_dsc_t session{};
+    lv_draw_buf_t* scaled = nullptr;
+    static inline size_t livePixels = 0;
+
+    static void release(lv_event_t* event) {
+        P::Ptr<LargePng> png(static_cast<LargePng*>(lv_event_get_user_data(event)));
+        auto& decoder = png->session;
+        const auto* buf = png->scaled ? png->scaled : decoder.decoded;
+        livePixels -= size_t(buf->header.w) * buf->header.h;
+        lv_image_cache_drop(buf);
+        if (png->scaled)
+            lv_draw_buf_destroy(png->scaled);
+        else
+            lv_image_decoder_close(&decoder);
+    }
+
+    bool reduce(unsigned step, const lv_draw_buf_t* original, bool rgba) {
+        const auto& header = original->header;
+        const unsigned width = (header.w + step - 1)/step;
+        const unsigned height = (header.h + step - 1)/step;
+        scaled = lv_draw_buf_create(width, height, LV_COLOR_FORMAT_ARGB8888, 0);
+        if (!scaled)
+            return false;
+        for (unsigned y = 0; y < height; ++y) {
+            const auto* row = original->data + y * step * header.stride;
+            auto* dst = scaled->data + y * scaled->header.stride;
+            for (unsigned x = 0; x < width; ++x) {
+                std::copy_n(row + 4*x*step, 4, dst + 4*x);
+                if (rgba)
+                    std::swap(dst[4*x], dst[4*x + 2]);
+            }
+        }
+        return true;
+    }
+
+    static bool prepare(lv_obj_t* img, const void* src, const lv_image_header_t& info, int32_t& w, int32_t& h) {
+        constexpr size_t limit = 256 * 1024;
+        const size_t pixels = size_t(info.w) * info.h;
+        const bool fits = pixels <= LV_CACHE_DEF_SIZE / 4;
+        if (info.cf != LV_COLOR_FORMAT_ARGB8888 || fits)
+            return true;
+        if (pixels > 3 * limit || info.w > 2048 || info.h > 2048)
+            return false;
+        // The LVGL PNG path temporarily holds scanlines and a full draw buffer.
+        // Leave headroom for the document instead of triggering LVGL's OOM assert.
+        const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+        const size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        unsigned step = 1;
+        for (; step <= 16; step *= 2) {
+            const unsigned x = (info.w + step - 1)/step, y = (info.h + step - 1)/step;
+            const bool fitsBudget = x*y <= limit && livePixels + x*y <= 2 * limit;
+            const bool oversized = (w > 0 || h > 0) && (w <= 0 || x/2 >= unsigned(w)) &&
+                                   (h <= 0 || y/2 >= unsigned(h));
+            if (fitsBudget && !oversized)
+                break;
+        }
+        if (step > 16)
+            return false;
+        const auto* image = static_cast<const lv_image_dsc_t*>(src);
+        const bool memory = lv_image_src_get_type(src) == LV_IMAGE_SRC_VARIABLE;
+        const bool raw = memory && image->header.cf == LV_COLOR_FORMAT_RAW_ALPHA;
+        const auto* data = raw && image->data_size >= 33 ? image->data : nullptr;
+        const bool rgba = step > 1 && data && data[24] == 8 && data[25] == 6 && !data[28];
+        const size_t needed = pixels * (rgba ? 8 : 10) + 32768;
+        if (largest < pixels * 4 + info.h || free < needed)
+            return false;
+        auto png = P::create<LargePng>();
+        if (!png)
+            return false;
+        lv_image_decoder_args_t args{};
+        args.no_cache = true;
+        args.stride_align = LV_DRAW_BUF_STRIDE_ALIGN != 1;
+        auto& decoder = png->session;
+        if (rgba) {
+            auto* original = UI::decodeLargeRgba(*image);
+            if (!original)
+                return false;
+            png->reduce(step, original, true);
+            lv_draw_buf_destroy(original);
+        } else {
+            const auto result = lv_image_decoder_open(&decoder, src, &args);
+            if (result != LV_RESULT_OK)
+                return false;
+            if (decoder.decoded && step > 1)
+                png->reduce(step, decoder.decoded, false);
+            if (!decoder.decoded || step > 1)
+                lv_image_decoder_close(&decoder);
+            if (step == 1 && !decoder.decoded)
+                return false;
+        }
+        if (step > 1) {
+            if (!png->scaled)
+                return false;
+            if (w <= 0 && h <= 0)
+                w = info.w;
+        }
+        const auto* buf = png->scaled ? png->scaled : decoder.decoded;
+        livePixels += size_t(buf->header.w) * buf->header.h;
+        lv_image_set_src(img, buf);
+        lv_obj_add_event_cb(img, release, LV_EVENT_DELETE, png.release());
+        return true;
+    }
+};
+
+// HTML sizes the pixels as well as the box. Keep native <image> alignment unchanged.
+bool prepareHtmlImage(lv_obj_t* img, int32_t& w, int32_t& h, int maxHeight) {
+    const auto* src = lv_image_get_src(img);
+    lv_image_header_t info{};
+    const bool decoded = src && lv_image_decoder_get_info(src, &info) == LV_RESULT_OK;
+    if (!decoded || !info.w || !info.h)
+        return false;
+    if (maxHeight > 0) {
+        const auto height = h > 0 ? h : w > 0 ? (int64_t(w) * info.h + info.w / 2) / info.w : info.h;
+        if (height > maxHeight)
+            h = maxHeight;
+    }
+    if (!LargePng::prepare(img, src, info, w, h))
+        return false;
+    if ((w <= 0 && h <= 0) || w > 4096 || h > 4096)
+        return true;
+    if (w <= 0)
+        w = std::clamp<int32_t>((h * info.w + info.h / 2) / info.h, 1, 4096);
+    if (h <= 0)
+        h = std::clamp<int32_t>((w * info.h + info.w / 2) / info.w, 1, 4096);
+    lv_obj_set_size(img, w, h);
+    const bool changed = src != lv_image_get_src(img);
+    if (w != info.w || h != info.h || changed) {
+        lv_obj_update_layout(img);
+        lv_image_set_inner_align(img, LV_IMAGE_ALIGN_STRETCH);
+    }
+    return true;
+}
+#endif
+
+static lv_obj_t* imageFile(lv_obj_t* parent, const P::String& path, int32_t& w, int32_t& h, bool jpeg, UI::Svg::ImageStyle fit) {
+    const size_t limit = jpeg ? 256 * 1024 : UI::Svg::maxDocumentBytes;
+    File file = LittleFS.open(path.c_str(), "r");
+    if (!file || file.isDirectory() || file.size() > limit)
+        return nullptr;
+    P::String bytes;
+    bytes.resize(file.size());
+    const auto count = file.readBytes(bytes.data(), bytes.size());
+    if (count != bytes.size())
+        return nullptr;
+    return jpeg ? UI::Jpeg::create(parent, bytes, w, h) : UI::Svg::document(parent, bytes, w, h, fit);
+}
+
+static void surface_touch_handler(lv_event_t* e);
+
+void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool html) {
     auto attrs = parseCommonAttrs(astart, aend);
     auto src = getAttr(astart, aend, "src");
     auto onclick = getAttr(astart, aend, "onclick");
+    const auto ontap = html ? P::String{} : getAttr(astart, aend, "ontap");
     auto align = getAttr(astart, aend, "align");
     
     int32_t x = getAttrCoordW(astart, aend, "x", 0, parent);
@@ -1477,16 +1962,46 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent) {
     // A picture that is not there shows its alt= text, as in a browser; the rest (place, size,
     // onclick, visible=) is the picture's
     lv_obj_t* img = nullptr;
-    if (const P::String alt = getAttr(astart, aend, "alt"); !alt.empty() && !image_exists(lvglPath)) {
-        Label text = {.text = alt, .color = 0xAAAAAA};
-        text.create(parent);
-        img = text.handle;
-    } else {
+    const P::String alt = getAttr(astart, aend, "alt");
+    const bool remote = html && UI::WebView::remote();
+    const auto dot = imgPath.rfind('.');
+    const auto ext = html && dot != imgPath.npos ? toLowerCopy(imgPath.substr(dot)) : P::String{};
+    const bool jpeg = ext == ".jpg" || ext == ".jpeg";
+    const bool customFile = jpeg || ext == ".svg";
+    using UI::Svg::Fit;
+    const auto fitMode = html ? getAttr(astart, aend, "fit") : P::String{};
+    const auto mode = fitMode == "cover-top" ? Fit::CoverTop : fitMode == "cover" ? Fit::Cover : Fit::Contain;
+    const int limit = html ? getAttrSize(astart, aend, "max-h") : 0;
+    const UI::Svg::ImageStyle fit{mode, limit};
+    if (limit > 0 && h > limit)
+        h = limit;
+    if (remote) {
+        img = UI::WebView::webImage(parent, src, alt, w, h, fit);
+    } else if (customFile) {
+        img = imageFile(parent, imgPath, w, h, jpeg, fit);
+    }
+    const bool fallback = remote || customFile || (!img && !alt.empty() && !image_exists(lvglPath));
+    if (!img && !fallback) {
         Image widget = { .src = lvglPath };
         widget.create(parent);
         img = widget.handle;
     }
     
+#ifndef LVGL_MOCK_ENABLED
+    // A coordinate-addressable instrument panel must draw its actual pixels
+    // at the requested size. Retain the decoded raster across display flushes.
+    const bool fitted = html || !ontap.empty();
+    const bool localImage = fitted && !remote && img && lv_obj_check_type(img, &lv_image_class);
+    if (localImage && !prepareHtmlImage(img, w, h, fit.maxHeight)) {
+        lv_obj_delete(img);
+        img = nullptr;
+    }
+#endif
+    if (!img) {
+        Label text = {.text = alt, .color = 0xAAAAAA};
+        text.create(parent);
+        img = text.handle;
+    }
     UI::Dom::element(img, "image", std::string_view(astart, static_cast<size_t>(aend - astart)));  // no CSS, still an element
 
     if (align == "center") {
@@ -1499,10 +2014,11 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent) {
         lv_obj_set_size(img, w, h);
     }
     
-    // Make clickable if onclick specified
-    if (!onclick.empty()) {
+    const bool withCoordinates = !ontap.empty() && w > 0 && h > 0;
+    if (!onclick.empty() || withCoordinates) {
         lv_obj_add_flag(img, LV_OBJ_FLAG_CLICKABLE);
-        fingerRoom(img, ClickArea::IMAGE, HtmlFlow::browserSized() || HtmlFlow::inFlow(parent));
+        if (!withCoordinates)
+            fingerRoom(img, ClickArea::IMAGE, HtmlFlow::browserSized() || HtmlFlow::inFlow(parent));
         ensureId(attrs, "_img", true);
         
         ElementDesc imd;
@@ -1514,7 +2030,15 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent) {
         applyStaticDisabled(imd.obj, attrs);
         imd.zIndex      = attrs.zIndex;
         int idx = g_core.app().addElement(imd);
-        Widget{img}.on(LV_EVENT_CLICKED, button_click_handler, idx);
+        if (withCoordinates) {
+            auto& element = g_core.app().elements[idx];
+            element->ontap = ontap;
+            element->canvasWidth = w;
+            element->canvasHeight = h;
+            Widget{img}.on(LV_EVENT_CLICKED, surface_touch_handler, idx);
+        } else {
+            Widget{img}.on(LV_EVENT_CLICKED, button_click_handler, idx);
+        }
     } else if (!attrs.id.empty() || attrs.hasDynamicVisible) {
         ensureId(attrs, "_img", false);
         ElementDesc imd2;
@@ -1528,14 +2052,13 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent) {
     }
 }
 
-// Canvas touch handler
-static void canvas_touch_handler(lv_event_t* e) {
+// Coordinate callbacks for canvas and image surfaces.
+static void surface_touch_handler(lv_event_t* e) {
     lv_obj_t* canvas = (lv_obj_t*)lv_event_get_target(e);
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
     
     if (idx < 0 || idx >= (int)g_core.app().elements.size()) return;
     auto& elem = g_core.app().elements[idx];
-    if (!elem->is_canvas) return;
     
     lv_event_code_t code = lv_event_get_code(e);
     
@@ -1551,18 +2074,12 @@ static void canvas_touch_handler(lv_event_t* e) {
     lv_point_t point;
     lv_indev_get_point(indev, &point);
     
-    // Get canvas position
-    int32_t canvas_x = lv_obj_get_x(canvas);
-    int32_t canvas_y = lv_obj_get_y(canvas);
-    
-    lv_obj_t* parent = lv_obj_get_parent(canvas);
-    if (parent) {
-        canvas_x += lv_obj_get_x(parent);
-        canvas_y += lv_obj_get_y(parent);
-    }
-    
-    int32_t local_x = point.x - canvas_x;
-    int32_t local_y = point.y - canvas_y;
+    // The pointer is in display coordinates. LVGL includes all ancestor
+    // translations, padding and scroll offsets in the object's display area.
+    lv_area_t bounds{};
+    lv_obj_get_coords(canvas, &bounds);
+    const int32_t local_x = point.x - bounds.x1;
+    const int32_t local_y = point.y - bounds.y1;
     
     // Clamp to canvas bounds
     if (local_x < 0 || local_x >= elem->canvasWidth) return;
@@ -1610,8 +2127,14 @@ void create_canvas(const char *astart, const char *aend, lv_obj_t *parent) {
     _unique_id(canvas, attrs.id.c_str());  // For testing mock
     set_pos(canvas, x, y);
     
-    // Allocate buffer in PSRAM (ARGB8888 = 4 bytes per pixel)
-    size_t buf_size = w * h * 4;
+    // ARGB8888 uses four bytes per pixel.
+    const bool validSize = w > 0 && h > 0 && size_t(w) <= SIZE_MAX / sizeof(uint32_t) / h;
+    if (!validSize) {
+        lv_obj_del(canvas);
+        return;
+    }
+    const size_t pixels = size_t(w) * h;
+    const size_t buf_size = pixels * sizeof(uint32_t);
     uint8_t *buf = (uint8_t*)heap_caps_malloc(buf_size, MALLOC_CAP_SPIRAM);
     
     if (!buf) {
@@ -1628,10 +2151,12 @@ void create_canvas(const char *astart, const char *aend, lv_obj_t *parent) {
     uint32_t fillColor = rgb_to_native(bgColorRgb);
     
     uint32_t* buf32 = (uint32_t*)buf;
-    for (int i = 0; i < w * h; i++) {
-        buf32[i] = fillColor;
-    }
+    std::fill_n(buf32, pixels, fillColor);
     
+    // LVGL borrows the pixel storage. It can outlive the element registry during teardown.
+    lv_obj_add_event_cb(canvas, [](lv_event_t* event) {
+        heap_caps_free(lv_event_get_user_data(event));
+    }, LV_EVENT_DELETE, buf);
     lv_canvas_set_buffer(canvas, buf, w, h, LV_COLOR_FORMAT_ARGB8888);
     UI::Dom::element(canvas, "canvas", std::string_view(astart, static_cast<size_t>(aend - astart)));
     
@@ -1673,10 +2198,10 @@ void create_canvas(const char *astart, const char *aend, lv_obj_t *parent) {
         lv_obj_add_flag(canvas, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(canvas, LV_OBJ_FLAG_CLICK_FOCUSABLE);
         Widget wb{canvas};
-        wb.on(LV_EVENT_PRESSED, canvas_touch_handler, idx);
-        wb.on(LV_EVENT_PRESSING, canvas_touch_handler, idx);
-        wb.on(LV_EVENT_CLICKED, canvas_touch_handler, idx);
-        wb.on(LV_EVENT_LONG_PRESSED, canvas_touch_handler, idx);
+        wb.on(LV_EVENT_PRESSED, surface_touch_handler, idx);
+        wb.on(LV_EVENT_PRESSING, surface_touch_handler, idx);
+        wb.on(LV_EVENT_CLICKED, surface_touch_handler, idx);
+        wb.on(LV_EVENT_LONG_PRESSED, surface_touch_handler, idx);
     }
 }
 
@@ -1889,6 +2414,7 @@ void create_qr(const char *astart, const char *aend, const char *content, lv_obj
 // ============ SELECT / DROPDOWN ============
 
 static void dropdown_event_handler(lv_event_t *e) {
+    UI::WebView::Scope scope(e);
     if (g_core.app().isUpdatingFromBinding()) return;
 
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -1942,10 +2468,18 @@ static SelectOptions parse_options(const char* content) {
     for (auto step = reader.next(tag); step != UI::TagReader::Step::End; step = reader.next(tag)) {
         if (step != UI::TagReader::Step::Tag || tag.name != "option") continue;
         P::String label = trimmed(reader.content(tag));
-        if (contains(label, '{')) label = render_template(label.c_str());
+        if (contains(label, '{'))
+            label = render_template(label.c_str());
+        else if (contains(label, '&'))
+            label = decodeEntities(label);
         P::String value = tag.attrs.get("value");
-        if (value.empty()) value = label;
+        const bool fallback = !g_core.app().viewport || !tag.attrs.has("value");
+        if (value.empty() && fallback)
+            value = label;
         else if (contains(value, '{')) value = render_template(value.c_str());
+        else if (contains(value, '&')) {
+            value = decodeEntities(value, EntityContext::Attribute);
+        }
 
         if (out.selected < 0 && tag.attrs.has("selected")) out.selected = static_cast<int>(out.values.size());
         out.disabled.push_back(tag.attrs.has("disabled"));
@@ -1997,6 +2531,25 @@ static void browserSelect(lv_obj_t* dd, const SelectOptions& opts) {
     lv_obj_set_size(dd, (widest * 20 + 20) / 21 + 22, 19);
 }
 
+bool selectedOptionValue(lv_obj_t* box, P::String& value) {
+    const auto selected = lv_dropdown_get_selected(box);
+    const auto found = s_dropdownChoices.find(box);
+    if (found != s_dropdownChoices.end()) {
+        const auto& disabled = found->second.disabled;
+        if (selected >= disabled.size() || disabled[selected])
+            return false;
+    }
+    for (const auto& item : g_core.app().elements) {
+        if (item->obj() != box || !item->is_dropdown)
+            continue;
+        if (selected >= item->dropdownValues.size())
+            return false;
+        value = item->dropdownValues[selected];
+        return true;
+    }
+    return false;
+}
+
 void create_select(const char *astart, const char *aend, const char *content, lv_obj_t *parent) {
     auto attrs    = parseCommonAttrs(astart, aend);
     auto bind     = getAttr(astart, aend, "bind");
@@ -2007,7 +2560,8 @@ void create_select(const char *astart, const char *aend, const char *content, lv
     int32_t w = getAttrSize(astart, aend, "w");
     int32_t h = getAttrSize(astart, aend, "h");
 
-    ensureId(attrs, "_sel", !bind.empty() || !onchange.empty());
+    const bool named = g_core.app().viewport && !getAttr(astart, aend, "name").empty();
+    ensureId(attrs, "_sel", named || !bind.empty() || !onchange.empty());
 
     SelectOptions opts = parse_options(content);
     if (opts.values.empty()) {
@@ -2020,8 +2574,11 @@ void create_select(const char *astart, const char *aend, const char *content, lv
     lv_dropdown_set_symbol(dd, select_arrow());
     // Its list opens on the screen, out of the page: in the watch's font, not the theme's 8px
     // Montserrat a child of the screen has
-    if (lv_obj_t* list = lv_dropdown_get_list(dd))
-        lv_obj_set_style_text_font(list, UI::Font::get(), LV_PART_MAIN);
+    if (lv_obj_t* list = lv_dropdown_get_list(dd)) {
+        const auto* base = lv_obj_get_style_text_font(parent, LV_PART_MAIN);
+        const auto* face = UI::Font::styled(UI::Font::get(), base);
+        lv_obj_set_style_text_font(list, face, LV_PART_MAIN);
+    }
 
     // Initial selection: the state, else <option selected>, else the first option that can be chosen
     int initIdx = opts.selected;

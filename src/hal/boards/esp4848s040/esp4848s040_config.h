@@ -3,7 +3,6 @@
  * Board Configuration — ESP32-4848S040
  *
  * Compile-time constants for this specific board.
- * Included globally via: -include hal/boards/esp4848s040/board_config.h
  *
  * Hardware:
  *   - MCU: ESP32-S3 (dual-core, 8MB PSRAM octal)
@@ -46,8 +45,13 @@
 #define PIN_LCD_SCK             48
 #define PIN_LCD_SDA             47
 
-// Backlight
-#define PIN_BACKLIGHT           38
+// Backlight. The visible minimum was measured at 500 Hz on a 480x480 panel.
+// Changing the PWM frequency changes the pulse width and requires a new measurement.
+#define PIN_BACKLIGHT               38
+#define BACKLIGHT_PWM_CHANNEL        0
+#define BACKLIGHT_PWM_HZ           500
+#define BACKLIGHT_PWM_BITS          12
+#define BACKLIGHT_MIN_DUTY_PERCENT   7
 
 // ============================================
 // RGB interface pins
@@ -112,3 +116,20 @@
 #define PIN_SD_MOSI             47
 #define PIN_SD_MISO             41
 #define PIN_SD_CS               42
+
+// Only the speaker assembly routes these pins to the NS4168. The relay
+// assembly uses the same GPIOs for three relay outputs. Never probe them.
+#ifndef TELA_AUDIO_NS4168
+#define TELA_AUDIO_NS4168 0
+#endif
+#ifndef TELA_AUDIO_RECORDER
+#define TELA_AUDIO_RECORDER 0
+#endif
+#if TELA_AUDIO_NS4168 && TELA_AUDIO_RECORDER
+#error Select exactly one audio route
+#endif
+#if TELA_AUDIO_NS4168
+#define PIN_I2S_BCLK             1
+#define PIN_I2S_WS               2
+#define PIN_I2S_DOUT            40
+#endif

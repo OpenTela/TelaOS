@@ -6,7 +6,10 @@
  * on; what does not is left out, as a value a browser cannot read is.
  */
 #include "ui/css_box.h"
+#include "core/core.h"
+#include "ui/ui_html_flow.h"
 #include "ui/css_values.h"
+#include "ui/ui_webview.h"
 
 #include <algorithm>
 #include <array>
@@ -50,10 +53,22 @@ CssColor currentColor(lv_obj_t* o) {
 // thin, medium, thick or a length, not negative
 bool lineWidth(std::string_view p, float em, int32_t& w) {
     p = trimmed(p);
-    if (equalsNoCase(p, "thin")) w = 1;
-    else if (equalsNoCase(p, "medium")) w = 3;
-    else if (equalsNoCase(p, "thick")) w = 5;
-    else return cssLength(p, em, w) && w >= 0;
+    if (equalsNoCase(p, "thin"))
+        w = 1;
+    else if (equalsNoCase(p, "medium"))
+        w = 3;
+    else if (equalsNoCase(p, "thick"))
+        w = 5;
+    else if (!g_core.app().isHtmlDocument())
+        return cssLength(p, em, w) && w >= 0;
+    else {
+        // CSS snaps a positive line down to whole device pixels, but
+        // a hairline must still occupy at least one pixel.
+        float px = 0;
+        if (!cssLengthPx(p, em, px) || !std::isfinite(px) || px < 0)
+            return false;
+        w = px > 0 ? static_cast<int32_t>(std::clamp(px, 1.f, 32767.f)) : 0;
+    }
     return true;
 }
 
@@ -88,7 +103,7 @@ bool lineShorthand(std::string_view value, float em, Line& out) {
     const P::Array<std::string_view> parts = cssParts(value);
     if (parts.empty() || parts.size() > 3) return false;
     Line l;
-    bool style = false, width = false;
+    bool style = false, width = false, color = false;
     for (std::string_view p : parts) {
         bool drawn = false;
         int32_t w = 0;
@@ -99,7 +114,10 @@ bool lineShorthand(std::string_view value, float em, Line& out) {
         } else if (!width && lineWidth(p, em, w)) {
             l.width = w;
             width = true;
-        } else if (!l.hasColor && cssColor(p, c)) {
+        } else if (!color && equalsNoCase(p, "currentcolor")) {
+            color = true;  // resolve against the final text style in applyBorder
+        } else if (!color && cssColor(p, c)) {
+            color = true;
             l.color = c;
             l.hasColor = true;
         } else {
@@ -135,6 +153,18 @@ constexpr std::array<lv_border_side_t, 4> kSideBits{LV_BORDER_SIDE_TOP, LV_BORDE
 bool sideOf(std::string_view name, std::string_view prefix, size_t& side, std::string_view& rest) {
     if (!startsNoCase(name, prefix)) return false;
     name.remove_prefix(prefix.size());
+    // Both supported text directions use horizontal writing.
+    for (const auto edge : {std::string_view("block-start"), std::string_view("block-end")}) {
+        if (name.substr(0, edge.size()) != edge)
+            continue;
+        rest = name.substr(edge.size());
+        if (!rest.empty() && rest.front() != '-')
+            return false;
+        if (!rest.empty())
+            rest.remove_prefix(1);
+        side = edge == "block-start" ? 0 : 2;
+        return true;
+    }
     for (size_t k = 0; k < kSides.size(); ++k) {
         if (name.substr(0, kSides[k].size()) != kSides[k]) continue;
         rest = name.substr(kSides[k].size());
@@ -173,11 +203,16 @@ bool borderDecl(const CssDecl& d, float em, Border& b) {
         return true;
     }
     if (name == "border-color") {
-        std::array<CssColor, 4> c{};
-        if (!fourSides(value, c, [](std::string_view p, CssColor& x) { return cssColor(p, x); })) return false;
+        std::array<Line, 4> colors{};
+        const auto read = [](std::string_view p, Line& l) {
+            l.hasColor = !equalsNoCase(p, "currentcolor");
+            return !l.hasColor || cssColor(p, l.color);
+        };
+        if (!fourSides(value, colors, read))
+            return false;
         for (size_t k = 0; k < 4; ++k) {
-            b.sides[k].color = c[k];
-            b.sides[k].hasColor = true;
+            b.sides[k].color = colors[k].color;
+            b.sides[k].hasColor = colors[k].hasColor;
         }
         return true;
     }
@@ -194,8 +229,10 @@ bool borderDecl(const CssDecl& d, float em, Border& b) {
     } else if (rest == "style") {
         if (!lineStyle(value, l.drawn)) return false;
     } else if (rest == "color") {
-        if (!cssColor(value, l.color)) return false;
-        l.hasColor = true;
+        const bool current = equalsNoCase(value, "currentcolor");
+        if (!current && !cssColor(value, l.color))
+            return false;
+        l.hasColor = !current;
     } else {
         return false;  // border-top-left-radius and the like
     }
@@ -269,13 +306,68 @@ void applyOutline(lv_obj_t* o, const Outline& out, lv_style_selector_t sel) {
 
 // ============ margin ============
 
-// A length, negative too; auto is 0 (LVGL has no auto margins: margin: 0 auto does not center)
-bool marginValue(std::string_view p, float em, int32_t& v) {
+// Block layout distributes horizontal auto margins after the width is known.
+constexpr int32_t kAuto = INT32_MIN;
+
+void horizontal(lv_obj_t* o, int32_t value, bool left) {
+    const auto flag = left ? HtmlFlow::kAutoLeft : HtmlFlow::kAutoRight;
+    if (value == kAuto)
+        lv_obj_add_flag(o, flag);
+    else
+        lv_obj_clear_flag(o, flag);
+    const int32_t px = value == kAuto ? 0 : value;
+    if (left)
+        lv_obj_set_style_margin_left(o, px, 0);
+    else
+        lv_obj_set_style_margin_right(o, px, 0);
+}
+
+int32_t vertical(int32_t value) { return value == kAuto ? 0 : value; }
+struct MarginValue {
+    int32_t px = 0;
+    int32_t percent = 0;  // thousandths of one percent
+};
+
+#ifndef LVGL_MOCK_ENABLED
+lv_style_prop_t marginRules[4] = {};
+#endif
+
+bool marginValue(std::string_view p, float em, MarginValue& v, bool body) {
     if (equalsNoCase(trimmed(p), "auto")) {
-        v = 0;
+        v.px = kAuto;
         return true;
     }
-    return cssLength(p, em, v);
+    if (body)
+        return cssCoord(p, em, WebView::width(), v.px);
+    float percent = 0;
+    if (!cssPercent(p, percent))
+        return cssLength(p, em, v.px);
+    v.percent = std::lround(std::clamp(percent, -10000.f, 10000.f) * 1000.f);
+    return true;
+}
+
+void setMargin(lv_obj_t* o, int side, MarginValue value) {
+#ifndef LVGL_MOCK_ENABLED
+    // Keep percentages separate from the used margins written by collapse().
+    auto& prop = marginRules[side];
+    if (value.percent && prop == LV_STYLE_PROP_INV)
+        prop = lv_style_register_prop(LV_STYLE_PROP_FLAG_LAYOUT_UPDATE);
+    if (prop != LV_STYLE_PROP_INV) {
+        if (value.percent) {
+            lv_style_value_t v{};
+            v.num = value.percent;
+            lv_obj_set_local_style_prop(o, prop, v, LV_PART_MAIN);
+        } else {
+            lv_obj_remove_local_style_prop(o, prop, LV_PART_MAIN);
+        }
+    }
+#endif
+    if (side == 0)
+        lv_obj_set_style_margin_top(o, vertical(value.px), 0);
+    else if (side == 2)
+        lv_obj_set_style_margin_bottom(o, vertical(value.px), 0);
+    else
+        horizontal(o, value.px, side == 3);
 }
 
 // ============ box-shadow ============
@@ -334,7 +426,16 @@ void applyShadow(lv_obj_t* o, const Shadow& s, lv_style_selector_t sel) {
         return;
     }
     const CssColor c = s.hasColor ? s.color : currentColor(o);
-    lv_obj_set_style_shadow_width(o, std::max<int32_t>(1, s.blur), sel);  // LVGL draws nothing at 0
+    // Two box filters of half the LVGL width give sigma = width / sqrt(24).
+    // CSS requests sigma = blur / 2. Bound the extra corner scratch space
+    // (two bytes per pixel) on small devices.
+    int32_t width = std::max<int32_t>(1, s.blur);
+    if (g_core.app().isHtmlDocument()) {
+        constexpr int maxBlurWidth = 128;
+        const int radius = std::clamp(s.blur, 0, maxBlurWidth);
+        width = std::clamp((radius * 245 + 50) / 100, 1, maxBlurWidth);
+    }
+    lv_obj_set_style_shadow_width(o, width, sel);
     lv_obj_set_style_shadow_offset_x(o, s.x, sel);
     lv_obj_set_style_shadow_offset_y(o, s.y, sel);
     lv_obj_set_style_shadow_spread(o, s.spread, sel);
@@ -450,7 +551,22 @@ void applyOverflow(lv_obj_t* o, Flow x, Flow y) {
     letOverflow(o, x == Flow::Visible && y == Flow::Visible);
 }
 
-void overflowRoom(lv_event_t* e) { lv_event_set_ext_draw_size(e, kOverflowRoom); }
+void overflowRoom(lv_event_t* e) {
+    int32_t room = kOverflowRoom;
+#ifndef LVGL_MOCK_ENABLED
+    // A negative side margin can put the first glyph outside the parent's
+    // normal draw area. Hidden overflow never installs this callback.
+    auto* box = lv_event_get_current_target_obj(e);
+    const auto count = lv_obj_get_child_count(box);
+    for (uint32_t i = 0; i < count; ++i) {
+        auto* child = lv_obj_get_child(box, i);
+        const int32_t before = lv_obj_get_style_margin_left(child, 0);
+        const int32_t after = lv_obj_get_style_margin_right(child, 0);
+        room = std::max(room, -std::min(before, after));
+    }
+#endif
+    lv_event_set_ext_draw_size(e, room);
+}
 
 }  // namespace
 
@@ -466,7 +582,23 @@ void letOverflow(lv_obj_t* o, bool visible) {
     lv_obj_refresh_ext_draw_size(o);
 }
 
-void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t state) {
+bool cssMarginPx(lv_obj_t* o, int side, int32_t width, int32_t& result) {
+#ifndef LVGL_MOCK_ENABLED
+    const auto prop = marginRules[side];
+    if (prop != LV_STYLE_PROP_INV) {
+        lv_style_value_t v{};
+        const auto status = lv_obj_get_local_style_prop(o, prop, &v, LV_PART_MAIN);
+        if (status == LV_STYLE_RES_FOUND) {
+            const float px = static_cast<float>(v.num) * width / 100000.f;
+            result = std::lround(std::clamp(px, -32767.f, 32767.f));
+            return true;
+        }
+    }
+#endif
+    return false;
+}
+
+void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t state, bool tableCell, bool body) {
     if (!o) return;
     const bool base = state == 0;
     const lv_style_selector_t sel = LV_PART_MAIN | state;
@@ -476,42 +608,56 @@ void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t
     bool hasShadow = false;
     bool hasGradient = false;
     Gradient gradient;
+    CssColor under{0, 0};
     bool flowSet = false;
     Flow fx = Flow::Visible, fy = Flow::Visible;
     for (const CssDecl& d : decls) {
         const std::string_view name = d.name, value = d.value;
-        int32_t v = 0;
         if (startsNoCase(name, "border")) {
             if (borderDecl(d, em, border)) border.any = true;
         } else if (startsNoCase(name, "outline")) {
             if (outlineDecl(d, em, outline)) outline.any = true;
         } else if (!base && (startsNoCase(name, "margin") || startsNoCase(name, "overflow"))) {
             continue;  // where the element sits and what it shows: the element itself, not a state
+        } else if (tableCell && startsNoCase(name, "margin")) {
+            continue;  // border-spacing separates table cells
         } else if (name == "margin") {
-            std::array<int32_t, 4> m{};
-            if (fourSides(value, m, [em](std::string_view p, int32_t& x) { return marginValue(p, em, x); })) {
-                lv_obj_set_style_margin_top(o, m[0], 0);
-                lv_obj_set_style_margin_right(o, m[1], 0);
-                lv_obj_set_style_margin_bottom(o, m[2], 0);
-                lv_obj_set_style_margin_left(o, m[3], 0);
+            std::array<MarginValue, 4> m{};
+            const auto length = [em, body](std::string_view p, MarginValue& x) { return marginValue(p, em, x, body); };
+            if (fourSides(value, m, length)) {
+                for (int side = 0; side < 4; ++side)
+                    setMargin(o, side, m[side]);
             }
-        } else if (name == "margin-top") {
-            if (marginValue(value, em, v)) lv_obj_set_style_margin_top(o, v, 0);
-        } else if (name == "margin-right") {
-            if (marginValue(value, em, v)) lv_obj_set_style_margin_right(o, v, 0);
-        } else if (name == "margin-bottom") {
-            if (marginValue(value, em, v)) lv_obj_set_style_margin_bottom(o, v, 0);
-        } else if (name == "margin-left") {
-            if (marginValue(value, em, v)) lv_obj_set_style_margin_left(o, v, 0);
+        } else if (name == "margin-inline-start" || name == "margin-inline-end") {
+            MarginValue margin;
+            const bool rtl = lv_obj_get_style_base_dir(o, 0) == LV_BASE_DIR_RTL;
+            const bool left = (name == "margin-inline-start") != rtl;
+            if (marginValue(value, em, margin, body))
+                setMargin(o, left ? 3 : 1, margin);
+        } else if (startsNoCase(name, "margin-")) {
+            for (int side = 0; side < 4; ++side) {
+                if (name.substr(7) != kSides[side])
+                    continue;
+                MarginValue margin;
+                if (marginValue(value, em, margin, body))
+                    setMargin(o, side, margin);
+            }
         } else if (name == "box-shadow") {
             if (shadowValue(value, em, shadow)) hasShadow = true;
+        } else if (name == "background-color") {
+            cssColor(value, under);
         } else if (name == "background" || name == "background-image") {
-            // the later of the two decides: background without a gradient resets the image too
+            // Keep the first supported gradient even above an unavailable URL.
             hasGradient = false;
-            for (std::string_view p : cssParts(value)) {
-                if (linearGradient(p, gradient)) {
-                    hasGradient = true;
-                    break;
+            const bool shorthand = name == "background";
+            if (shorthand)
+                under = {0, 0};
+            for (auto layer : cssList(value)) {
+                for (auto part : cssParts(layer)) {
+                    if (!hasGradient && linearGradient(part, gradient))
+                        hasGradient = true;
+                    else if (shorthand)
+                        cssColor(part, under);
                 }
             }
         } else if (name == "overflow") {
@@ -532,7 +678,22 @@ void applyCssBox(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t
     if (border.any) applyBorder(o, border, sel);
     if (outline.any) applyOutline(o, outline, sel);
     if (hasShadow) applyShadow(o, shadow, sel);
-    if (hasGradient) applyGradient(o, gradient, sel);
+    if (hasGradient) {
+        // LVGL uses the same slot for the solid fill and the first gradient
+        // stop. Flatten transparent stops onto the element's own opaque fill.
+        if (under.alpha == 255) {
+            for (auto* stop : {&gradient.from, &gradient.to}) {
+                uint32_t rgb = 0;
+                for (unsigned shift = 0; shift < 24; shift += 8) {
+                    const unsigned fg = (stop->rgb >> shift) & 255;
+                    const unsigned bg = (under.rgb >> shift) & 255;
+                    rgb |= ((fg * stop->alpha + bg * (255 - stop->alpha) + 127) / 255) << shift;
+                }
+                *stop = {rgb, 255};
+            }
+        }
+        applyGradient(o, gradient, sel);
+    }
     if (flowSet && base) applyOverflow(o, fx, fy);
 }
 
@@ -565,7 +726,21 @@ bool angleValue(std::string_view v, float& deg) {
 }
 
 // translate(): a length, or a percentage of the element's own size (LVGL takes lv_pct() for that)
-bool shiftValue(std::string_view v, float em, int32_t& px) {
+bool shiftValue(std::string_view v, float em, int32_t& px, int32_t size = 0) {
+    // Sliding panels often move their full width plus the shadow.
+    const bool calc = v.substr(0, 5) == "calc(" && v.back() == ')' && size > 0 &&
+                      size != LV_SIZE_CONTENT && !LV_COORD_IS_PCT(size);
+    if (calc) {
+        const auto parts = cssParts(v.substr(5, v.size() - 6));
+        int32_t left = 0, right = 0;
+        const bool pair = parts.size() == 3 && (parts[1] == "+" || parts[1] == "-") &&
+                          cssCoord(parts[0], em, size, left) && cssCoord(parts[2], em, size, right);
+        if (!pair)
+            return false;
+        const int64_t total = parts[1] == "+" ? int64_t(left) + right : int64_t(left) - right;
+        px = std::clamp<int64_t>(total, LV_COORD_MIN, LV_COORD_MAX);
+        return true;
+    }
     float p = 0;
     if (cssPercent(v, p)) {
         px = lv_pct(static_cast<int32_t>(std::lround(p)));
@@ -587,7 +762,7 @@ bool scaleValue(std::string_view v, float& s) {
 
 // transform: translate(10px, 5px) scale(1.2) rotate(45deg), none. LVGL applies a translation, a
 // scale and a rotation, in that order, whatever the order in CSS; skew(), matrix() and 3D are out.
-bool transformValue(std::string_view value, float em, Transform& t) {
+bool transformValue(lv_obj_t* o, std::string_view value, float em, Transform& t) {
     value = trimmed(value);
     Transform out;
     out.given = true;
@@ -609,10 +784,14 @@ bool transformValue(std::string_view value, float em, Transform& t) {
             if (!shiftValue(args[0], em, out.x) || (n == 2 && !shiftValue(args[1], em, out.y))) return false;
             out.translate = true;
         } else if (equalsNoCase(name, "translatex") && n == 1) {
-            if (!shiftValue(args[0], em, out.x)) return false;
+            const bool valid = shiftValue(args[0], em, out.x, o ? lv_obj_get_style_width(o, 0) : 0);
+            if (!valid)
+                return false;
             out.translate = true;
         } else if (equalsNoCase(name, "translatey") && n == 1) {
-            if (!shiftValue(args[0], em, out.y)) return false;
+            const bool valid = shiftValue(args[0], em, out.y, o ? lv_obj_get_style_height(o, 0) : 0);
+            if (!valid)
+                return false;
             out.translate = true;
         } else if (equalsNoCase(name, "scale") && (n == 1 || n == 2)) {
             if (!scaleValue(args[0], a) || (n == 2 && !scaleValue(args[1], b))) return false;
@@ -783,11 +962,17 @@ const lv_style_transition_dsc_t* pooled(const Transition& t) {
 
 }  // namespace
 
+bool cssSupportsTransform(std::string_view value) {
+    Transform transform;
+    return transformValue(nullptr, value, 16, transform);
+}
+
 void applyCssTransform(lv_obj_t* o, const P::Array<CssDecl>& decls, float em, uint16_t state) {
     if (!o) return;
     Transform t;
     for (const CssDecl& d : decls) {
-        if (d.name == "transform") transformValue(d.value, em, t);
+        if (d.name == "transform")
+            transformValue(o, d.value, em, t);
     }
     if (!t.given) return;
     const lv_style_selector_t sel = LV_PART_MAIN | state;

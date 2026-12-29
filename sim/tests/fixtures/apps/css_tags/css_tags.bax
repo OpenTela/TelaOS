@@ -2,7 +2,8 @@
   <!--
     Test fixture for CSS in TelaOS (docs/CSS.md): selectors and cascade; values (page "values");
     the box (page "box"); layout (page "layout"); text (page "text"); states (page "states");
-    structure and screen (page "structure"); :not(), :is(), ::placeholder (page "pseudo").
+    structure and screen (page "structure"); :not(), :is(), ::placeholder (page "pseudo");
+    content and border dimensions (page "sizing"); flow ("vertical", "tables", "standalone", "columns", "lines", "runs").
     Flashed by the simulator with --extra-data; driven by tests/tela_css.sim.
     Each line says which rule colors it; a line in white did not get its rule.
   -->
@@ -27,6 +28,13 @@
     .accent { color: var(--accent); }
     .fallback { color: var(--none, #81C784); }
     .pad { padding: 4px 24px; background: #333333; }
+    .outer { box-sizing: border-box; }
+    .spacedRows { border-spacing: 4px 6px; }
+    .wideTable { width: 206px; }
+    .bigLines { line-height: 1.5; }
+    .fixedLines { line-height: 24px; }
+    .inlineCell { display: inline-block; }
+    .columnOnly { flex-direction: column; }
     .tint { background: #4FC3F780; }
     .wide { width: 50vw; background: #333333; }
     .gap { gap: 8px 24px; }
@@ -183,5 +191,181 @@
       <p><a href="/main">Back</a></p>
     </page>
 
+    <page id="sizing">
+      <section>
+        <div id="contentBox" style="width: 100px; height: 30px; padding: 3px 5px; border: 2px solid red">Content</div>
+        <div id="borderBox" style="padding: 3px 5px; border: 2px solid red; width: 100px; height: 30px; box-sizing: border-box">Border</div>
+        <div id="limitedBox" style="width: 140px; max-width: 100px; height: 10px; min-height: 20px; border-bottom: 3px solid red; padding: 1px 2px 3px 4px">Limits</div>
+        <button id="nativeBtn" style="width: 100px; padding: 5px; border: 2px solid red"></button>
+        <button id="contentBtn" style="box-sizing: content-box; width: 100px; padding: 5px; border: 2px solid red"></button>
+      </section>
+      <div id="openBox"><ol style="margin: 4px; height: 40px; border: 4px solid red"><li>Open</li></ol></div>
+      <div id="clipBox" style="overflow: hidden"><ol style="margin: 4px; height: 40px; border: 4px solid red"><li>Clipped</li></ol></div>
+      <button id="sizingToggle" onclick="toggleSizing">Toggle sizing</button>
+      <div id="stackBox" style="flex-direction: row">
+        <p style="width: 80px; height: 20px; margin: 0">Stack</p>
+        <p style="width: 80px; height: 20px; margin: 0">Below</p>
+      </div>
+      <div id="flexBox" style="display: flex; gap: 8px">
+        <p style="width: 80px; height: 20px; margin: 0">Row</p>
+        <p id="nextBox" style="width: 80px; height: 20px; margin: 0">Beside</p>
+      </div>
+      <div id="legacyBox" x="0" y="350" style="width: 100px; height: 30px; padding: 5px">BAX</div>
+    </page>
+
+    <page id="vertical">
+      <hr id="rule">
+      <blockquote id="quote"><div>After the rule</div></blockquote>
+      <p id="richHeight" style="height: 64px; margin: 0">Formatted <b>text</b></p>
+      <p id="afterRich" style="margin: 0">After text</p>
+      <ul><li><div>Outer list<ol id="nestedList"><li>Inner list</li></ol></div></li></ul>
+      <button id="replaceText" onclick="replaceRich">Replace text</button>
+      <section id="plainStack" style="gap: 8px; flex-direction: row">
+        <p style="width: 80px; height: 20px; margin: 0">First</p>
+        <p style="width: 80px; height: 20px; margin: 0">Second</p>
+      </section>
+    </page>
+
+    <page id="tables">
+      <section>
+        <table id="cities">
+          <tr id="firstRow"><th>City</th><th>Time</th></tr>
+          <tr id="secondRow"><td>Paris</td><td>12</td></tr>
+        </table>
+        <p id="afterTable" style="margin: 0">After table</p>
+        <table id="tight" cellspacing="0"><tr><td>One</td></tr></table>
+        <table id="padded" style="padding: 3px; border-spacing: 4px 6px">
+          <tr><td style="padding: 0">Two</td></tr>
+        </table>
+        <button id="gapToggle" onclick="toggleGap">Spacing</button>
+        <table id="smallTable" style="font-size: 12px; gap: 8px">
+          <tr><td>Small</td></tr>
+          <tr><td>Text</td></tr>
+        </table>
+      </section>
+      <table id="telaGrid" x="0" y="350" w="180" cellspacing="3">
+        <tr><td>One</td></tr><tr><td>Two</td></tr>
+      </table>
+    </page>
+
+    <page id="standalone">
+      <table id="single"><tr><td>Table only</td></tr></table>
+      <table id="mixed"><tr><td>A</TD><td>B</td><td>ok</table>
+      <table id="grid" w="180" cellspacing="3"><tr><td>A</td></tr><tr><td>B</td></tr></table>
+    </page>
+
+    <page id="columns">
+      <table id="autoTable">
+        <tr><td id="short">I</td><td id="wideCell">BBBB</td></tr>
+        <tr><td id="change">WWW</td><td id="last">x</td></tr>
+        <tr><td id="both" colspan="2">Hi</td></tr>
+        <tr><td id="alone">I</td></tr>
+      </table>
+      <table id="explicit" class="wideTable">
+        <tr><td id="quarter" style="width: 25%">A</td><td id="rest">B</td></tr>
+      </table>
+      <section style="width: 72px">
+        <table id="wrapTable"><tr><td>hello hello</td></tr></table>
+      </section>
+      <table id="spanning">
+        <tr><td colspan="2" id="heading">Long heading</td></tr>
+        <tr><td>A</td><td>B</td></tr>
+      </table>
+      <table id="minTable" style="min-width: 100px">
+        <tr><td id="minCell">I</td></tr>
+      </table>
+      <table id="maxTable" style="max-width: 72px">
+        <tr><td>hello hello</td></tr>
+      </table>
+      <table id="asBlock" style="display: block">
+        <tr><td id="autoCell">I</td></tr>
+      </table>
+      <button id="widen" onclick="widen">Widen</button>
+      <button id="shrink" onclick="shrink">Shrink</button>
+      <button id="cssWidth" onclick="cssWidth">Width</button>
+    </page>
+
+    <page id="lines">
+      <section id="lineGroup" class="bigLines">
+        <p id="oneLine" style="margin: 0">One line</p>
+        <p id="twoLines" style="margin: 0; width: 64px">hello hello</p>
+        <p id="richLines" style="margin: 0; padding: 3px"><b>First</b><br>Second</p>
+        <p id="largeLine" style="margin: 0; font-size: 24px">Larger text</p>
+        <p id="normalLine" style="margin: 0; line-height: normal">Normal</p>
+        <p id="linksLine" style="margin: 0"><a href="#oneLine">One</a> <a href="#twoLines">Two</a></p>
+        <p id="explicitLine" style="height: 32px; margin: 0">Fixed height</p>
+      </section>
+      <p id="compact" style="margin: 0; line-height: 1">Compact</p>
+      <section style="line-height: 150%">
+        <p id="inheritedPx" style="margin: 0; font-size: 24px">Inherited percent</p>
+      </section>
+      <table id="rowTable">
+        <tr id="lineRow"><td class="fixedLines" id="rowText">hello</td><td id="rowPeer">A</td></tr>
+        <tr id="tallRow"><td style="height: 32px; margin: 8px">Tall</td><td id="tallPeer">B</td></tr>
+      </table>
+      <p style="margin: 0" id="noBreak">a&nbsp;b &#160; c</p>
+      <ul style="margin: 0; line-height: 1"><li id="tightItem">Item</li></ul>
+      <section style="width: 20px"><table id="joined"><tr><td>a&nbsp;b</td></tr></table></section>
+      <button id="switchLines" onclick="switchLines">Spacing</button>
+      <button id="switchCell" onclick="switchCell">Cell</button>
+    </page>
+
+    <page id="runs">
+      <table>
+        <tr id="mixedRow">
+          <td style="height: 64px">Tall</td>
+          <td id="ordinaryCell">Peer</td>
+          <td id="shortCell" class="inlineCell" style="padding: 0">Inline</td>
+        </tr>
+      </table>
+      <p id="raised">Text <sup>up <sup>again</sup></sup></p>
+      <p id="lowered">Text <sub>down <sub>again</sub></sub></p>
+      <ul>
+        <li id="splitItem" style="line-height: 24px; font-size: 32px">Before<i style="display: block">In <b style="line-height: 1">bold</b></i>After</li>
+        <li id="columnItem" class="columnOnly">One <span style="line-height: 1.5">two</span> three</li>
+      </ul>
+      <p id="columnText" class="columnOnly">One <b style="line-height: 1">two</b> three</p>
+      <p id="smallText" style="font-size: 12px">Text <b style="line-height: 1.5">with <sub>subscript</sub></b></p>
+      <p id="fractional" style="margin: 0">A<sup style="font-size: 16px">1</sup><br>B<sup style="font-size: 16px">2</sup><br>C<sup style="font-size: 16px">3</sup></p>
+      <button id="switchDisplay" onclick="switchDisplay">Display</button>
+    </page>
   </ui>
+  <script language="lua">
+function toggleSizing()
+  local box = document.getElementById("contentBox")
+  box.classList:toggle("outer")
+end
+
+function replaceRich()
+  document.getElementById("richHeight").textContent = "Changed"
+end
+
+function toggleGap()
+  document.getElementById("cities").classList:toggle("spacedRows")
+end
+
+function widen()
+  document.getElementById("change").textContent = "WWWWWW"
+end
+
+function shrink()
+  document.getElementById("change").textContent = "I"
+end
+
+function cssWidth()
+  document.getElementById("autoTable").classList:toggle("wideTable")
+end
+
+function switchLines()
+  document.getElementById("lineGroup").classList:toggle("bigLines")
+end
+
+function switchCell()
+  document.getElementById("rowText").classList:toggle("fixedLines")
+end
+
+function switchDisplay()
+  document.getElementById("shortCell").classList:toggle("inlineCell")
+end
+  </script>
 </app>

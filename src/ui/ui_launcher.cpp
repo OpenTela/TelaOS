@@ -6,6 +6,7 @@
 #include "ui/ui_page_indicator.h"
 #include "core/core.h"
 #include "ui/ui_shade.h"
+#include "core/system_clock.h"
 #include "core/sys_paths.h"
 #include "widgets/widget_common.h"
 #include "hal/display_hal.h"
@@ -17,6 +18,7 @@
 #include <LittleFS.h>
 #include <Arduino.h>
 #include <cstring>
+#include <algorithm>
 #include <cctype>
 #include <ctime>
 #include <string_view>
@@ -32,9 +34,8 @@ namespace UI {
 // Time helpers
 // ============================================
 
-// Time is "synced" if system clock is past 2024-01-01
 static bool isTimeSynced() {
-    return time(nullptr) > 1704067200;  // 2024-01-01 00:00:00 UTC
+    return SystemClock::instance().valid();
 }
 
 static struct tm* getLocalNow() {
@@ -51,8 +52,7 @@ static const char* s_monthGenitive[] = { "января", "февраля", "ма
 const char* Launcher::getTimeStr() {
     static char buf[16];
     if (isTimeSynced()) {
-        struct tm* t = getLocalNow();
-        snprintf(buf, sizeof(buf), "%02d:%02d", t->tm_hour, t->tm_min);
+        SystemClock::instance().format(buf);
     } else {
         // Fallback: uptime counter
         if (!m_timeInitialized) {
@@ -94,42 +94,41 @@ const char* Launcher::getDateLower() {
 }
 
 // ============================================
-// Title truncation (UTF-8 aware)
-// ============================================
+// Fit each resource into the same box, regardless of the PNG or embedded size.
+// A 64 px source on a 240 px panel must leave space for the label.
+static void fitIcon(lv_obj_t* icon, int side) {
+#ifndef LVGL_MOCK_ENABLED
+    const auto* src = lv_image_get_src(icon);
+    lv_image_header_t info{};
+    const bool known = src && lv_image_decoder_get_info(src, &info) == LV_RESULT_OK;
+    if (!known || side < 1)
+        return;
+    if (!info.w || !info.h)
+        return;
+    const int longest = std::max(int(info.w), int(info.h));
+    if (longest == side)
+        return;
+    const int width = std::max(1, int(info.w) * side / longest);
+    const int height = std::max(1, int(info.h) * side / longest);
+    lv_obj_set_size(icon, width, height);
+    lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_STRETCH);
+    lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, (side - height) / 2);
+#endif
+}
 
-P::String Launcher::truncateTitle(const P::String& title, size_t maxChars) {
-    if (title.empty()) return title;
-    
-    size_t charCount = 0;
-    size_t bytePos = 0;
-    
-    while (bytePos < title.size() && charCount < maxChars) {
-        uint8_t c = (uint8_t)title[bytePos];
-        if ((c & 0x80) == 0) bytePos += 1;
-        else if ((c & 0xE0) == 0xC0) bytePos += 2;
-        else if ((c & 0xF0) == 0xE0) bytePos += 3;
-        else if ((c & 0xF8) == 0xF0) bytePos += 4;
-        else bytePos += 1;
-        charCount++;
+static const lv_font_t* titleFont(const P::String& text, int width) {
+    const int preferred = LAUNCHER_SHOW_COMPACT_CLOCK ? 16 : 14;
+#ifndef LVGL_MOCK_ENABLED
+    for (int size = preferred; size >= 12; size -= 2) {
+        const auto* font = Font::get(size);
+        const int length = lv_text_get_width(text.c_str(), text.size(), font, 0);
+        if (length <= width - 4)
+            return font;
     }
-    
-    if (bytePos >= title.size()) return title;
-    
-    charCount = 0;
-    bytePos = 0;
-    size_t targetChars = (maxChars > 2) ? (maxChars - 2) : 1;
-    
-    while (bytePos < title.size() && charCount < targetChars) {
-        uint8_t c = (uint8_t)title[bytePos];
-        if ((c & 0x80) == 0) bytePos += 1;
-        else if ((c & 0xE0) == 0xC0) bytePos += 2;
-        else if ((c & 0xF0) == 0xE0) bytePos += 3;
-        else if ((c & 0xF8) == 0xF0) bytePos += 4;
-        else bytePos += 1;
-        charCount++;
-    }
-    
-    return P::String(title.c_str(), bytePos) + "..";
+    return Font::get(12);
+#else
+    return Font::get(preferred);
+#endif
 }
 
 // ============================================
@@ -249,13 +248,20 @@ lv_obj_t* Launcher::loadIcon(lv_obj_t* cell, const LauncherAppInfo& app, size_t 
     }
 #endif
     
-    // 7. Letter fallback
-    lv_obj_t* letter = lv_label_create(cell);
-    char txt[2] = {(char)toupper(app.title[0]), 0};
-    lv_label_set_text(letter, txt);
+    // The fallback initial shares the image area, including multibyte titles.
+    size_t bytes = 1;
+    while (bytes < app.title.size() && (app.title[bytes] & 0xc0) == 0x80)
+        ++bytes;
+    auto initial = app.title.substr(0, bytes);
+    if (!initial.empty() && bytes == 1)
+        initial[0] = char(std::toupper(static_cast<unsigned char>(initial[0])));
+    auto* letter = lv_label_create(cell);
+    lv_label_set_text(letter, initial.c_str());
     lv_obj_set_style_text_color(letter, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(letter, Font::get(48), 0);
-    lv_obj_align(letter, LV_ALIGN_TOP_MID, 0, LAUNCHER_LETTER_TOP_OFFSET);
+    const auto* font = Font::get(LAUNCHER_SHOW_COMPACT_CLOCK ? 48 : 36);
+    const int top = std::max(0, (int(LAUNCHER_LABEL_TOP_OFFSET) - lv_font_get_line_height(font)) / 2);
+    lv_obj_set_style_text_font(letter, font, 0);
+    lv_obj_align(letter, LV_ALIGN_TOP_MID, 0, top);
     return nullptr;  // Letter is not an icon widget
 }
 
@@ -392,18 +398,37 @@ static void setText(lv_obj_t* lbl, const char* text) {
     if (lbl && std::string_view(lv_label_get_text(lbl)) != text) lv_label_set_text(lbl, text);
 }
 
+static void styleClock(lv_obj_t* label, bool large) {
+    const bool amPm = SystemClock::instance().twelveHour();
+    const int big = amPm ? 48 : 72;
+    const int compact = amPm ? 22 : 32;
+    const auto* font = Font::get(large ? big : compact);
+    lv_obj_set_style_text_font(label, font, 0);
+    if (large) {
+        const int center = (int(DATE_TOP_OFFSET) - lv_font_get_line_height(font)) / 2;
+        const int top = LAUNCHER_SHOW_COMPACT_CLOCK ? int(CLOCK_TOP_OFFSET) : std::max(center, 0);
+        lv_obj_align(label, LV_ALIGN_TOP_MID, 0, top);
+    } else {
+        lv_obj_set_pos(label, SCALED(amPm ? 112 : 130), SCALED_H(22));
+    }
+}
+
 void Launcher::updateClocks() {
     const char* timeStr = getTimeStr();
-    for (auto* lbl : m_clockLabels) setText(lbl, timeStr);
-    
-    // Update date labels once per minute (or when time just synced)
-    static int lastMin = -1;
-    struct tm* t = isTimeSynced() ? getLocalNow() : nullptr;
-    int curMin = t ? t->tm_min : -1;
-    
-    if (curMin != lastMin) {
-        lastMin = curMin;
-        
+    const bool amPm = SystemClock::instance().twelveHour();
+    for (auto* lbl : m_clockLabels) {
+        if (amPm != m_twelveHour)
+            styleClock(lbl, lbl == m_clockLabels.front());
+        setText(lbl, timeStr);
+    }
+    m_twelveHour = amPm;
+
+    // A timezone change can cross midnight without changing the minute.
+    static int lastDay = -1;
+    const auto date = SystemClock::instance().local();
+    const int day = date.tm_year * 366 + date.tm_yday;
+    if (day != lastDay) {
+        lastDay = day;
         // Big date: "Понедельник, 24 Фев"
         char bigDateBuf[64];
         snprintf(bigDateBuf, sizeof(bigDateBuf), "%s, %d %s", getDayName(), getDay(), getMonthShort());
@@ -427,8 +452,8 @@ void Launcher::createBigClock(lv_obj_t* page) {
     lv_obj_t* bigTime = lv_label_create(page);
     lv_label_set_text(bigTime, getTimeStr());
     lv_obj_set_style_text_color(bigTime, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(bigTime, Font::get(72), 0);
-    lv_obj_align(bigTime, LV_ALIGN_TOP_MID, 0, CLOCK_TOP_OFFSET);
+    m_twelveHour = SystemClock::instance().twelveHour();
+    styleClock(bigTime, true);
     lv_obj_add_flag(bigTime, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(bigTime, LV_OBJ_FLAG_EVENT_BUBBLE);
     m_clockLabels.push_back(bigTime);
@@ -452,8 +477,7 @@ void Launcher::createCompactClock(lv_obj_t* page) {
     lv_obj_t* compactTime = lv_label_create(page);
     lv_label_set_text(compactTime, getTimeStr());
     lv_obj_set_style_text_color(compactTime, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(compactTime, Font::get(32), 0);
-    lv_obj_set_pos(compactTime, SCALED(130), SCALED_H(22));
+    styleClock(compactTime, false);
     lv_obj_add_flag(compactTime, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(compactTime, LV_OBJ_FLAG_EVENT_BUBBLE);
     m_clockLabels.push_back(compactTime);
@@ -502,35 +526,32 @@ void Launcher::createAppCell(lv_obj_t* pageObj, size_t appIdx, int x, int y, int
     lv_obj_add_event_cb(cell, onTouchStartStatic, LV_EVENT_PRESSED, this);
     lv_obj_add_event_cb(cell, onCellClickStatic, LV_EVENT_RELEASED, cellData);
     
-    // Load icon
-    lv_obj_t* iconWidget = loadIcon(cell, app, appIdx);
-    if (iconWidget) {
-        m_icons[appIdx] = iconWidget;
-    }
-    
-    // Title
-    lv_obj_t* label = lv_label_create(cell);
-    const int maxTitleChars = LAUNCHER_TITLE_MAX_CHARS;
-    if (maxTitleChars > 0) {
-        P::String displayTitle = truncateTitle(app.title, maxTitleChars);
-        lv_label_set_text(label, displayTitle.c_str());
-    } else {
-        lv_label_set_text(label, app.title.c_str());
-    }
-    lv_obj_set_style_text_color(label, lv_color_hex(0xaaaaaa), 0);
-    lv_obj_set_style_text_font(label, Font::get(16), 0);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(label, CELL_WIDTH);
-    int titleOffset = LAUNCHER_LABEL_TOP_OFFSET;
-#ifdef TELA_DESKTOP_FONTS
-    if (!iconWidget) {
-        const auto* letterFont = Font::get(48);
-        if (letterFont != &Ubuntu_48px)
-            titleOffset = std::max(titleOffset, LAUNCHER_LETTER_TOP_OFFSET + letterFont->line_height + 4);
-    }
+    const auto* font = titleFont(app.title, CELL_WIDTH);
+    const int line = lv_font_get_line_height(font);
+    const int titleTop = std::min(int(LAUNCHER_LABEL_TOP_OFFSET), cellHeight - line - 2);
+    const int gap = std::max(3, SCALED_H(6));
+    const bool showTitle = titleTop > gap + line;
+    const int iconSpace = showTitle ? titleTop - gap : cellHeight;
+#ifdef LVGL_MOCK_ENABLED
+    const int side = iconSpace;
+#else
+    const int side = std::min({int(LAUNCHER_ICON_SIZE), CELL_WIDTH - gap, iconSpace});
 #endif
-    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, titleOffset);
+    if (auto* icon = loadIcon(cell, app, appIdx)) {
+        m_icons[appIdx] = icon;
+        fitIcon(icon, side);
+    }
+    if (!showTitle)
+        return;
+
+    auto* label = lv_label_create(cell);
+    lv_obj_set_style_text_color(label, lv_color_hex(0xaaaaaa), 0);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_size(label, CELL_WIDTH - 2, line);
+    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, titleTop);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_label_set_text(label, app.title.c_str());
 }
 
 // ============================================
@@ -690,7 +711,9 @@ void Launcher::show(const std::vector<LauncherAppInfo>& apps) {
     lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-    
+    // Keep a swipe started in the margin when the finger enters the grid.
+    lv_obj_add_flag(scr, LV_OBJ_FLAG_PRESS_LOCK);
+
     // Gesture handler
     lv_obj_add_event_cb(scr, onGestureStatic, LV_EVENT_GESTURE, this);
     

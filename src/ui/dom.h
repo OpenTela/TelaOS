@@ -29,6 +29,9 @@ using Node = uint32_t;  // an element; 0: none
 
 // ---- Recording: the build of an app's pages calls these ----
 
+struct Tree;
+Tree* createTree();
+void destroy(Tree* tree);
 void begin();  // a build starts: the elements of the one before are forgotten
 void end();    // ...and is over: what is built later (a list's rows) is not an element
 void clear();  // the app is gone: its elements too
@@ -81,6 +84,7 @@ public:
 
 // ---- What a script does with them ----
 
+void targetFragment(std::string_view id);
 Node getElementById(std::string_view id);  // the first one in the page order; 0: none
 P::String tagName(Node n);                 // upper case, as in HTML: "LABEL"
 P::String textContent(Node n);             // the text it shows, as one string
@@ -124,6 +128,7 @@ enum class TreeChange : uint8_t {
 // child into parent, before ref (0: the last). An element in the document moves with its objects
 // as they are; one taken out comes back so; one made by createElement is built here
 TreeChange insertBefore(Node parent, Node child, Node ref);
+bool insertHtml(Node parent, Node ref, std::string_view html);
 // child out of the document: its objects wait, hidden, as they are
 TreeChange removeChild(Node parent, Node child);
 Node parentOf(Node n);  // 0: a page, or the top of what is out of the document
@@ -136,6 +141,7 @@ void release(Node n);
 Node firstChild(Node n);     // n = 0: the first page
 Node nextSibling(Node n);    // 0: n is the last one in its parent (a page: the last page)
 lv_obj_t* objectOf(Node n);  // its own object; nullptr: it has none (<b> in a paragraph)
+Node nodeOf(lv_obj_t* obj);
 
 // ---- Events (addEventListener) ----
 
@@ -160,6 +166,7 @@ bool listen(Node n, std::string_view type);
 // What TelaOS does by itself on an LVGL event (it follows a link, opens <details>): not if a
 // listener of that event called preventDefault()
 bool defaultPrevented(lv_event_t* e);
+bool submitPrevented(Node form);
 
 // The elements selectors match, read as CSS reads them (a state, :checked, is the one the widget
 // is in now), in the page order: in the whole app (inside 0) or in `inside`, whose ancestors

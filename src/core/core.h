@@ -22,6 +22,8 @@ typedef struct _lv_obj_t lv_obj_t;
 
 // ============ UI ENGINE CLASS ============
 
+namespace UI::WebView { class Scope; }
+
 class Core {
 public:
     Core() = default;
@@ -30,6 +32,26 @@ public:
     Core(const Core&) = delete;
     Core& operator=(const Core&) = delete;
     
+    // Temporarily bind a secondary BAX view without replacing the running application.
+    class ViewScope {
+    public:
+        ViewScope(Core& core, DynamicApp& app, Store& state)
+            : core(core), previous(core.activeApp), store(core.activeStore) {
+            core.activeApp = &app;
+            core.activeStore = &state;
+        }
+        ~ViewScope() {
+            core.activeApp = previous;
+            core.activeStore = store;
+        }
+        ViewScope(const ViewScope&) = delete;
+        ViewScope& operator=(const ViewScope&) = delete;
+    private:
+        Core& core;
+        DynamicApp* previous;
+        Store* store;
+    };
+
     // Lifecycle
     void initDynamicApp(const char* appPath);   // HTML app: placement new reset + set path
     void    resetUI();                              // Launcher/native: reset LVGL objects only
@@ -39,10 +61,10 @@ public:
 #endif
 
     // App state accessor — ref prevents assignment
-    DynamicApp& app() { return m_app; }
+    DynamicApp& app() { return *activeApp; }
 
     // State store accessor
-    Store& store() { return m_store; }
+    Store& store() { return *activeStore; }
 
     // Element access
     lv_obj_t* get(const char* id);
@@ -111,6 +133,11 @@ private:
     void resetWidgets();
     DynamicApp m_app{};
     Store      m_store{"State"};
+
+    // Only the UI loop switches documents, while rendering or dispatching an event.
+    friend class UI::WebView::Scope;
+    DynamicApp* activeApp = &m_app;
+    Store* activeStore = &m_store;
 }; // class Engine
 
 /// Get currently focused textarea (set by focusInput, used by ui type)
@@ -124,6 +151,8 @@ bool callFunction(const char* funcName);   // Call Lua function by name
 namespace UI {
     /// Set focus to input widget (opens keyboard). Returns false if not found.
     bool focusInput(const char* id);
+    /// End editing without submitting the field or changing its text.
+    bool blurInput(const char* id);
 
     /// Imperative attribute access
     bool setWidgetAttr(const char* id, const char* attr, const char* value);

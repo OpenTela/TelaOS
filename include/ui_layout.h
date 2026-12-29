@@ -3,7 +3,7 @@
  * UI Layout - Adaptive layout for different screen sizes
  * 
  * Reference resolution: 480x480
- * Small screen threshold: 240px (compact layout, no dots on page 1)
+ * Compact grid for panels below 400 logical pixels.
  */
 
 #include "hal/display_hal.h"
@@ -26,8 +26,14 @@
 // ============================================
 // Screen size thresholds
 // ============================================
-#define SMALL_SCREEN_THRESHOLD   280   // 240px screens and below
-#define IS_SMALL_SCREEN          (display_get_height() < SMALL_SCREEN_THRESHOLD)
+#define SMALL_SCREEN_THRESHOLD   400
+#ifdef TELAOS_SIM
+#include "utils/font.h"
+#include <algorithm>
+#define IS_SMALL_SCREEN          (std::min(display_get_height(), display_get_width()) * 100 < SMALL_SCREEN_THRESHOLD * UI::desktopFontScale())
+#else
+#define IS_SMALL_SCREEN          (display_get_height() < SMALL_SCREEN_THRESHOLD || display_get_width() < SMALL_SCREEN_THRESHOLD)
+#endif
 
 // ============================================
 // Feature flags (define in platformio.ini)
@@ -55,22 +61,22 @@
 
 // Compact sizes fit the 240px panel. Other screens scale from the 480px reference.
 #define LAUNCHER_CELL_WIDTH      (IS_SMALL_SCREEN ? display_get_width() / 3 : SCALED(140))
-#define LAUNCHER_CELL_HEIGHT_P1  (IS_SMALL_SCREEN ? 70 : SCALED_H(110))
-#define LAUNCHER_CELL_HEIGHT     (IS_SMALL_SCREEN ? 72 : SCALED_H(115))
+#define LAUNCHER_CELL_HEIGHT_P1  (IS_SMALL_SCREEN ? SCALED_H(140) : SCALED_H(110))
+#define LAUNCHER_CELL_HEIGHT     (IS_SMALL_SCREEN ? SCALED_H(144) : SCALED_H(115))
 #define LAUNCHER_PAGE_WIDTH      (IS_SMALL_SCREEN ? display_get_width() : SCALED(466))
 #define LAUNCHER_PAGE_HEIGHT     (IS_SMALL_SCREEN ? display_get_height() : SCALED_H(450))
 
 #define CLOCK_TOP_OFFSET         (IS_SMALL_SCREEN ? 0 : SCALED_H(55))
-#define DATE_TOP_OFFSET          (IS_SMALL_SCREEN ? 74 : SCALED_H(140))
-#define ICONS_START_Y_PAGE1      (IS_SMALL_SCREEN ? 100 : SCALED_H(215))
-#define ICONS_START_Y_OTHER      (IS_SMALL_SCREEN ? 5 : SCALED_H(95))
+#define DATE_TOP_OFFSET          (IS_SMALL_SCREEN ? SCALED_H(148) : SCALED_H(140))
+#define ICONS_START_Y_PAGE1      (IS_SMALL_SCREEN ? SCALED_H(200) : SCALED_H(215))
+#define ICONS_START_Y_OTHER      (IS_SMALL_SCREEN ? SCALED_H(10) : SCALED_H(95))
 #define LAUNCHER_SHOW_COMPACT_CLOCK  (!IS_SMALL_SCREEN)
 #define LAUNCHER_SHOW_DOTS_PAGE1     (!IS_SMALL_SCREEN)
 
-#define LAUNCHER_ICON_SIZE          (IS_SMALL_SCREEN ? 48 : SCALED(64))
-#define LAUNCHER_LABEL_TOP_OFFSET   (IS_SMALL_SCREEN ? 48 : 71)
+#define LAUNCHER_ICON_SIZE          (IS_SMALL_SCREEN ? SCALED_H(92) : SCALED_H(64))
+#define LAUNCHER_LABEL_TOP_OFFSET   (IS_SMALL_SCREEN ? SCALED_H(98) : SCALED_H(71))
 #define LAUNCHER_LETTER_TOP_OFFSET  (IS_SMALL_SCREEN ? 0 : SCALED_H(5))
-#define LAUNCHER_TITLE_MAX_CHARS    (IS_SMALL_SCREEN ? 9 : 0)
+
 
 #define DOT_SIZE                 (IS_SMALL_SCREEN ? 6 : SCALED(10))
 #define DOT_SPACING              (IS_SMALL_SCREEN ? 4 : SCALED(8))

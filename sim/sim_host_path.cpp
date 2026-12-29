@@ -1,16 +1,34 @@
 #include "sim_host_path.h"
 
+#include <fcntl.h>
 #include <memory>
 
 #ifdef _WIN32
+#include <io.h>
+#include <sys/stat.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #else
 #include <SDL.h>
+#include <unistd.h>
 #endif
 
 namespace Sim {
+
+std::FILE* createExclusive(const std::filesystem::path& path) {
+#ifdef _WIN32
+    const int fd = _wopen(path.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+    const int fd = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+#endif
+    if (fd < 0)
+        return nullptr;
+    std::FILE* out = fdopen(fd, "wb");
+    if (!out)
+        close(fd);
+    return out;
+}
 
 std::vector<std::string> commandLine(int argc, char** argv) {
 #ifdef _WIN32
