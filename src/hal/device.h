@@ -14,6 +14,8 @@
 
 #include <lvgl.h>
 
+#define TELA_DEVICE_BACKLIGHT_CALIBRATION 1
+
 namespace Audio { class Output; }
 
 class Device {
