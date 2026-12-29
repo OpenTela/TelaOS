@@ -24,6 +24,9 @@ Core g_core;
 #include "ble/bin_transfer.h"
 #include "ble/bin_receive.h"
 #include "ota/ota_receive.h"
+#include "ota/ota_confirm.h"
+#include "core/crash_log.h"
+#include "core/heap_stats.h"
 #include "ui/ui_shade.h"
 #include "ui/ui_clipboard.h"
 #include "native/counter_app.h"
@@ -51,6 +54,8 @@ void IRAM_ATTR buttonISR() {
 }
 
 void setup() {
+    CrashLog::boot();  // before anything can crash: this run's record for the next boot
+    HeapStats::begin();  // failed allocations are counted from here (sys mem)
 #if TELA_AUDIO_RECORDER || TELA_AUDIO_NS4168
     PcmMonitor::configure();
 #endif
@@ -159,7 +164,11 @@ void loop() {
     }
     
     App::Manager::instance().processPendingLaunch();
-    
+
+    const uint32_t now = millis();
+    CrashLog::tick(now);
+    OtaConfirm::tick(now);  // a new firmware that got here and ran 20 s is kept
+
     display_lock();
     UI::processTasks();  // Process UI update tasks from state changes
     MemoryManager::instance().balanceDisplay();

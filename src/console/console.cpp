@@ -8,6 +8,11 @@
 #include "core/sys_paths.h"
 #include "ble/bin_receive.h"
 #include "ota/ota_receive.h"
+#include "ota/ota_confirm.h"
+#include "core/crash_log.h"
+#include "core/build_info.h"
+#include "core/heap_stats.h"
+#include <esp_system.h>
 #ifndef NO_BLE
 #include "ble/ble_bridge.h"
 #endif
@@ -28,7 +33,7 @@
 #include <string_view>
 
 // OS_VERSION, the version `sys info` gives as "os", is in console.h: the banner at start reads it too
-static constexpr const char* PROTOCOL_VERSION = "2.8";
+static constexpr const char* PROTOCOL_VERSION = "2.10";
 
 static const char* TAG = "Console";
 
@@ -321,7 +326,9 @@ static Result execSys(std::string_view cmd, JsonArray args) {
         // The least stack the loop task had free since boot, bytes (ESP-IDF counts stacks in
         // bytes): what the deepest page left of it. The console runs in the loop task
         r.data["stack_free"] = static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr));
-        
+        r.data["fw"] = BuildInfo::id();
+        r.data["ota"] = OtaConfirm::state();  // the rest of it is in sys crash: one notify holds 252 bytes
+
         auto& mgr = App::Manager::instance();
         if (!mgr.inLauncher() && mgr.currentApp().length() > 0) {
             // Extract name from path: "/apps/calculator/calculator.bax" → "calculator"
@@ -346,6 +353,52 @@ static Result execSys(std::string_view cmd, JsonArray args) {
         return r;
     }
     
+    // sys mem — the two heaps as the simulator reports a screen's ("mem"), JSON as text: the numbers
+    // to check its estimate against (sim/tools/mem_compare.py); free of each in the reply
+    if (cmd == "mem") {
+        const HeapStats::Heap dram = HeapStats::dram(), psram = HeapStats::psram();
+        const P::String text = HeapStats::json(dram, psram);
+        auto* buf = (uint8_t*)ps_malloc(text.size());
+        if (!buf)
+            return Result::errMemory("Out of memory");
+        std::copy(text.begin(), text.end(), buf);
+        auto r = Result::ok();
+        r.data["dram_free"] = (uint32_t)dram.free;
+        r.data["psram_free"] = (uint32_t)psram.free;
+        r.withStringData(buf, text.size());
+        return r;
+    }
+
+    // sys crash [clear] — how boots ended (CrashLog): /system/crashes.log as text, a JSON line each;
+    // why the last one ended, the partition rolled back from
+    if (cmd == "crash") {
+        const std::string_view what = argStr(args, 0, "");
+        if (what == "clear") {
+            if (!CrashLog::clear())
+                return Result::errServer("Can't remove the crash log");
+            auto r = Result::ok();
+            r.data["crashes"] = 0;
+            return r;
+        }
+        if (!what.empty())
+            return Result::errInvalid("Usage: sys crash [clear]");
+
+        const P::String log = CrashLog::read();
+        auto r = Result::ok();
+        r.data["crashes"] = (int)std::count(log.begin(), log.end(), '\n');
+        r.data["reset"] = CrashLog::resetName(esp_reset_reason());
+        if (const char* bad = OtaConfirm::invalidPartition())
+            r.data["ota_invalid"] = bad;
+        if (!log.empty()) {
+            auto* buf = (uint8_t*)ps_malloc(log.size());
+            if (!buf)
+                return Result::errMemory("Out of memory");
+            std::copy(log.begin(), log.end(), buf);
+            r.withStringData(buf, log.size());
+        }
+        return r;
+    }
+
     // sys reboot
     if (cmd == "reboot") {
         LOG_W(Log::APP, "Reboot requested");
