@@ -63,6 +63,8 @@ public:
     using FlushWatch = std::function<void(const lv_area_t& area, bool last)>;
     void watchFlushes(FlushWatch watch) { watch_ = std::move(watch); }
 
+    // Redirect a diagnostic repaint away from GRAM and the frame counters.
+    std::vector<uint8_t> probeRedraw(const lv_area_t& area);
     bool savePng(const std::filesystem::path& path) const;
 
 private:
@@ -70,6 +72,7 @@ private:
 
     PanelConfig cfg_;
     std::vector<uint8_t> gram_;
+    std::vector<uint8_t>* probe_ = nullptr;
     int touch_x_ = 0;
     int touch_y_ = 0;
     bool touch_pressed_ = false;

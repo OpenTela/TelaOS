@@ -16,10 +16,14 @@ same for every face of a size, taller for a larger size. Icons and the faces com
 import math
 import re
 import struct
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from pack_fonts import unpack_font
+
 FONTS = ROOT / "src" / "font"
 FILE_FONTS = ROOT / "data" / "system" / "fonts"
 SIZES = (16, 32, 48, 72)  # in flash
@@ -57,7 +61,7 @@ def codepoints(path):
 def bin_font(path):
     """(header fields, codepoints, cmap subtables) of an lv_font_conv binary font, read as
     lv_binfont_create() reads it: the "head" table, then "cmap" with its subtables."""
-    data = Path(path).read_bytes()
+    data = unpack_font(Path(path).read_bytes())
 
     def table(at, label):
         length, = struct.unpack_from("<I", data, at)
@@ -268,6 +272,25 @@ class FaceFonts(unittest.TestCase):
         for (face, s), (head, _, _) in self.fonts.items():
             regular = flash_line(s) if s in SIZES else bin_line(bin_font(FILE_FONTS / f"Ubuntu_{s}px.bin")[0])
             self.assertEqual(bin_line(head), regular, (face, s))
+
+
+class WebFonts(unittest.TestCase):
+    def test_device_faces_match_desktop_lines(self):
+        for family in ("Serif", "Sans", "Mono", "DejaVu"):
+            styles = ("Regular", "Bold") if family == "DejaVu" else ("Regular", "Bold", "Italic", "BoldItalic")
+            prefix = "dejavu/DejaVuSans" if family == "DejaVu" else f"liberation/Liberation{family}"
+            for style in styles:
+                ttf = ROOT / f"fonts/{prefix}-{style}.ttf"
+                for size in (*ALL, 13):
+                    if size > 32:
+                        continue
+                    path = FILE_FONTS / f"Web{family}{style}_{size}px.bin"
+                    head, codes, tables = bin_font(path)
+                    self.assertEqual((head["font_size"], head["bits_per_pixel"], head["compression_id"]),
+                                     (size, 2, 0), path)
+                    self.assertEqual(bin_line(head), browser_line(size, ttf), path)
+                    self.assertTrue(set(map(ord, "Hello, Ёжик! 0123")) <= codes, path)
+                    self.assertFalse(any(t[0] == 0 and t[2] > 255 for t in tables), path)
 
 
 if __name__ == "__main__":

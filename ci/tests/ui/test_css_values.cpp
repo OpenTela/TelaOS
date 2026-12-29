@@ -21,6 +21,7 @@ static const char* APP = R"HTML(
     .rgba { color: rgba(0, 0, 255, 0.5); }
     .hsl { color: hsl(120, 100%, 50%); }
     .hslsp { color: hsl(240deg 100% 50% / 25%); }
+    .polar { color: oklch(95% .005 220deg / 25%); }
     .turn { color: hsl(0.5turn 100% 50%); }
     .hex8 { color: #11223344; }
     .hex4 { color: #1234; }
@@ -67,6 +68,7 @@ static const char* APP = R"HTML(
       <label class="rgba" id="rgba">rgba</label>
       <label class="hsl" id="hsl">hsl</label>
       <label class="hslsp" id="hslsp">hsl spaces</label>
+      <label class="polar" id="polar">polar</label>
       <label class="turn" id="turn">turn</label>
       <label class="hex8" id="hex8">hex8</label>
       <label class="hex4" id="hex4">hex4</label>
@@ -177,6 +179,7 @@ int main() {
     expectColor("hsl(120, 100%, 50%)", byId("hsl"), 0x00FF00);
     expectColor("hsl(240deg 100% 50% / 25%)", byId("hslsp"), 0x0000FF, 64);
     expectColor("hsl(0.5turn 100% 50%)", byId("turn"), 0x00FFFF);
+    expectColor("oklch with angle and alpha", byId("polar"), 0xEBEFF1, 64);
     expectColor("#11223344", byId("hex8"), 0x112233, 0x44);
     expectColor("#1234", byId("hex4"), 0x112233, 0x44);
     {

@@ -2,19 +2,11 @@
 #include "core/core.h"
 #include "utils/log_config.h"
 #include "utils/psram_alloc.h"
-#include "core/core.h"
 #include <lvgl.h>
 
 extern "C" {
 #include "lua.h"
 #include "lauxlib.h"
-}
-
-// Forward declarations - implemented in core.cpp
-namespace UI {
-    bool focusInput(const char* id);
-    bool setWidgetAttr(const char* id, const char* attr, const char* value);
-    P::String getWidgetAttr(const char* id, const char* attr);
 }
 
 // Defined in ui_widget_builder.cpp (global namespace).
@@ -34,6 +26,12 @@ static int lua_focus(lua_State* L) {
     const char* id = luaL_checkstring(L, 1);
     bool ok = UI::focusInput(id);
     lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+static int lua_blur(lua_State* L) {
+    const char* id = luaL_checkstring(L, 1);
+    lua_pushboolean(L, UI::blurInput(id));
     return 1;
 }
 
@@ -295,6 +293,7 @@ static const luaL_Reg ui_lib[] = {
     {"setAttr",  lua_setAttr},
     {"getAttr",  lua_getAttr},
     {"focus",    lua_focus},
+    {"blur",     lua_blur},
     {"freeze",   lua_freeze},
     {"unfreeze", lua_unfreeze},
     {"msgbox",   lua_msgbox},

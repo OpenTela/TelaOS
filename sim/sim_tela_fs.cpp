@@ -7,6 +7,7 @@
 // is left out of the build in exchange (CMakeLists.txt).
 #include "LittleFS.h"  // the simulator's LittleFS
 #include "lvgl.h"
+#include "sim_heap.h"
 
 #include <algorithm>
 #include <cstring>
@@ -34,6 +35,9 @@ void* fsOpen(lv_fs_drv_t*, const char* path, lv_fs_mode_t mode) {
     f->write = writing;
     if (!writing || (mode & LV_FS_MODE_RD)) {
         if (auto* bytes = LittleFS.fileForRead(f->path)) {
+            // This private snapshot models flash, not memory allocated by
+            // the firmware. LVGL read buffers remain on the device heap.
+            SimHeap::Host host;
             f->data = *bytes;
         } else if (!writing) {
             delete f;

@@ -25,6 +25,18 @@ void Panel::init(const PanelConfig& cfg) {
     dirty_ = true;
 }
 
+std::vector<uint8_t> Panel::probeRedraw(const lv_area_t& area) {
+    auto copy = gram_;
+    struct Reset {
+        std::vector<uint8_t>*& target;
+        ~Reset() { target = nullptr; }
+    } reset{probe_};
+    probe_ = &copy;
+    lv_obj_invalidate_area(lv_screen_active(), &area);
+    lv_refr_now(nullptr);
+    return copy;
+}
+
 void Panel::flushCb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
     Panel* self = s_active;
     const int w = lv_area_get_width(area);
@@ -32,10 +44,15 @@ void Panel::flushCb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) 
     const auto bytesPerPixel = lv_color_format_get_size(format);
     const uint32_t src_stride = lv_draw_buf_width_to_stride(w, format);
     const size_t dstStride = self->pitch();
+    auto& target = self->probe_ ? *self->probe_ : self->gram_;
     for (int y = area->y1; y <= area->y2; ++y) {
-        std::memcpy(&self->gram_[y * dstStride + area->x1 * bytesPerPixel], px_map,
+        std::memcpy(&target[y * dstStride + area->x1 * bytesPerPixel], px_map,
                     static_cast<size_t>(w) * bytesPerPixel);
         px_map += src_stride;
+    }
+    if (self->probe_) {
+        lv_display_flush_ready(disp);
+        return;
     }
     self->flushes_++;
     self->dirty_ = true;

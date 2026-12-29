@@ -9,6 +9,7 @@
 #include "lvgl_mock.h"
 #include "core/core.h"
 #include "core/state_store.h"
+#include "ui/css_values.h"
 
 using MW = LvglMock::Widget;
 
@@ -25,6 +26,7 @@ static const char* APP = R"HTML(
     .blast { border: 1px solid #111111; border-left: 4px solid #222222; }
     .bparts { border-width: 0 0 2px; border-style: solid; border-color: #333333; }
     .nob { border: none; }
+    .explicit { border: currentColor solid 3px; color: #113355; }
     .cur { color: #445566; border: 2px solid; }
     .thick { border: thick double #777777; }
     .o1 { outline: 2px solid #00FF00; outline-offset: 3px; }
@@ -45,6 +47,9 @@ static const char* APP = R"HTML(
   </style>
   <ui default="/main">
     <page id="main">
+      <label id="sized" style="box-sizing: content-box; width: 100px; height: 20px; padding: 1px 2px 3px 4px; border-left: 3px solid red">content</label>
+      <label id="floor" style="height: 1px; border: 2px solid red; padding: 3px; box-sizing: border-box">floor</label>
+      <label id="alias" style="w: 100px; h: 20px; padding: 4px; box-sizing: content-box">alias</label>
       <label class="m2" id="m2">m2</label>
       <label class="mauto" id="mauto">mauto</label>
       <label class="mneg" id="mneg">mneg</label>
@@ -55,6 +60,7 @@ static const char* APP = R"HTML(
       <label class="blast" id="blast">blast</label>
       <label class="bparts" id="bparts">bparts</label>
       <fieldset class="nob" id="nob"><legend>L</legend>x</fieldset>
+      <label class="explicit" id="explicit">explicit</label>
       <label class="cur" id="cur">cur</label>
       <label class="thick" id="thick">thick</label>
       <label class="o1" id="o1">o1</label>
@@ -157,6 +163,25 @@ int main() {
     g_core.store().clear();
     g_core.render(APP);
 
+    int32_t px = 0;
+    expectTrue("calc font size", UI::cssFontSize("calc(16px * 1.4)", 16) == 22);
+    expectTrue("calc font percentage", UI::cssFontSize("calc(125% + 1px)", 16) == 21);
+    expectTrue("calc precedence", UI::cssLength("calc(3em - 2 * 5px)", 16, px) && px == 38);
+    expectTrue("calc nested", UI::cssLength("calc((1rem + calc(2px * 2)) / 2)", 16, px) && px == 10);
+    expectTrue("calc with basis", UI::cssCoord("calc(100% - 1em)", 16, 200, px) && px == 184);
+    for (auto bad : {"calc(10px / 0)", "calc(3px * 2px)", "calc(1em + 2)", "calc(3px+4px)",
+                     "calc(50% - 2px)", "calc(1px)!", "calc(1px + )", "calc(1e80px)",
+                     "calc(((((((((1px)))))))))"}) {
+        expectTrue(bad, !UI::cssLength(bad, 16, px));
+    }
+
+    const MW* sized = byId("sized");
+    const MW* floorBox = byId("floor");
+    const MW* alias = byId("alias");
+    expectTrue("content-box counts only the sides with a border", sized && sized->w == 109 && sized->h == 24);
+    expectTrue("border-box has room for padding and border", floorBox && floorBox->h == 10);
+    expectTrue("TelaOS w and h are outer dimensions", alias && alias->w == 100 && alias->h == 20);
+
     printf("margin:\n");
     expectMargins("margin: 4px 8px", "m2", 4, 8, 4, 8);
     expectMargins("margin: 0 auto: auto is 0, no centering", "mauto", 0, 0, 0, 0);
@@ -176,6 +201,7 @@ int main() {
         const MW* w = byId("nob");
         expectTrue("border: none takes the <fieldset> frame away", w && w->borderWidth == 0, border(w));
     }
+    expectBorder("explicit currentColor", "explicit", 3, 0x113355, 255, LV_BORDER_SIDE_FULL);
     expectBorder("border: 2px solid: the text's color", "cur", 2, 0x445566, 255, LV_BORDER_SIDE_FULL);
     expectBorder("border: thick double: 5px, drawn solid", "thick", 5, 0x777777, 255, LV_BORDER_SIDE_FULL);
 

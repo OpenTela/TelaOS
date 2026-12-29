@@ -1,4 +1,7 @@
 #include "sim_desktop.h"
+#if __has_include("ui/ui_clipboard.h")
+#include "ui/ui_clipboard.h"
+#endif
 
 #include "sim_heap.h"
 #include "sim_host_path.h"
@@ -222,9 +225,9 @@ bool Desktop::open(const std::filesystem::path& path) {
     }
     std::error_code ec;
     const auto canonical = std::filesystem::canonical(path, ec);
-    currentBax_ = ec ? path : canonical;
-    std::erase(recent_, currentBax_);
-    recent_.insert(recent_.begin(), currentBax_);
+    currentFile_ = ec ? path : canonical;
+    std::erase(recent_, currentFile_);
+    recent_.insert(recent_.begin(), currentFile_);
     if (recent_.size() > maxRecent)
         recent_.resize(maxRecent);
     save();
@@ -280,6 +283,10 @@ bool Desktop::applyDisplay(bool running, WindowCommand change) {
     if (running && rebuild) {
         const auto& manager = App::Manager::instance();
         if (!manager.inLauncher()) {
+#if TELA_SUPPORT_JS
+            if (manager.hasDocumentScript())
+                return false;
+#endif
             // The Lua DOM handles belong to this exact tree. Never silently
             // invalidate them or restart the application on a display change.
             if (LuaDom::hasIssuedHandles() || manager.currentApp().empty())
@@ -373,8 +380,8 @@ bool Desktop::pumpActions() {
                 continue;
             }
             case WindowCommand::Reload:
-                if (!currentBax_.empty())
-                    open(currentBax_);
+                if (!currentFile_.empty())
+                    open(currentFile_);
                 continue;
             case WindowCommand::Recent: {
                 const bool hasRecentPath = action.value >= 0 && static_cast<size_t>(action.value) < recent_.size();
@@ -411,6 +418,14 @@ bool Desktop::pumpActions() {
                     scroll_.apply(action.scroll);
                     dismissInactiveKeyboards();
                 });
+                continue;
+            case WindowCommand::Context:
+#if __has_include("ui/ui_clipboard.h")
+                SimStack::run([&] {
+                    SimHeap::Firmware firmware;
+                    UI::ClipboardMenu::openAt(action.point.x, action.point.y);
+                });
+#endif
                 continue;
             case WindowCommand::Edit:
                 SimStack::run([&] {

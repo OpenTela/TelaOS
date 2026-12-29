@@ -5,6 +5,7 @@
 #include "ui/html_parser.h"
 #include "ui/css_colors.h"
 #include "ui/ui_types.h"
+#include "ui/xml_utils.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -26,15 +27,21 @@ bool isVoidElement(const P::String& tag) {
     return false;
 }
 
-// Name of the end tag at the start of rem ("</Name ...>" → "name")
-P::String endTagName(std::string_view rem) {
-    P::String name;
-    for (size_t i = 2; i < rem.size(); ++i) {
-        const char c = rem[i];
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != ':') break;
-        name += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return name;
+using Text = std::string_view;
+
+P::String lower(Text text) {
+    P::String result(text);
+    for (char& c : result)
+        c = XmlUtils::lowerAscii(c);
+    return result;
+}
+
+Text trim(Text text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())))
+        text.remove_prefix(1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())))
+        text.remove_suffix(1);
+    return text;
 }
 
 }  // namespace
@@ -60,11 +67,11 @@ bool Attribute::toBool(bool def) const {
 // ============ ELEMENT ============
 
 bool ParsedElement::has(std::string_view name) const {
-    return attrs.find(P::String(name.data(), name.size())) != attrs.end();
+    return attrs.find(lower(name)) != attrs.end();
 }
 
 std::string_view ParsedElement::get(std::string_view name, std::string_view def) const {
-    auto it = attrs.find(P::String(name.data(), name.size()));
+    auto it = attrs.find(lower(name));
     if (it != attrs.end()) {
         return it->second;
     }
@@ -72,7 +79,7 @@ std::string_view ParsedElement::get(std::string_view name, std::string_view def)
 }
 
 int ParsedElement::getInt(std::string_view name, int def) const {
-    auto it = attrs.find(P::String(name.data(), name.size()));
+    auto it = attrs.find(lower(name));
     if (it != attrs.end() && !it->second.empty()) {
         return std::atoi(it->second.c_str());
     }
@@ -80,7 +87,7 @@ int ParsedElement::getInt(std::string_view name, int def) const {
 }
 
 float ParsedElement::getFloat(std::string_view name, float def) const {
-    auto it = attrs.find(P::String(name.data(), name.size()));
+    auto it = attrs.find(lower(name));
     if (it != attrs.end() && !it->second.empty()) {
         return static_cast<float>(std::atof(it->second.c_str()));
     }
@@ -88,7 +95,7 @@ float ParsedElement::getFloat(std::string_view name, float def) const {
 }
 
 bool ParsedElement::getBool(std::string_view name, bool def) const {
-    auto it = attrs.find(P::String(name.data(), name.size()));
+    auto it = attrs.find(lower(name));
     if (it != attrs.end() && !it->second.empty()) {
         char c = it->second[0];
         return c == 't' || c == 'T' || c == '1' || c == 'y' || c == 'Y';
@@ -111,50 +118,65 @@ std::vector<const ParsedElement*> ParsedElement::findAll(std::string_view t) con
     return result;
 }
 
-// ============ PARSER CONTEXT ============
-
-void Parser::ParseContext::skipWs() {
-    while (!eof() && std::isspace(static_cast<unsigned char>(peek()))) {
-        pos++;
-    }
-}
-
-// ============ PARSER ============
-
-ParsedElement Parser::parse(std::string_view html) {
-    ParseContext ctx{html, 0};
-    ctx.skipWs();
-    
+// Tokenization is independent of the tree. Open nodes are stable because
+// a parent's children only grow when the previous child is already closed.
+static ParsedElement buildTree(Text html, bool headerOnly) {
+    using namespace XmlUtils;
     ParsedElement root;
     root.tag = "root";
-    
-    while (!ctx.eof()) {
-        ctx.skipWs();
-        if (ctx.eof()) break;
-        
-        if (ctx.peek() == '<') {
-            // Check for comment
-            if (ctx.remaining().substr(0, 4) == "<!--") {
-                skipComment(ctx);
-                continue;
-            }
-            
-            // Check for closing tag at root level (shouldn't happen)
-            if (ctx.remaining().size() > 1 && ctx.remaining()[1] == '/') {
+    P::Array<ParsedElement*> open{&root};
+    MarkupReader reader(html);
+    while (!reader.done()) {
+        const auto start = reader.position();
+        const auto token = reader.next();
+        if (open.size() > 1)
+            open.back()->text += trim(html.substr(start, token.start - start));
+        if (token.kind == Markup::End)
+            break;
+        if (token.kind == Markup::Skip)
+            continue;
+        auto name = lower(token.name);
+        if (token.kind == Markup::Close) {
+            // An ancestor's end tag implicitly closes intervening elements.
+            // Ignore a stray end tag inside a document.
+            if (open.size() == 1)
                 break;
-            }
-            
-            ParsedElement child = parseElement(ctx);
-            if (!child.empty()) {
-                root.children.push_back(std::move(child));
-            }
-        } else {
-            ctx.skip();
+            size_t i = open.size() - 1;
+            while (i && open[i]->tag != name)
+                --i;
+            if (i)
+                open.resize(i);
+            continue;
         }
+        auto& elem = open.back()->children.emplace_back();
+        elem.tag = std::move(name);
+        XmlUtils::Attribute attr;
+        auto attrs = token.attrs;
+        if (token.selfClosing())
+            attrs.remove_suffix(1);
+        AttributeReader attributes(attrs);
+        while (attributes.next(attr))
+            elem.attrs.try_emplace(lower(attr.name), attr.value.data() ? attr.value : Text("true"));
+        if (token.selfClosing() || isVoidElement(elem.tag))
+            continue;
+        const bool raw = rawText(elem.tag);
+        const bool skipBody = headerOnly && (elem.tag == "ui" || elem.tag == "templates");
+        if (raw || skipBody) {
+            const auto body = reader.readContent(elem.tag, skipBody);
+            if (!body)
+                break;
+            if (raw)
+                elem.text.assign(body->data(), body->size());
+            continue;
+        }
+        open.push_back(&elem);
     }
-    
     return root;
 }
+
+ParsedElement Parser::parse(Text html) { return buildTree(html, false); }
+
+ParsedElement Parser::parseHeader(Text html) { return buildTree(html, true); }
 
 void Parser::forEach(std::string_view html, 
                      std::function<void(const ParsedElement&)> callback) {
@@ -164,300 +186,82 @@ void Parser::forEach(std::string_view html,
     }
 }
 
-std::optional<ParsedElement> Parser::findSection(std::string_view html, 
-                                            std::string_view tag) {
-    ParsedElement root = parse(html);
-    
-    // Recursive search helper
-    std::function<const ParsedElement*(const ParsedElement&)> findRecursive = 
-        [&](const ParsedElement& el) -> const ParsedElement* {
-        for (const auto& child : el.children) {
-            if (child.tag == tag) {
-                return &child;
-            }
-            if (auto* found = findRecursive(child)) {
-                return found;
-            }
-        }
-        return nullptr;
-    };
-    
-    if (auto* found = findRecursive(root)) {
-        return *found;
+std::optional<ParsedElement> Parser::findSection(Text html, Text tag) {
+    const auto root = parse(html);
+    P::Array<const ParsedElement*> pending{&root};
+    while (!pending.empty()) {
+        const auto* node = pending.back();
+        pending.pop_back();
+        if (node != &root && node->tag == tag)
+            return *node;
+        for (auto i = node->children.rbegin(); i != node->children.rend(); ++i)
+            pending.push_back(&*i);
     }
     return std::nullopt;
 }
 
-std::string_view Parser::extractSection(std::string_view html, 
-                                         std::string_view tag) {
-    // Find <tag
-    P::String openTag = P::String("<") + P::String(tag.data(), tag.size()).c_str();
-    size_t start = html.find(openTag.c_str());
-    if (start == std::string_view::npos) return "";
-    
-    // Find >
-    size_t contentStart = html.find('>', start);
-    if (contentStart == std::string_view::npos) return "";
-    contentStart++;
-    
-    // Find </tag>
-    P::String closeTag = P::String("</") + P::String(tag.data(), tag.size()).c_str() + ">";
-    size_t end = html.find(closeTag.c_str(), contentStart);
-    if (end == std::string_view::npos) return "";
-    
-    return html.substr(contentStart, end - contentStart);
-}
-
-ParsedElement Parser::parseElement(ParseContext& ctx) {
-    ParsedElement elem;
-    
-    if (ctx.peek() != '<') return elem;
-    ctx.skip(); // <
-    
-    // Parse tag name
-    elem.tag = parseTagName(ctx);
-    if (elem.tag.empty()) return elem;
-    
-    // Parse attributes
-    elem.attrs = parseAttrs(ctx);
-    
-    ctx.skipWs();
-    
-    // Self-closing tag?
-    if (ctx.peek() == '/') {
-        ctx.skip(); // /
-        if (ctx.peek() == '>') ctx.skip(); // >
-        return elem;
-    }
-    
-    if (ctx.peek() == '>') {
-        ctx.skip(); // >
-    }
-    
-    // Special handling for script/style - take raw content until closing tag
-    if (elem.tag == Meta::Script || elem.tag == Meta::Style) {
-        elem.text = ctx.extractUntilClose(elem.tag);
-        return elem;
-    }
-    
-    // <br>, <img ...>, <input ...>: nothing inside, nothing to close
-    if (isVoidElement(elem.tag)) return elem;
-    
-    ctx.open.push_back(elem.tag);
-    
-    // Parse content
-    while (!ctx.eof()) {
-        ctx.skipWs();
-        
-        if (ctx.peek() == '<') {
-            // Check for comment
-            if (ctx.remaining().substr(0, 4) == "<!--") {
-                skipComment(ctx);
-                continue;
-            }
-            
-            // Closing tag?
-            if (ctx.remaining().size() > 1 && ctx.remaining()[1] == '/') {
-                // </tag> closes this element. An end tag of an enclosing element closes it too
-                // (<li> and <p> may omit theirs) and is left for that element; a stray one is dropped.
-                const P::String name = endTagName(ctx.remaining());
-                bool ancestor = false;
-                for (size_t i = 0; i + 1 < ctx.open.size() && !ancestor; ++i) ancestor = (ctx.open[i] == name);
-                if (ancestor && name != elem.tag) break;
-                size_t closeEnd = ctx.remaining().find('>');
-                if (closeEnd != std::string_view::npos) {
-                    ctx.skip(closeEnd + 1);
-                } else {
-                    ctx.skip(ctx.remaining().size());
-                }
-                if (name == elem.tag || name.empty()) break;
-                continue;  // stray end tag
-            }
-            
-            // Nested element
-            ParsedElement child = parseElement(ctx);
-            if (!child.empty()) {
-                elem.children.push_back(std::move(child));
-            }
-        } else {
-            // Text content
-            P::String text = parseText(ctx);
-            if (!text.empty()) {
-                elem.text += text.c_str();
-            }
-        }
-    }
-    
-    ctx.open.pop_back();
-    return elem;
-}
-
-P::String Parser::parseTagName(ParseContext& ctx) {
-    P::String name;
-    ctx.skipWs();
-    
-    while (!ctx.eof()) {
-        char c = ctx.peek();
-        if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == ':') {
-            name += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            ctx.skip();
-        } else {
-            break;
-        }
-    }
-    
-    return name;
-}
-
-P::Map<P::String, P::String> Parser::parseAttrs(ParseContext& ctx) {
-    P::Map<P::String, P::String> attrs;
-    
-    while (!ctx.eof()) {
-        ctx.skipWs();
-        
-        char c = ctx.peek();
-        if (c == '>' || c == '/' || c == '\0') break;
-        
-        // Parse attribute name
-        P::String name;
-        while (!ctx.eof()) {
-            c = ctx.peek();
-            if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == ':') {
-                name += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                ctx.skip();
-            } else {
-                break;
-            }
-        }
-        
-        if (name.empty()) {
-            ctx.skip();
+Text Parser::extractSection(Text html, Text tag) {
+    XmlUtils::MarkupReader reader(html);
+    while (!reader.done()) {
+        const auto token = reader.next();
+        if (token.kind != XmlUtils::Markup::Open || token.selfClosing())
             continue;
-        }
-        
-        ctx.skipWs();
-        
-        // Check for =
-        if (ctx.peek() == '=') {
-            ctx.skip();
-            ctx.skipWs();
-            attrs[name] = parseAttrValue(ctx);
-        } else {
-            // Boolean attribute
-            attrs[name] = "true";
-        }
+        if (token.name != tag && !XmlUtils::rawText(token.name))
+            continue;
+        const auto body = reader.readContent(token.name);
+        if (!body)
+            break;
+        if (token.name == tag)
+            return *body;
     }
-    
-    return attrs;
-}
-
-P::String Parser::parseAttrValue(ParseContext& ctx) {
-    P::String value;
-    
-    char quote = ctx.peek();
-    if (quote == '"' || quote == '\'') {
-        ctx.skip(); // Opening quote
-        
-        while (!ctx.eof() && ctx.peek() != quote) {
-            value += ctx.get();
-        }
-        
-        if (ctx.peek() == quote) ctx.skip(); // Closing quote
-    } else {
-        // Unquoted value
-        while (!ctx.eof()) {
-            char c = ctx.peek();
-            if (std::isspace(static_cast<unsigned char>(c)) || c == '>' || c == '/') break;
-            value += ctx.get();
-        }
-    }
-    
-    return value;
-}
-
-P::String Parser::parseText(ParseContext& ctx) {
-    P::String text;
-    
-    while (!ctx.eof() && ctx.peek() != '<') {
-        text += ctx.get();
-    }
-    
-    // Trim
-    size_t start = 0;
-    while (start < text.size() && std::isspace(static_cast<unsigned char>(text[start]))) start++;
-    size_t end = text.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(text[end - 1]))) end--;
-    
-    if (start >= end) return "";
-    return P::String(text.data() + start, end - start);
-}
-
-void Parser::skipComment(ParseContext& ctx) {
-    // Skip <!--
-    ctx.skip(4);
-    
-    // Find -->
-    while (!ctx.eof()) {
-        if (ctx.remaining().substr(0, 3) == "-->") {
-            ctx.skip(3);
-            return;
-        }
-        ctx.skip();
-    }
+    return {};
 }
 
 // ============ STYLE PARSER ============
 
-std::vector<StyleProperty> StyleParser::parse(std::string_view style) {
+std::vector<StyleProperty> StyleParser::parse(Text style) {
+    enum class State { Name, Value, Single, Double, EscapeSingle, EscapeDouble };
+    auto state = State::Name;
     std::vector<StyleProperty> props;
-    
-    size_t pos = 0;
-    while (pos < style.size()) {
-        // Skip whitespace
-        while (pos < style.size() && std::isspace(static_cast<unsigned char>(style[pos]))) {
-            pos++;
+    Text name;
+    size_t start = 0;
+    for (size_t pos = 0; pos <= style.size(); ++pos) {
+        const char c = pos == style.size() ? ';' : style[pos];
+        switch (state) {
+            case State::Name:
+                if (c == ':') {
+                    name = trim(style.substr(start, pos - start));
+                    state = State::Value;
+                }
+                if (c == ':' || c == ';')
+                    start = pos + 1;
+                break;
+            case State::Value:
+                if (c == '\'')
+                    state = State::Single;
+                else if (c == '"')
+                    state = State::Double;
+                else if (c == ';') {
+                    if (!name.empty())
+                        props.push_back({P::String(name), P::String(trim(style.substr(start, pos - start)))});
+                    start = pos + 1;
+                    state = State::Name;
+                }
+                break;
+            case State::Single:
+                state = c == '\\' ? State::EscapeSingle : c == '\'' ? State::Value : state;
+                break;
+            case State::Double:
+                state = c == '\\' ? State::EscapeDouble : c == '"' ? State::Value : state;
+                break;
+            case State::EscapeSingle:
+                state = State::Single;
+                break;
+            case State::EscapeDouble:
+                state = State::Double;
+                break;
         }
-        if (pos >= style.size()) break;
-        
-        // Find property name
-        size_t nameStart = pos;
-        while (pos < style.size() && style[pos] != ':' && style[pos] != ';') {
-            pos++;
-        }
-        if (pos >= style.size() || style[pos] != ':') continue;
-        
-        P::String name(style.data() + nameStart, pos - nameStart);
-        // Trim name
-        while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) {
-            name.pop_back();
-        }
-        
-        pos++; // Skip :
-        
-        // Skip whitespace
-        while (pos < style.size() && std::isspace(static_cast<unsigned char>(style[pos]))) {
-            pos++;
-        }
-        
-        // Find value
-        size_t valueStart = pos;
-        while (pos < style.size() && style[pos] != ';') {
-            pos++;
-        }
-        
-        P::String value(style.data() + valueStart, pos - valueStart);
-        // Trim value
-        while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) {
-            value.pop_back();
-        }
-        
-        if (!name.empty()) {
-            props.push_back({std::move(name), std::move(value)});
-        }
-        
-        if (pos < style.size() && style[pos] == ';') pos++;
     }
-    
     return props;
 }
 
