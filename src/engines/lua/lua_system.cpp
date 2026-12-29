@@ -48,18 +48,13 @@ static const luaL_Reg app_lib[] = {
 };
 
 static uint32_t parseColor(lua_State* L, int idx) {
-    uint32_t color;
-    if (lua_isstring(L, idx)) {
-        const char* str = lua_tostring(L, idx);
-        if (str[0] == '#') str++;
-        color = (uint32_t)strtoul(str, nullptr, 16);
-    } else {
-        color = (uint32_t)luaL_checkinteger(L, idx);
-    }
-    uint32_t r = (color >> 16) & 0xFF;
-    uint32_t g = (color >> 8) & 0xFF;
-    uint32_t b = color & 0xFF;
-    return (b << 16) | (g << 8) | r;
+    // lua_isstring also accepts numbers, converting their decimal digits to text.
+    if (lua_type(L, idx) != LUA_TSTRING)
+        return static_cast<uint32_t>(luaL_checkinteger(L, idx));
+    const char* str = lua_tostring(L, idx);
+    if (*str == '#')
+        ++str;
+    return static_cast<uint32_t>(strtoul(str, nullptr, 16));
 }
 
 static int lua_canvas_clear(lua_State* L) {

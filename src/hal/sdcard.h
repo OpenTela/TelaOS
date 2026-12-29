@@ -25,7 +25,12 @@ inline constexpr const char* kMountPoint = "/sd";
 // while already mounted returns true without touching the bus.
 bool mountSpi(int csPin, int mosiPin, int misoPin, int sckPin, int spiHost = 1);
 
-// Unmount and free the SPI bus. No-op if not mounted.
+// Keep the volume mounted while a persistent file handle is open across UI events.
+// Acquire and release on the application thread.
+bool retainMount();
+void releaseMount();
+
+// Unmount and free the SPI bus. No-op if not mounted or in use.
 bool unmount();
 
 bool isMounted();

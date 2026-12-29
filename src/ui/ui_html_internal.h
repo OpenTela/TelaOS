@@ -88,12 +88,9 @@ struct ElementDesc {
 
 // ============ Shared helpers ============
 
-/// Convert RGB888 (0xRRGGBB) to native display format (BGRA8888)
+/// Opaque LV_COLOR_FORMAT_ARGB8888. On a little-endian CPU bytes are B,G,R,A.
 static inline uint32_t rgb_to_native(uint32_t rgb) {
-    uint8_t r = (rgb >> 16) & 0xFF;
-    uint8_t g = (rgb >> 8) & 0xFF;
-    uint8_t b = rgb & 0xFF;
-    return (b << 24) | (g << 16) | (r << 8) | 0xFF;
+    return 0xff000000u | (rgb & 0xffffffu);
 }
 
 /// <input type="range" step>: the nearest of min, min + step, min + 2·step… (halfway goes up, as in HTML)

@@ -116,3 +116,20 @@
 #define PIN_SD_MOSI             47
 #define PIN_SD_MISO             41
 #define PIN_SD_CS               42
+
+// Only the speaker assembly routes these pins to the NS4168. The relay
+// assembly uses the same GPIOs for three relay outputs. Never probe them.
+#ifndef TELA_AUDIO_NS4168
+#define TELA_AUDIO_NS4168 0
+#endif
+#ifndef TELA_AUDIO_RECORDER
+#define TELA_AUDIO_RECORDER 0
+#endif
+#if TELA_AUDIO_NS4168 && TELA_AUDIO_RECORDER
+#error Select exactly one audio route
+#endif
+#if TELA_AUDIO_NS4168
+#define PIN_I2S_BCLK             1
+#define PIN_I2S_WS               2
+#define PIN_I2S_DOUT            40
+#endif

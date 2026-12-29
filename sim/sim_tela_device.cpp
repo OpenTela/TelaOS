@@ -5,6 +5,7 @@
 // flush and touch go to the virtual panel; everything above the HAL stays untouched.
 #include "hal/device.h"
 #include "hal/display_hal.h"
+#include "sim_audio.h"
 #include "sim_panel.h"
 
 #include <cstdio>
@@ -22,6 +23,9 @@ public:
         return true;
     }
     bool initTouch() override { return true; }
+#ifdef TELA_SIM_AUDIO
+    Audio::Output* audioOutput() override { return SimAudio::output(); }
+#endif
     bool canDimBacklight() const { return true; }
     void setBrightness(uint8_t level) override { Sim::Panel::setBrightness(backlightDuty(level, 255)); }
     lv_display_flush_cb_t getFlushCallback() override { return &Sim::Panel::flushCb; }

@@ -15,6 +15,7 @@
 #include "utils/task_queue.h"
 #include "console/console.h"
 #include "console/serial_transport.h"
+#include "console/pcm_monitor.h"
 #include "core/call_queue.h"
 
 /// Global Core instance — single owner of DynamicApp and Store
@@ -50,6 +51,9 @@ void IRAM_ATTR buttonISR() {
 }
 
 void setup() {
+#if TELA_AUDIO_RECORDER || TELA_AUDIO_NS4168
+    PcmMonitor::configure();
+#endif
     Serial.begin(115200);
     delay(500);
     
@@ -104,11 +108,20 @@ void loop() {
     static char cmdBuf[256];
     static int cmdPos = 0;
     static int cmdId = 0;
+#if TELA_AUDIO_RECORDER || TELA_AUDIO_NS4168
+    PcmMonitor::poll();
+#endif
     while (Serial.available()) {
         char c = Serial.read();
         if (c == '\n' || c == '\r') {
             if (cmdPos > 0) {
                 cmdBuf[cmdPos] = '\0';
+#if TELA_AUDIO_RECORDER || TELA_AUDIO_NS4168
+                if (PcmMonitor::consume(cmdBuf)) {
+                    cmdPos = 0;
+                    continue;
+                }
+#endif
                 auto result = Console::exec(cmdBuf);
                 Console::SerialTransport::instance().sendResult(++cmdId, result);
                 cmdPos = 0;

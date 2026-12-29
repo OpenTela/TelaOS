@@ -115,7 +115,7 @@ else()
 endif()
 
 set(SIM_SRC
-  sim_tela_main.cpp sim_tela_device.cpp sim_tela_shim.cpp sim_tela_fs.cpp
+  sim_tela_main.cpp sim_tela_device.cpp sim_tela_shim.cpp sim_tela_fs.cpp sim_audio.cpp
   sim_panel.cpp sim_window.cpp sim_keyboard.cpp sim_scroll.cpp sim_sdl_menu.cpp sim_sdl_text.cpp sim_fs_viewer.cpp
   sim_robot.cpp sim_bounds.cpp sim_png.cpp sim_host_path.cpp
   sim_heap.cpp sim_timers.cpp sim_storage.cpp sim_font.cpp sim_preview.cpp sim_desktop.cpp)
@@ -278,6 +278,11 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+  if(EXISTS "${TELAOS_DIR}/src/audio/pcm_recorder.h")
+    add_test(NAME simulator_audio COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_audio.py" "$<TARGET_FILE:telaos_sim>" "${TELAOS_DIR}")
+    set_tests_properties(simulator_audio PROPERTIES TIMEOUT 90)
+  endif()
   # What the simulator says before any robot: an unknown key, and the firmware's banner
   foreach(check IN ITEMS usage banner)
     add_test(NAME "simulator_${check}" COMMAND "${CMAKE_COMMAND}"
