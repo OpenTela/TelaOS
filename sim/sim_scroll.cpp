@@ -2,6 +2,9 @@
 
 #include "core/app_manager.h"
 #include "ui/ui_shade.h"
+#if __has_include("ui/ui_webview.h")
+#include "ui/ui_webview.h"
+#endif
 #include "lvgl.h"
 
 #include <algorithm>
@@ -37,6 +40,10 @@ bool scrollContent(lv_obj_t* obj, bool horizontal, float amount) {
     const int pixels = static_cast<int>(std::lround(std::clamp(amount, -12.f, 12.f) * unit));
     if (pixels)
         lv_obj_scroll_by_bounded(obj, horizontal ? -pixels : 0, horizontal ? 0 : -pixels, LV_ANIM_OFF);
+#if __has_include("ui/ui_webview.h")
+    if (!horizontal && pixels)
+        UI::WebView::wheelScrolled(obj, before);
+#endif
     return true; // Reaching the end of a list must not turn a page behind it.
 }
 

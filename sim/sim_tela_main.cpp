@@ -8,6 +8,7 @@
 //   telaos_sim --headless --script sim/tests/tela_hello.sim --out shots
 //   telaos_sim --headless --extra-data sim/tests/fixtures ...  fixture apps on top of data/
 #include "sim_panel.h"
+#include "sim_audio.h"
 #include "sim_desktop.h"
 #include "sim_host_path.h"
 #include "sim_robot.h"
@@ -22,10 +23,12 @@
 
 #include "Arduino.h"
 #include "core/core.h"
+#if __has_include("ui/ui_webview.h")
+#include "ui/ui_webview.h"
+#endif
 #include "hal/display_hal.h"
 #include "ui/dom.h"
 #include "ui/ui_launcher.h"
-#include "../src/utils/timezone.h"  // also when TELAOS_DIR points to the PR base
 
 #include <SDL.h>
 
@@ -51,6 +54,7 @@ namespace fs = std::filesystem;
 
 struct Options {
     bool headless = false;
+    bool audio = false;
     bool ephemeral = false;
     bool font_smoothing = true;
     bool embedded_icons = true;
@@ -64,7 +68,7 @@ struct Options {
     fs::path out_dir = "shots";
     fs::path data_dir;
     fs::path profile_dir;
-    fs::path open_bax;
+    fs::path open_file;
     std::vector<fs::path> extra_data;  // test fixtures flashed on top of data/
     std::vector<fs::path> scripts;
     std::vector<std::string> runs;
@@ -104,6 +108,12 @@ bool parseArgs(const std::vector<std::string>& args, Options& o) {
             o.headless = true;
             continue;
         }
+#ifdef TELA_SIM_AUDIO
+        if (a == "--audio") {
+            o.audio = true;
+            continue;
+        }
+#endif
         if (a == "--ephemeral") {
             o.ephemeral = true;
             continue;
@@ -128,7 +138,7 @@ bool parseArgs(const std::vector<std::string>& args, Options& o) {
         else if (a == "--out")
             o.out_dir = Sim::hostPath(v);
         else if (a == "--open" && !v.empty())
-            o.open_bax = Sim::hostPath(v);
+            o.open_file = Sim::hostPath(v);
         else if (a == "--desktop-scale") {
             const char* end = v.data() + v.size();
             const auto scale = std::from_chars(v.data(), end, o.desktop_scale);
@@ -201,10 +211,13 @@ int main(int argc, char** argv) {
     if (!parseArgs(Sim::commandLine(argc, argv), opt)) {
         std::printf("TelaOS simulator: --headless | --script <file> | --run \"<cmds>\" | --out <dir> | "
                     "--screen <board|WIDTHxHEIGHT> | --zoom <n> | --data <dir> | --extra-data <dir> | "
+#ifdef TELA_SIM_AUDIO
+                    "--audio | "
+#endif
 #ifdef TELA_LAUNCHER_ICON_SOURCE
                     "--no-embedded-icons | "
 #endif
-                    "--no-font-smoothing | --open <file.bax> | --desktop-scale <percent> | --color-depth <16"
+                    "--no-font-smoothing | --open <file.bax|file.html|file.htm> | --desktop-scale <percent> | --color-depth <16"
 #ifdef TELA_SUPPORT_32BPP
                     "|32"
 #endif
@@ -259,7 +272,8 @@ int main(int argc, char** argv) {
     SimStack::init(static_cast<size_t>(stack), watch);
 #endif
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    setLocalTimezone("UTC0");  // like the watch before its first BLE time sync
+    const bool automated = opt.headless || !opt.scripts.empty() || !opt.runs.empty();
+    SimTela::initializeClock(automated);
 
     if (opt.data_dir.empty()) {
         const std::unique_ptr<char, decltype(&SDL_free)> base(SDL_GetBasePath(), SDL_free);
@@ -291,7 +305,6 @@ int main(int argc, char** argv) {
         }
         std::printf("[sim] TelaOS: + %d fixture files from %s\n", extras, name.c_str());
     }
-    const bool automated = opt.headless || !opt.scripts.empty() || !opt.runs.empty();
     const bool useDefaultProfile = opt.profile_dir.empty() && !opt.ephemeral && !automated && opt.extra_data.empty();
     if (useDefaultProfile) {
         opt.profile_dir = Sim::userProfilePath();
@@ -328,6 +341,14 @@ int main(int argc, char** argv) {
         return 1;
     }
     Sim::Desktop desktop(window, panel, pc);
+#ifdef TELA_SIM_AUDIO
+    if (opt.audio) {
+        const bool useOutput = automated && opt.profile_dir.empty();
+        const auto& directory = useOutput ? opt.out_dir : opt.profile_dir;
+        if (!SimAudio::enable(directory))
+            return 1;
+    }
+#endif
     if (has_window)
         desktop.start(!automated && !opt.ephemeral ? opt.profile_dir : fs::path{}, opt.zoom,
                       opt.board_requested || automated, opt.font_smoothing, opt.desktop_scale, opt.color_bits,
@@ -335,14 +356,18 @@ int main(int argc, char** argv) {
 
     bool closed = false;
     uint32_t wall_start = SDL_GetTicks();
-    if (has_window) {
-        SimTela::setDelayHook([&window, &closed, &wall_start](uint32_t) {
+    // Audio is clocked by SDL even for a headless robot using a dummy device.
+    const bool realTime = has_window || opt.audio;
+    if (realTime) {
+        SimTela::setDelayHook([&window, &closed, &wall_start, has_window](uint32_t) {
             // the window is the simulator's: not the watch's memory, not the watch's stack
-            SimStack::onHost([&window, &closed, &wall_start] {
+            SimStack::onHost([&window, &closed, &wall_start, has_window] {
                 SimHeap::Host host;
-                if (!window.pump())
-                    closed = true;
-                window.present();
+                if (has_window) {
+                    if (!window.pump())
+                        closed = true;
+                    window.present();
+                }
                 const uint32_t wall = SDL_GetTicks() - wall_start;
                 if (SimTela::now() > wall)
                     SDL_Delay(SimTela::now() - wall);  // pace to the wall clock
@@ -356,12 +381,12 @@ int main(int argc, char** argv) {
     }
     if (!SimStorage::healthy())
         return 1;
-    if (!opt.open_bax.empty()) {
+    if (!opt.open_file.empty()) {
         if (has_window) {
-            desktop.open(opt.open_bax);
+            desktop.open(opt.open_file);
         } else {
             std::string message;
-            if (!SimPreview::open(opt.open_bax, message)) {
+            if (!SimPreview::open(opt.open_file, message)) {
                 std::fprintf(stderr, "[sim] %s\n", message.c_str());
                 return 1;
             }
@@ -389,7 +414,14 @@ int main(int argc, char** argv) {
     };
 
     Sim::RobotHooks hooks;
-    hooks.findById = [](const std::string& id) { return g_core.get(id.c_str()); };
+    hooks.findById = [](const std::string& id) {
+#if __has_include("ui/ui_webview.h")
+        const auto pos = id.find("::");
+        if (pos != id.npos)
+            return UI::WebView::find(id.substr(0, pos), id.substr(pos + 2));
+#endif
+        return g_core.get(id.c_str());
+    };
     hooks.stateVar = [](const std::string& var, std::string& value) {
         if (!g_core.store().has(var.c_str())) return false;
         value = g_core.store().getAsString(var.c_str()).c_str();
@@ -500,6 +532,10 @@ int main(int argc, char** argv) {
         return true;
     };
 
+    // Boot and preview loading can take longer than the first scripted wait.
+    // Start pacing at the first command so HTTP can run between frames.
+    if (realTime && automated)
+        wall_start = SDL_GetTicks() - SimTela::now();
     Sim::Robot robot(panel, advance, opt.out_dir, hooks);
     bool ok = true;
     for (const auto& s : opt.scripts) {
@@ -510,7 +546,7 @@ int main(int argc, char** argv) {
     }
     SimStack::setScenario("", "");
 
-    if (has_window && !closed && !robot.quitRequested()) {
+    if (ok && has_window && !closed && !robot.quitRequested()) {
         while (advance(100)) {
         }
     } else if (!has_window && opt.scripts.empty() && opt.runs.empty()) {
@@ -548,9 +584,12 @@ int main(int argc, char** argv) {
         if (auto* screen = lv_screen_active())
             lv_obj_clean(screen);
     });
-    if (has_window) {
+    if (realTime)
         SimTela::setDelayHook({});
+#ifdef TELA_SIM_AUDIO
+    SimAudio::shutdown();
+#endif
+    if (has_window)
         window.close();
-    }
     return (ok && robot.failed() == 0 && SimStorage::healthy()) ? 0 : 1;
 }

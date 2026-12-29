@@ -21,12 +21,22 @@ namespace HtmlFlow {
 
 // Tag is rendered by this layer (lower-case name)
 bool handles(const char* tag);
+// A standalone HTML file uses the document's own head, body and styles.
+void renderDocument(const char* source, lv_obj_t* page, bool glyphFallback = true);
+void renderFragment(std::string_view source, lv_obj_t* box);
 // No closing tag: br, hr, img, wbr, col, source, track, area, embed, meta, link, base...
 bool isVoid(const char* tag);
 // May contain itself (div-like): needs a depth-aware closing tag search
 bool isNestable(const char* tag);
 // <input> that follows HTML (has type=): checkbox, radio, range, submit... (else TelaOS input)
 bool isHtmlInput(const char* astart, const char* aend);
+// A table with TelaOS coordinates or dimensions is a native grid.
+bool isHtmlTable(std::string_view attrs);
+// Inline blocks inside an anonymous table cell keep their own natural height.
+constexpr auto kInlineCell = LV_OBJ_FLAG_USER_1;
+constexpr auto kFloatRight = LV_OBJ_FLAG_USER_4;
+constexpr auto kAutoLeft = LV_OBJ_FLAG_USER_2;
+constexpr auto kAutoRight = LV_OBJ_FLAG_USER_3;
 // End tag may be omitted: li, dt, dd, p, td, th, tr, thead, tbody, tfoot, option, rt, rp
 bool hasOptionalEnd(const char* tag);
 // Where such an element ends without its end tag: at the next sibling that implies it
@@ -42,6 +52,7 @@ void create(const char* tag, const char* astart, const char* aend, const char* c
 // With media, only if the screen fits it (media="(prefers-color-scheme: dark)"). rel="alternate
 // stylesheet", disabled, an address of the network and a file that is not there are left out, as
 // a browser leaves out what it does not load
+bool linksStylesheet(std::string_view rel);
 void linkStylesheet(std::string_view rel, std::string_view href, std::string_view media, bool disabled);
 
 // The color the text of host's HTML inherits: what html {} and body {} say (Css::canvas()), in
@@ -61,6 +72,8 @@ bool isPositioned(const char* tag, const char* astart, const char* aend);
 lv_obj_t* flowBox(lv_obj_t* parent);
 // A flow box: a block of an HTML page, its children stack top to bottom
 bool inFlow(lv_obj_t* box);
+// Text rows and list markers use flex internally, independently of CSS display.
+bool isTextBlock(std::string_view tag);
 // While the flow builds a TelaOS control in its lines (a <button> in a paragraph, <input
 // type="submit">): one that flows (no x, y, align) takes a browser's size, before its CSS
 bool browserSized();
@@ -91,7 +104,22 @@ lv_obj_t* contentOf(lv_obj_t* obj);
 // Around CSS applied again to obj (a script changed a class): the margins this layer wrote into
 // it go before, so that CSS's own come back; after, those it has now are its margins
 void marginsAside(lv_obj_t* obj);
-void restyled(lv_obj_t* obj, const char* tag);
+void restyled(lv_obj_t* obj, const char* tag, std::string_view attrs);
+#ifndef LVGL_MOCK_ENABLED
+// The line layout recalculates these offsets from the new font metrics.
+bool isLineAdjustment(lv_obj_t* object, lv_style_prop_t property);
+#endif
+// Signed rounding error in 1/64 px carried into the next block.
+int flowRemainder(const lv_obj_t* box);
+// Limit the preferred width to the available space, keeping unbreakable words.
+int32_t shrinkToFit(lv_obj_t* box, int32_t available);
+// Carry the fractional offset of breaks before the table into its row layout.
+int tableBreaks(lv_obj_t* host, std::string_view content);
+// Border spacing around and between the rows of a table in HTML flow.
+void tableDefaults(lv_obj_t* table);
+void spaceTableRows(lv_obj_t* table);
+// Share intrinsic column widths across rows and recompute them on layout changes.
+void sizeTableColumns(lv_obj_t* table, int offset);
 // checked= from a script: a checkbox or a switch takes it, a radio turns the rest of its group
 // off. No change event and no bind=, as a browser fires none. false: obj is none of them
 bool setChecked(lv_obj_t* obj, bool on);
@@ -105,6 +133,6 @@ bool hasFlowContent(const char* html, size_t len);
 void applyDir(lv_obj_t* obj, const char* dir);
 // Make a TelaOS container stack its children like an HTML block (div without flex=)
 void makeFlow(lv_obj_t* container);
-void renderContent(const char* html, size_t len, lv_obj_t* container);
+void renderContent(const char* html, size_t len, lv_obj_t* container, bool inheritText);
 
 }  // namespace HtmlFlow

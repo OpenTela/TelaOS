@@ -26,10 +26,14 @@ extern "C" {
 
 namespace UI {
 
+enum class TextCase : uint8_t { None, Upper, Lower, Inherit };
+enum class FontFamily : uint8_t { Ubuntu, Serif, Sans, Mono, DejaVu, Inherit };
+
 #ifdef TELAOS_SIM
-#define TELA_DESKTOP_FONTS 1
-const lv_font_t* desktopFont(int logicalSize, bool bold, bool italic);
-int desktopFontFace(const lv_font_t* font, int& logicalSize);
+#define TELA_DESKTOP_FONTS 2
+int desktopFontScale();
+const lv_font_t* desktopFont(int logicalSize, bool bold, bool italic, FontFamily family);
+int desktopFontFace(const lv_font_t* font, int& logicalSize, FontFamily& family, int* pixels);
 #endif
 
 class Font {
@@ -42,11 +46,21 @@ public:
     // The size get() draws for a requested one: the nearest of 12, 14, 16, 18, 20, 24, 28, 32, 36,
     // 40, 48 and 72, the larger of two as near (22 → 24)
     static int nearest(int requested);
+    static uint32_t caseGlyph(uint32_t cp, TextCase mode);
     // The font of the nearest size. 16, 32, 48 and 72 are in flash; the sizes between, the bold,
     // italic and bold italic faces and the icons are files on LittleFS, each loaded the first time
     // it is asked for. Without the file of a size, the nearest size in flash; without the file of a
     // face, the nearest face there is: bold italic, bold, italic, regular.
-    static const lv_font_t* get(int size = SMALL, bool bold = false, bool italic = false);
+    static const lv_font_t* get(int size = SMALL, bool bold = false, bool italic = false,
+                                FontFamily family = FontFamily::Ubuntu);
+    // Whole pixels to add after this word, retaining the fractional part for the next one.
+    static int wordAdjustment(const lv_font_t* font, const char* text, int& remainder, int gap);
+    static FontFamily familyOf(const lv_font_t* font);
+    // A view of the same font. Does not modify the source face or the text.
+    static const lv_font_t* withSubstitutions(const lv_font_t* font, bool enabled = true);
+    // Resolve both settings in one view when a child changes its face.
+    static const lv_font_t* styled(const lv_font_t* face, const lv_font_t* parent,
+                                   TextCase mode = TextCase::Inherit, int glyphFallback = -1);
     static const lv_font_t* defaultFont();
     // The size of a font get() gives (12 … 72), bold or not; SMALL for any other font or none
     static int sizeOf(const lv_font_t* font);
@@ -61,6 +75,8 @@ public:
     static void loadFiles();
     // The code of an icon by its Material Symbols name ("home"); 0 if there is no such icon
     static uint32_t iconCode(std::string_view name);
+    // Standalone Material Symbols are sized in physical pixels.
+    static const lv_font_t* iconFace(int pixels);
 
 private:
     Font() = delete;

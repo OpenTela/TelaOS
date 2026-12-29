@@ -13,6 +13,8 @@ extern "C" {
 
 namespace LuaFetch {
 
+void process();
+void shutdown(lua_State* state);
 void registerAll(lua_State* L);
 
 } // namespace LuaFetch

@@ -13,6 +13,7 @@ class NimBLEServer;
 class NimBLEService;
 class NimBLECharacteristic;
 class NimBLEAdvertising;
+constexpr uint16_t BLE_HS_CONN_HANDLE_NONE = 0xffff;
 class NimBLEServerCallbacks;
 
 class NimBLEConnInfo {
@@ -40,12 +41,18 @@ public:
     void setValue(const uint8_t*, size_t) {}
     std::string getValue() { return ""; }
     void notify() {}
+    using Notify = bool (*)(const uint8_t*, size_t, uint16_t);
+    static inline Notify onNotify = nullptr;
+    bool notify(const uint8_t* data, size_t size, uint16_t peer) {
+        return !onNotify || onNotify(data, size, peer);
+    }
     void setCallbacks(NimBLECharacteristicCallbacks*) {}
 };
 
 class NimBLEServerCallbacks {
 public:
     virtual void onConnect(NimBLEServer*, NimBLEConnInfo&) {}
+    virtual void onMTUChange(uint16_t, NimBLEConnInfo&) {}
     virtual void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) {}
     virtual uint32_t onPassKeyDisplay() { return 123456; }
     virtual void onAuthenticationComplete(NimBLEConnInfo&) {}
@@ -85,12 +92,16 @@ public:
 class NimBLEServer {
 public:
     NimBLEService* createService(const char*) { return &service_; }
-    void setCallbacks(NimBLEServerCallbacks* cb) { g_nimble_mock.serverCallbacks = cb; }
+    // The tests reach the callbacks both ways: through the server and through the mock
+    void setCallbacks(NimBLEServerCallbacks* cb) { callbacks = cb; g_nimble_mock.serverCallbacks = cb; }
     NimBLEAdvertising* getAdvertising() { return &advertising_; }
     bool disconnect(uint16_t, uint8_t = 0) {
         ++g_nimble_mock.disconnects;
         return true;
     }
+    NimBLEServerCallbacks* callbacks = nullptr;
+    uint16_t mtu = 23;
+    uint16_t getPeerMTU(uint16_t) const { return mtu; }
 
 private:
     NimBLEService service_;

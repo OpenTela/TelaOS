@@ -91,8 +91,8 @@ int main() {
         uint32_t p00 = getPixel(canvas, 0, 0);
         uint32_t p99 = getPixel(canvas, 19, 19);
         uint32_t p09 = getPixel(canvas, 0, 19);
-        // All should be same non-zero color
-        if (p00 != 0 && p00 == p99 && p00 == p09) PASS();
+        if (p00 == 0xffff0000u && p00 == p99 && p00 == p09)
+            PASS();
         else { FAIL(""); printf("      p00=0x%08X p99=0x%08X p09=0x%08X\n", p00, p99, p09); }
     }
 

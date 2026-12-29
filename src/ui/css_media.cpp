@@ -9,7 +9,7 @@
  */
 #include "ui/css_media.h"
 #include "ui/css_values.h"
-#include "hal/display_hal.h"
+#include "ui/ui_webview.h"
 #include "lvgl.h"
 
 #include <cmath>
@@ -371,8 +371,8 @@ bool mediaQuery(std::string_view q, const CssScreen& screen) {
 
 CssScreen cssScreen() {
     CssScreen s;
-    s.width = display_get_width();
-    s.height = display_get_height();
+    s.width = WebView::width();
+    s.height = WebView::height();
     s.dpi = LV_DPI_DEF;
     return s;
 }
