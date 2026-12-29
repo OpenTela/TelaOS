@@ -3,7 +3,6 @@
  * Board Configuration — ESP32-4848S040
  *
  * Compile-time constants for this specific board.
- * Included globally via: -include hal/boards/esp4848s040/board_config.h
  *
  * Hardware:
  *   - MCU: ESP32-S3 (dual-core, 8MB PSRAM octal)
@@ -46,8 +45,13 @@
 #define PIN_LCD_SCK             48
 #define PIN_LCD_SDA             47
 
-// Backlight
-#define PIN_BACKLIGHT           38
+// Backlight. The visible minimum was measured at 500 Hz on a 480x480 panel.
+// Changing the PWM frequency changes the pulse width and requires a new measurement.
+#define PIN_BACKLIGHT               38
+#define BACKLIGHT_PWM_CHANNEL        0
+#define BACKLIGHT_PWM_HZ           500
+#define BACKLIGHT_PWM_BITS          12
+#define BACKLIGHT_MIN_DUTY_PERCENT   7
 
 // ============================================
 // RGB interface pins

@@ -60,4 +60,4 @@ void display_set_brightness(uint8_t level);
 // Sleep / Wake
 // TODO: per-board implementation (light sleep + touch wakeup on ESP32, etc.)
 void display_sleep();   // screen off, enter low-power mode
-void display_wake();    // restore screen, exit low-power mode
+void display_wake(uint8_t level = 255);    // restore screen, exit low-power mode

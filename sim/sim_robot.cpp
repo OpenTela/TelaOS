@@ -922,6 +922,14 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         }
         return true;
     }
+    // The panel backlight is independent of the raw pixel buffer.
+    if (cmd == "expect" && need(3) && a[1] == "backlight") {
+        const auto actual = std::to_string(panel_.brightness());
+        if (actual != a[2])
+            return fail("expected backlight " + a[2] + ", got " + actual);
+        ++passed_;
+        return true;
+    }
     // expect [@id] apart <px>   every two controls on the screen (in @id) at least <px> apart: none
     // sticks to another or covers it (isControl; a page that scrolls is checked whole)
     const bool apartAll = cmd == "expect" && need(3) && a[1] == "apart";

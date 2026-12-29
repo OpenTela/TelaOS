@@ -1,4 +1,7 @@
 #include "sim_desktop.h"
+#if __has_include("ui/ui_settings.h")
+#include "ui/ui_shade.h"
+#endif
 #if __has_include("ui/ui_clipboard.h")
 #include "ui/ui_clipboard.h"
 #endif
@@ -357,6 +360,10 @@ bool Desktop::applyDisplay(bool running, WindowCommand change) {
                     home();
                 }
             }
+#if __has_include("ui/ui_settings.h")
+            if (rebuild)
+                Shade::instance().relayout();
+#endif
             lv_obj_invalidate(lv_screen_active());
             if (colorOnly && panelChanged)
                 lv_refr_now(nullptr);

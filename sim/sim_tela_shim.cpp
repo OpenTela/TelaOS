@@ -2,6 +2,9 @@
 // global objects, log_printf, the clock and the flash file system.
 #include "sim_tela.h"
 #include "sim_host_path.h"
+#include "../src/utils/timezone.h"
+#include <chrono>
+#include <cstdlib>
 
 #include "Arduino.h"
 #include "LittleFS.h"  // TelaCI's in-memory LittleFS: same API, already covered by their tests
@@ -40,14 +43,16 @@ extern "C" int log_printf(const char* fmt, ...) {
 
 namespace {
 uint32_t g_ms = 0;
-time_t g_epoch = 1793354970;  // power-on wall clock: 2026-10-30 10:09:30 UTC
+bool scriptedClock = true;
+int64_t clockShift = 0;
+std::string originalZone;
+bool hadZone = false;
 std::function<void(uint32_t)> g_delay_hook;
 }  // namespace
 
-// The linker redirects time() in TelaOS (launcher clock, Lua os.time) so it reads
-// the virtual clock, so screenshots do not depend on when the simulator was started.
+// Firmware and Lua read the same clock. Uptime and timers never use the wall clock.
 extern "C" time_t TELA_TIME_WRAPPER(time_t* t) {
-    const time_t now = g_epoch + static_cast<time_t>(g_ms / 1000);
+    const time_t now = SimTela::clockSource() + clockShift;
     if (t) *t = now;
     return now;
 }
@@ -61,6 +66,46 @@ void sim_delay(uint32_t ms) {
 }
 
 namespace SimTela {
+
+void initializeClock(bool automated) {
+    scriptedClock = automated;
+    const auto* zone = std::getenv("TZ");
+    hadZone = zone != nullptr;
+    originalZone = zone ? zone : "";
+    restoreLocalZone();
+}
+
+time_t clockSource() {
+    // Reproducible robot screenshots start on 2026-10-30 at 10:09:30 UTC.
+    if (scriptedClock)
+        return 1793354970 + static_cast<time_t>(g_ms / 1000);
+    using HostClock = std::chrono::system_clock;
+    return HostClock::to_time_t(HostClock::now());
+}
+
+void setClockShift(int64_t seconds) {
+    clockShift = seconds;
+}
+
+int64_t savedClockShift() {
+    // A replay starts at the same epoch with zero uptime. Restore the last
+    // confirmed time there. An interactive clock keeps advancing on the host.
+    return scriptedClock ? clockShift + g_ms / 1000 : clockShift;
+}
+
+void restoreLocalZone() {
+    if (scriptedClock || hadZone) {
+        setLocalTimezone(scriptedClock ? "UTC0" : originalZone.c_str());
+        return;
+    }
+#ifdef _WIN32
+    _putenv_s("TZ", "");
+    _tzset();
+#else
+    unsetenv("TZ");
+    tzset();
+#endif
+}
 
 uint32_t now() { return g_ms; }
 
