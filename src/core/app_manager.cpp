@@ -805,6 +805,7 @@ bool Manager::launchNative(NativeApp* app) {
     display_unlock();
     
     m_currentNative = app;
+    m_currentApp = app->name();
     m_inLauncher = false;
     
     app->onCreate();

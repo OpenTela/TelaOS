@@ -637,7 +637,8 @@ class BLEAssistant:
             # Maybe it's just a .bax file
             if os.path.isfile(app_dir):
                 app_name = os.path.splitext(os.path.basename(app_dir))[0]
-                data = open(app_dir, "rb").read()
+                with open(app_dir, "rb") as stream:
+                    data = stream.read()
                 files = [(os.path.basename(app_dir), data)]
             else:
                 print(f"  Not found: {app_dir}")
@@ -647,11 +648,24 @@ class BLEAssistant:
             files = []
             for fname in sorted(os.listdir(app_dir)):
                 fpath = os.path.join(app_dir, fname)
-                if os.path.isfile(fpath):
-                    files.append((fname, open(fpath, "rb").read()))
+                if os.path.isfile(fpath) and not os.path.islink(fpath):
+                    with open(fpath, "rb") as stream:
+                        files.append((fname, stream.read()))
+            # BAX resolves relative image names in resources/. The receiver
+            # supports this one subdirectory in the same multi-file transfer.
+            resources = os.path.join(app_dir, "resources")
+            if os.path.isdir(resources) and not os.path.islink(resources):
+                for fname in sorted(os.listdir(resources)):
+                    fpath = os.path.join(resources, fname)
+                    if os.path.isfile(fpath) and not os.path.islink(fpath):
+                        with open(fpath, "rb") as stream:
+                            files.append(("resources/" + fname, stream.read()))
 
         if not files:
             print("  No files to push")
+            return
+        if len(files) > 16 or any(len(name.encode("utf-8")) >= 48 for name, _ in files):
+            print("  app push supports 16 files with paths up to 47 UTF-8 bytes")
             return
 
         log("->", f"Push {app_name}: {len(files)} files")
@@ -736,94 +750,17 @@ class BLEAssistant:
 
 
 def _decode_screenshot(data, w, h, color, fmt, raw_size):
-    """Decode LZ4-compressed screenshot to PNG. Returns filename or None."""
-    try:
-        import lz4.block
-    except ImportError:
-        log("!", "lz4 not installed (pip install lz4), saving raw")
-        return None
-    try:
-        from PIL import Image
-    except ImportError:
-        log("!", "Pillow not installed (pip install Pillow), saving raw")
-        return None
-    
-    if fmt != "lz4":
-        return None
-    
-    # Decompress LZ4
-    pixels_raw = lz4.block.decompress(bytes(data), uncompressed_size=raw_size)
-    
-    img = Image.new("RGB", (w, h))
-    
-    if color == "pal":
-        # Palette format: [1:count][N*2:palette RGB565][pixels: 4bpp if N<=16, 8bpp if N<=256]
-        pos = 0
-        pal_count = pixels_raw[pos]; pos += 1
-        palette = []
-        for i in range(pal_count):
-            lo = pixels_raw[pos]; hi = pixels_raw[pos + 1]; pos += 2
-            rgb565 = lo | (hi << 8)
-            r = ((rgb565 >> 11) & 0x1F) * 255 // 31
-            g = ((rgb565 >> 5) & 0x3F) * 255 // 63
-            b = (rgb565 & 0x1F) * 255 // 31
-            palette.append((r, g, b))
-        
-        px = img.load()
-        if pal_count <= 16:
-            # 4bpp: 2 pixels per byte (high nibble first)
-            pi = 0
-            for y in range(h):
-                for x in range(w):
-                    byte_idx = pi // 2
-                    if pi % 2 == 0:
-                        idx = (pixels_raw[pos + byte_idx] >> 4) & 0x0F
-                    else:
-                        idx = pixels_raw[pos + byte_idx] & 0x0F
-                    if idx < len(palette):
-                        px[x, y] = palette[idx]
-                    pi += 1
-        else:
-            # 8bpp: 1 pixel per byte
-            for y in range(h):
-                for x in range(w):
-                    idx = pixels_raw[pos + y * w + x]
-                    if idx < len(palette):
-                        px[x, y] = palette[idx]
-    
-    elif color == "rgb16":
-        # RGB565: 2 bytes per pixel (little-endian)
-        px = img.load()
-        for y in range(h):
-            for x in range(w):
-                off = (y * w + x) * 2
-                lo = pixels_raw[off]; hi = pixels_raw[off + 1]
-                rgb565 = lo | (hi << 8)
-                r = ((rgb565 >> 11) & 0x1F) * 255 // 31
-                g = ((rgb565 >> 5) & 0x3F) * 255 // 63
-                b = (rgb565 & 0x1F) * 255 // 31
-                px[x, y] = (r, g, b)
-    
-    elif color == "rgb8":
-        # RGB332: 1 byte per pixel
-        px = img.load()
-        for y in range(h):
-            for x in range(w):
-                v = pixels_raw[y * w + x]
-                r = ((v >> 5) & 0x07) * 255 // 7
-                g = ((v >> 2) & 0x07) * 255 // 7
-                b = (v & 0x03) * 255 // 3
-                px[x, y] = (r, g, b)
-    
-    elif color == "gray":
-        img = Image.frombytes("L", (w, h), bytes(pixels_raw[:w*h]))
-    
-    elif color == "bw":
-        img = Image.frombytes("1", (w, h), bytes(pixels_raw[:(w*h+7)//8]))
-    
+    """Save a decoded screenshot, letting the caller preserve raw data on failure."""
+    if __package__:
+        from .tela_screen import decode_screenshot
     else:
+        from tela_screen import decode_screenshot
+    try:
+        img = decode_screenshot(data, w, h, color, fmt, raw_size)
+    except (ImportError, ValueError, RuntimeError) as error:
+        log("!", f"Screenshot decode failed: {error}")
         return None
-    
+
     os.makedirs("screens", exist_ok=True)
     fname = os.path.join("screens", f"screen_{int(time.time())}.png")
     img.save(fname)
