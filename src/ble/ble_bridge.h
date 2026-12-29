@@ -35,4 +35,8 @@ int sendFetchRequest(const char* method, const char* url, const char* body,
                      ResponseCallback callback, bool redirects = true,
                      bool publicOnly = false, const P::String& corsOrigin = {}, bool document = false);
 
+/// Forget the callbacks of the fetches still on their way: their replies find none. For when
+/// the app that asked is gone - its callbacks hold its closed Lua state
+void dropFetchCallbacks();
+
 } // namespace BLEBridge
