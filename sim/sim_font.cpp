@@ -84,10 +84,14 @@ void SimTela::setDesktopFontScale(int percent) { desktopScale = percent; }
 
 #ifdef TELA_DESKTOP_FONTS
 namespace UI {
-int desktopFontScale() { return desktopScale ? desktopScale : 100; }
-}
+#if TELA_DESKTOP_FONTS == 1
+// The simulator can also render a PR base with the Ubuntu-only font API.
+enum class FontFamily { Ubuntu, Inherit };
+#endif
 
-const lv_font_t* UI::desktopFont(int logicalSize, bool bold, bool italic, FontFamily family) {
+int desktopFontScale() { return desktopScale ? desktopScale : 100; }
+
+const lv_font_t* desktopFont(int logicalSize, bool bold, bool italic, FontFamily family) {
 #if LV_USE_TINY_TTF
     if (!desktopScale || family == FontFamily::Inherit)
         return nullptr;
@@ -122,7 +126,7 @@ const lv_font_t* UI::desktopFont(int logicalSize, bool bold, bool italic, FontFa
 #endif
 }
 
-int UI::desktopFontFace(const lv_font_t* font, int& logicalSize, FontFamily& family, int* pixels) {
+int desktopFontFace(const lv_font_t* font, int& logicalSize, FontFamily& family, int* pixels) {
 #if LV_USE_TINY_TTF
     for (const auto& entry : fonts) {
         if (entry.font == font) {
@@ -141,6 +145,18 @@ int UI::desktopFontFace(const lv_font_t* font, int& logicalSize, FontFamily& fam
 #endif
     return -1;
 }
+
+#if TELA_DESKTOP_FONTS == 1
+const lv_font_t* desktopFont(int logicalSize, bool bold, bool italic) {
+    return desktopFont(logicalSize, bold, italic, FontFamily::Ubuntu);
+}
+
+int desktopFontFace(const lv_font_t* font, int& logicalSize) {
+    FontFamily family = FontFamily::Ubuntu;
+    return desktopFontFace(font, logicalSize, family, nullptr);
+}
+#endif
+}  // namespace UI
 #endif
 
 extern "C" const void* sim_font_get_glyph_bitmap(lv_font_glyph_dsc_t* glyph, lv_draw_buf_t* scratch) {

@@ -22,8 +22,13 @@ public:
         return true;
     }
     bool initTouch() override { return true; }
-    bool canDimBacklight() const { return true; }
+#ifdef TELA_DEVICE_BACKLIGHT_CALIBRATION
+    bool canDimBacklight() const override { return true; }
     void setBrightness(uint8_t level) override { Sim::Panel::setBrightness(backlightDuty(level, 255)); }
+#else
+    // Older firmware has no panel calibration and always rendered at full brightness.
+    void setBrightness(uint8_t) override {}
+#endif
     lv_display_flush_cb_t getFlushCallback() override { return &Sim::Panel::flushCb; }
     lv_indev_read_cb_t getTouchCallback() override { return &Sim::Panel::touchReadCb; }
 
