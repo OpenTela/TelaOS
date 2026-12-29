@@ -2,7 +2,8 @@
 //
 // An app's <timer> tags are FreeRTOS timers (ScriptManager). On the watch the timer task fires
 // them; here delay() does, when the virtual time passes their deadline (sim_timers.cpp). Found
-// before TelaCI's stub (ci/stubs/freertos/timers.h), whose timers are never created.
+// before TelaCI's header of the same name (ci/stubs/freertos/timers.h): a timer service for the
+// tests on stubs, run by the test.
 #pragma once
 
 #include "freertos/FreeRTOS.h"
