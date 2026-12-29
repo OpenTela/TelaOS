@@ -145,7 +145,7 @@ jobs:
         run: python3 .github/scripts/style_check.py --base HEAD^1 .
 
   firmware:
-    name: Firmware (${{ matrix.board }}, JS ${{ matrix.js }})
+    name: Firmware (${{ matrix.board }}, JS ${{ matrix.js }})${{ matrix.audio_label }}
     if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -158,6 +158,8 @@ jobs:
           - {board: esp4848s040, js: '0'}
           - {board: esp4848s040, js: '1'}
           - {board: twatch2020, js: '0'}
+          - {board: esp4848s040, js: '0', audio_label: ' + recorder', audio_flags: '-DTELA_AUDIO_RECORDER=1'}
+          - {board: esp4848s040, js: '0', audio_label: ' + NS4168', audio_flags: '-DTELA_AUDIO_NS4168=1'}
     steps:
       - uses: actions/checkout@v6
       - name: PlatformIO packages
@@ -175,6 +177,7 @@ jobs:
         shell: bash
         env:
           TELA_SUPPORT_JS: ${{ matrix.js }}
+          PLATFORMIO_BUILD_FLAGS: ${{ matrix.audio_flags }}
         run: pio run -e "${{ matrix.board }}" 2>&1 | tee build.log
       - name: Check linked JavaScript capability
         shell: bash
@@ -187,6 +190,17 @@ jobs:
             grep -q ' JS_Eval$' symbols.txt
           elif grep -q ' JS_NewRuntime2$' symbols.txt; then
             echo "Unexpected JavaScript VM in the Lua-only build"
+            exit 1
+          fi
+      - name: Check linked audio capability
+        shell: bash
+        run: |
+          nm -C ".pio/build/${{ matrix.board }}/firmware.elf" > audio-symbols.txt
+          if [[ -n '${{ matrix.audio_flags }}' ]]; then
+            grep -q 'Groove::Engine::next()' audio-symbols.txt
+            grep -q 'Audio::Recorder::service()' audio-symbols.txt
+          elif grep -Eq 'LuaSynth::|Groove::|Audio::Recorder::|PcmMonitor::' audio-symbols.txt; then
+            echo "Unexpected sequencer or recorder in a build without audio"
             exit 1
           fi
       - name: Size in the job summary

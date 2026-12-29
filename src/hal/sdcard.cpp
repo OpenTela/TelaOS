@@ -14,6 +14,19 @@
 namespace Sd {
 
 static const char* TAG = "SD";
+static unsigned mountUsers = 0;
+
+bool retainMount() {
+    if (!ensureMounted())
+        return false;
+    ++mountUsers;
+    return true;
+}
+
+void releaseMount() {
+    if (mountUsers)
+        --mountUsers;
+}
 
 #if defined(LVGL_MOCK_ENABLED)
 // -------- Host build (CI mock): no hardware, stub everything --------
@@ -78,7 +91,8 @@ bool mountSpi(int csPin, int mosiPin, int misoPin, int sckPin, int spiHost) {
 }
 
 bool unmount() {
-    if (!s_mounted) return false;
+    if (!s_mounted || mountUsers != 0)
+        return false;
     esp_vfs_fat_sdcard_unmount(kMountPoint, s_card);
     if (s_spiHost >= 0) spi_bus_free((spi_host_device_t) s_spiHost);
     s_card = nullptr; s_mounted = false; s_spiHost = -1;

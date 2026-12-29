@@ -16,6 +16,8 @@
 
 #define TELA_DEVICE_BACKLIGHT_CALIBRATION 1
 
+namespace Audio { class Output; }
+
 class Device {
 public:
     virtual ~Device() = default;
@@ -36,6 +38,7 @@ public:
 
     // ---- Optional storage (default: board has no SD card) ----
     virtual bool mountSdCard() { return false; }
+    virtual Audio::Output* audioOutput() { return nullptr; }
 
     // ---- Callback providers (called once, result stored by LVGL) ----
     virtual lv_display_flush_cb_t  getFlushCallback() = 0;

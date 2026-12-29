@@ -19,6 +19,10 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
 #include "driver/gpio.h"
+#if TELA_AUDIO_RECORDER
+#include "driver/ledc.h"
+#include <algorithm>
+#endif
 
 // ============================================
 // Module-level state (accessed by C callbacks)
@@ -292,6 +296,16 @@ static_assert(BACKLIGHT_MIN_DUTY_PERCENT <= 100, "Invalid backlight minimum");
 } // namespace
 
 void Esp4848S040::setBrightness(uint8_t level) {
+#if TELA_AUDIO_RECORDER
+    // User brightness, sleep and calibration always preempt panel sound.
+    const std::lock_guard<std::mutex> guard(panelLock_);
+    brightness_ = level;
+    if (toneHz_) {
+        stopPanelTone();
+        toneInterrupted_ = true;
+        return;
+    }
+#endif
     applyBrightness(level);
 }
 
@@ -325,6 +339,81 @@ void Esp4848S040::applyBrightness(uint8_t level) {
     log_d("Backlight level %u, duty %u/%u", level, duty, periodTicks);
 }
 
+#if TELA_AUDIO_RECORDER
+namespace {
+static_assert(BACKLIGHT_PWM_CHANNEL == 0, "Timer 0 is reserved for the panel");
+constexpr auto panelMode = LEDC_LOW_SPEED_MODE;
+constexpr auto panelTimer = LEDC_TIMER_0;
+}
+
+void Esp4848S040::stopPanelTone() {
+    sequenceLimit_ = 0;
+    toneInterrupted_ = false;
+    if (!toneHz_)
+        return;
+    toneHz_ = 0;
+    measuredHz_.store(0);
+    const auto restored = ledc_set_freq(panelMode, panelTimer, BACKLIGHT_PWM_HZ);
+    if (restored != ESP_OK) {
+        ledcDetachPin(PIN_BACKLIGHT);
+        pwmAttached_ = false;
+    }
+    applyBrightness(brightness_);
+}
+
+bool Esp4848S040::tunePanel(unsigned hz) {
+    if (hz == toneHz_)
+        return true;
+    toneHz_ = hz;
+    if (ledc_set_freq(panelMode, panelTimer, hz) != ESP_OK)
+        return false;
+    const unsigned actual = ledcReadFreq(BACKLIGHT_PWM_CHANNEL);
+    measuredHz_.store(actual);
+    return actual != 0;
+}
+
+// Only the UI task can acquire the backlight or change its duty.
+unsigned Esp4848S040::setPanelTone(unsigned hz, bool sequence) {
+    const std::lock_guard<std::mutex> guard(panelLock_);
+    if (!hz) {
+        stopPanelTone();
+        return 0;
+    }
+    if (toneInterrupted_ || brightness_ == 0)
+        return 0;
+    // Keep pulses at least as wide as the calibrated minimum at 500 Hz.
+    constexpr uint8_t level = 155;
+    const unsigned duty = backlightDuty(level, periodTicks);
+    const unsigned floor = backlightDuty(1, periodTicks);
+    const unsigned limit = std::min(3200u, BACKLIGHT_PWM_HZ * duty / floor);
+    if (hz < 500 || hz > limit) {
+        stopPanelTone();
+        return 0;
+    }
+    if (!toneHz_) {
+        applyBrightness(level);
+        if (!pwmAttached_)
+            return 0;
+    }
+    sequenceLimit_ = sequence ? limit : 0;
+    if (!tunePanel(hz))
+        stopPanelTone();
+    return panelHz();
+}
+
+// Audio gets one chance per DMA block. Skip the note during a UI change.
+// The shared lock also prevents switching the divider after a sleep request.
+bool Esp4848S040::tunePanelSequence(unsigned hz) {
+    const std::unique_lock<std::mutex> guard(panelLock_, std::try_to_lock);
+    if (!guard || !sequenceLimit_)
+        return true;
+    const unsigned frequency = std::clamp(hz, 500u, sequenceLimit_);
+    if (tunePanel(frequency))
+        return true;
+    stopPanelTone();
+    return false;
+}
+#endif
 
 lv_display_flush_cb_t Esp4848S040::getFlushCallback() {
     return esp4848s040_flush;

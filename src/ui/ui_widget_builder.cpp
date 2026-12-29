@@ -1940,10 +1940,13 @@ static lv_obj_t* imageFile(lv_obj_t* parent, const P::String& path, int32_t& w, 
     return jpeg ? UI::Jpeg::create(parent, bytes, w, h) : UI::Svg::document(parent, bytes, w, h, fit);
 }
 
+static void surface_touch_handler(lv_event_t* e);
+
 void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool html) {
     auto attrs = parseCommonAttrs(astart, aend);
     auto src = getAttr(astart, aend, "src");
     auto onclick = getAttr(astart, aend, "onclick");
+    const auto ontap = html ? P::String{} : getAttr(astart, aend, "ontap");
     auto align = getAttr(astart, aend, "align");
     
     int32_t x = getAttrCoordW(astart, aend, "x", 0, parent);
@@ -1985,8 +1988,11 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
     }
     
 #ifndef LVGL_MOCK_ENABLED
-    const bool htmlImage = html && !remote && img && lv_obj_check_type(img, &lv_image_class);
-    if (htmlImage && !prepareHtmlImage(img, w, h, fit.maxHeight)) {
+    // A coordinate-addressable instrument panel must draw its actual pixels
+    // at the requested size. Retain the decoded raster across display flushes.
+    const bool fitted = html || !ontap.empty();
+    const bool localImage = fitted && !remote && img && lv_obj_check_type(img, &lv_image_class);
+    if (localImage && !prepareHtmlImage(img, w, h, fit.maxHeight)) {
         lv_obj_delete(img);
         img = nullptr;
     }
@@ -2008,10 +2014,11 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
         lv_obj_set_size(img, w, h);
     }
     
-    // Make clickable if onclick specified
-    if (!onclick.empty()) {
+    const bool withCoordinates = !ontap.empty() && w > 0 && h > 0;
+    if (!onclick.empty() || withCoordinates) {
         lv_obj_add_flag(img, LV_OBJ_FLAG_CLICKABLE);
-        fingerRoom(img, ClickArea::IMAGE, HtmlFlow::browserSized() || HtmlFlow::inFlow(parent));
+        if (!withCoordinates)
+            fingerRoom(img, ClickArea::IMAGE, HtmlFlow::browserSized() || HtmlFlow::inFlow(parent));
         ensureId(attrs, "_img", true);
         
         ElementDesc imd;
@@ -2023,7 +2030,15 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
         applyStaticDisabled(imd.obj, attrs);
         imd.zIndex      = attrs.zIndex;
         int idx = g_core.app().addElement(imd);
-        Widget{img}.on(LV_EVENT_CLICKED, button_click_handler, idx);
+        if (withCoordinates) {
+            auto& element = g_core.app().elements[idx];
+            element->ontap = ontap;
+            element->canvasWidth = w;
+            element->canvasHeight = h;
+            Widget{img}.on(LV_EVENT_CLICKED, surface_touch_handler, idx);
+        } else {
+            Widget{img}.on(LV_EVENT_CLICKED, button_click_handler, idx);
+        }
     } else if (!attrs.id.empty() || attrs.hasDynamicVisible) {
         ensureId(attrs, "_img", false);
         ElementDesc imd2;
@@ -2037,14 +2052,13 @@ void create_image(const char *astart, const char *aend, lv_obj_t *parent, bool h
     }
 }
 
-// Canvas touch handler
-static void canvas_touch_handler(lv_event_t* e) {
+// Coordinate callbacks for canvas and image surfaces.
+static void surface_touch_handler(lv_event_t* e) {
     lv_obj_t* canvas = (lv_obj_t*)lv_event_get_target(e);
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
     
     if (idx < 0 || idx >= (int)g_core.app().elements.size()) return;
     auto& elem = g_core.app().elements[idx];
-    if (!elem->is_canvas) return;
     
     lv_event_code_t code = lv_event_get_code(e);
     
@@ -2060,18 +2074,12 @@ static void canvas_touch_handler(lv_event_t* e) {
     lv_point_t point;
     lv_indev_get_point(indev, &point);
     
-    // Get canvas position
-    int32_t canvas_x = lv_obj_get_x(canvas);
-    int32_t canvas_y = lv_obj_get_y(canvas);
-    
-    lv_obj_t* parent = lv_obj_get_parent(canvas);
-    if (parent) {
-        canvas_x += lv_obj_get_x(parent);
-        canvas_y += lv_obj_get_y(parent);
-    }
-    
-    int32_t local_x = point.x - canvas_x;
-    int32_t local_y = point.y - canvas_y;
+    // The pointer is in display coordinates. LVGL includes all ancestor
+    // translations, padding and scroll offsets in the object's display area.
+    lv_area_t bounds{};
+    lv_obj_get_coords(canvas, &bounds);
+    const int32_t local_x = point.x - bounds.x1;
+    const int32_t local_y = point.y - bounds.y1;
     
     // Clamp to canvas bounds
     if (local_x < 0 || local_x >= elem->canvasWidth) return;
@@ -2190,10 +2198,10 @@ void create_canvas(const char *astart, const char *aend, lv_obj_t *parent) {
         lv_obj_add_flag(canvas, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(canvas, LV_OBJ_FLAG_CLICK_FOCUSABLE);
         Widget wb{canvas};
-        wb.on(LV_EVENT_PRESSED, canvas_touch_handler, idx);
-        wb.on(LV_EVENT_PRESSING, canvas_touch_handler, idx);
-        wb.on(LV_EVENT_CLICKED, canvas_touch_handler, idx);
-        wb.on(LV_EVENT_LONG_PRESSED, canvas_touch_handler, idx);
+        wb.on(LV_EVENT_PRESSED, surface_touch_handler, idx);
+        wb.on(LV_EVENT_PRESSING, surface_touch_handler, idx);
+        wb.on(LV_EVENT_CLICKED, surface_touch_handler, idx);
+        wb.on(LV_EVENT_LONG_PRESSED, surface_touch_handler, idx);
     }
 }
 
