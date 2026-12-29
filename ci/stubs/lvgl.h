@@ -125,6 +125,10 @@ extern const lv_font_t lv_font_montserrat_16;
 #define LV_OBJ_FLAG_OVERFLOW_VISIBLE (1 << 20)
 #define LV_OBJ_FLAG_IGNORE_LAYOUT    (1 << 17)
 #define LV_OBJ_FLAG_FLOATING         (1 << 21)
+#define LV_OBJ_FLAG_USER_2 (1 << 28)
+#define LV_OBJ_FLAG_USER_3 (1 << 29)
+#define LV_OBJ_FLAG_USER_4 (1 << 30)
+#define LV_OBJ_FLAG_USER_1           (1 << 27)
 typedef uint32_t lv_obj_flag_t;
 
 typedef uint8_t lv_border_side_t;
@@ -428,6 +432,11 @@ inline bool lv_obj_has_flag(lv_obj_t* obj, int flag) {
         case LV_OBJ_FLAG_OVERFLOW_VISIBLE: return w->overflowVisible;
         case LV_OBJ_FLAG_IGNORE_LAYOUT: return w->ignoreLayout;
         case LV_OBJ_FLAG_FLOATING: return w->floating;
+        case LV_OBJ_FLAG_USER_1: return w->user1;
+        case LV_OBJ_FLAG_USER_2: return w->user2;
+        case LV_OBJ_FLAG_USER_3: return w->user3;
+        case LV_OBJ_FLAG_USER_4:
+            return w->user4;
         case LV_OBJ_FLAG_CLICKABLE: return w->clickable;
         default: return false;
     }
@@ -457,6 +466,14 @@ inline void lv_obj_add_flag(lv_obj_t* obj, int flag) {
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_OVERFLOW_VISIBLE) obj->mock_widget->overflowVisible = true;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_IGNORE_LAYOUT) obj->mock_widget->ignoreLayout = true;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_FLOATING) obj->mock_widget->floating = true;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_1)
+        obj->mock_widget->user1 = true;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_2)
+        obj->mock_widget->user2 = true;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_3)
+        obj->mock_widget->user3 = true;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_4)
+        obj->mock_widget->user4 = true;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_CLICKABLE) obj->mock_widget->clickable = true;
 }
 inline void lv_obj_clear_flag(lv_obj_t* obj, int flag) {
@@ -465,6 +482,14 @@ inline void lv_obj_clear_flag(lv_obj_t* obj, int flag) {
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_OVERFLOW_VISIBLE) obj->mock_widget->overflowVisible = false;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_IGNORE_LAYOUT) obj->mock_widget->ignoreLayout = false;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_FLOATING) obj->mock_widget->floating = false;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_1)
+        obj->mock_widget->user1 = false;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_2)
+        obj->mock_widget->user2 = false;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_3)
+        obj->mock_widget->user3 = false;
+    if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_USER_4)
+        obj->mock_widget->user4 = false;
     if (obj && obj->mock_widget && flag == LV_OBJ_FLAG_CLICKABLE) obj->mock_widget->clickable = false;
 }
 inline void lv_obj_remove_flag(lv_obj_t* obj, int flag) {
@@ -537,8 +562,13 @@ inline void lv_obj_set_style_pad_left(lv_obj_t* obj, int pad, int) {
 inline void lv_obj_set_style_pad_right(lv_obj_t* obj, int pad, int) {
     if (obj && obj->mock_widget) obj->mock_widget->padRight = pad;
 }
-inline void lv_obj_set_style_pad_all(lv_obj_t* obj, int pad, int) {
-    if (obj && obj->mock_widget) obj->mock_widget->padAll = pad;
+inline void lv_obj_set_style_pad_all(lv_obj_t* obj, int pad, int part) {
+    if (obj && obj->mock_widget)
+        obj->mock_widget->padAll = pad;
+    lv_obj_set_style_pad_top(obj, pad, part);
+    lv_obj_set_style_pad_right(obj, pad, part);
+    lv_obj_set_style_pad_bottom(obj, pad, part);
+    lv_obj_set_style_pad_left(obj, pad, part);
 }
 #define lv_obj_set_style_pad_all lv_obj_set_style_pad_all
 #define lv_obj_set_style_pad_top lv_obj_set_style_pad_top
@@ -725,6 +755,8 @@ inline void lv_obj_set_scrollbar_mode(lv_obj_t* obj, int m) {
     (void)obj; (void)m;
 }
 inline void lv_obj_scroll_to_view(lv_obj_t*, int) {}
+inline int32_t lv_obj_get_scroll_y(lv_obj_t*) { return 0; }
+inline void lv_obj_scroll_to_y(lv_obj_t*, int32_t, int) {}
 inline void lv_obj_scroll_to_view_recursive(lv_obj_t*, int) {}
 inline void lv_obj_set_tile_id(lv_obj_t*, int, int, int) {}
 
@@ -899,6 +931,8 @@ inline lv_border_side_t lv_obj_get_style_border_side(lv_obj_t* obj, int) {
 inline int lv_obj_get_style_border_width(lv_obj_t* obj, int) { return MOCK_GET(borderWidth, 0); }
 inline int lv_obj_get_style_margin_right(lv_obj_t* obj, int) { return MOCK_GET(marginRight, 0); }
 inline int lv_obj_get_style_margin_left(lv_obj_t* obj, int) { return MOCK_GET(marginLeft, 0); }
+inline int lv_obj_get_style_margin_top(lv_obj_t* obj, int) { return MOCK_GET(marginTop, 0); }
+inline int lv_obj_get_style_margin_bottom(lv_obj_t* obj, int) { return MOCK_GET(marginBottom, 0); }
 inline uint16_t lv_font_get_glyph_width(const lv_font_t*, uint32_t, uint32_t) { return 4; }  // a space
 inline void lv_obj_mark_layout_as_dirty(lv_obj_t*) {}  // the mock lays nothing out
 inline int lv_obj_get_style_height(lv_obj_t* obj, int) { return MOCK_GET(h, 0); }
@@ -997,6 +1031,7 @@ inline void lv_obj_set_style_outline_color(lv_obj_t* obj, lv_color_t c, int sel)
 inline int lv_obj_get_style_pad_left(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padLeft : 0; }
 inline int lv_obj_get_style_pad_right(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padRight : 0; }
 inline int lv_obj_get_style_pad_column(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padColumn : 0; }
+inline int lv_obj_get_style_pad_row(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padRow : 0; }
 // The font set on the object itself; the mock does not inherit styles, so none: nullptr
 inline const lv_font_t* lv_obj_get_style_text_font(lv_obj_t* obj, int) {
 #ifdef LVGL_MOCK_ENABLED
@@ -1470,10 +1505,26 @@ inline int lv_obj_get_style_max_height(lv_obj_t*, int) { return 0; }
 inline int lv_obj_get_style_min_height(lv_obj_t*, int) { return 0; }
 #ifndef LV_COORD_MAX
 #define LV_COORD_MAX ((1 << 29) - 1)
+#define LV_COORD_MIN (-LV_COORD_MAX)
 #endif
 inline int lv_obj_get_style_max_width(lv_obj_t*, int) { return LV_COORD_MAX; }  // LVGL's default: none
 inline int lv_obj_get_style_min_width(lv_obj_t*, int) { return 0; }
 inline int lv_obj_get_style_pad_top(lv_obj_t* obj, int) { return (obj && obj->mock_widget) ? obj->mock_widget->padTop : 0; }
+inline int mock_border_space(lv_obj_t* obj, int part, lv_border_side_t side) {
+    return (lv_obj_get_style_border_side(obj, part) & side) ? lv_obj_get_style_border_width(obj, part) : 0;
+}
+inline int lv_obj_get_style_space_left(lv_obj_t* obj, int part) {
+    return lv_obj_get_style_pad_left(obj, part) + mock_border_space(obj, part, LV_BORDER_SIDE_LEFT);
+}
+inline int lv_obj_get_style_space_right(lv_obj_t* obj, int part) {
+    return lv_obj_get_style_pad_right(obj, part) + mock_border_space(obj, part, LV_BORDER_SIDE_RIGHT);
+}
+inline int lv_obj_get_style_space_top(lv_obj_t* obj, int part) {
+    return lv_obj_get_style_pad_top(obj, part) + mock_border_space(obj, part, LV_BORDER_SIDE_TOP);
+}
+inline int lv_obj_get_style_space_bottom(lv_obj_t* obj, int part) {
+    return lv_obj_get_style_pad_bottom(obj, part) + mock_border_space(obj, part, LV_BORDER_SIDE_BOTTOM);
+}
 
 // Touch input states
 #define LV_INDEV_STATE_PRESSED 1

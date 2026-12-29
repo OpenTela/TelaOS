@@ -75,6 +75,12 @@ bool YamlConfig::save() {
 // Set + auto-save
 // ============================================
 
+void YamlConfig::setMany(std::initializer_list<Change> changes) {
+    for (const auto& [key, value] : changes)
+        m_store.set(key, value, false);
+    save();
+}
+
 void YamlConfig::set(const char* key, const VarValue& value) {
     m_store.set(key, value, false);
     save();
@@ -125,7 +131,8 @@ bool YamlConfig::parseYaml(const char* content) {
         // Skip spaces after ':'
         while (*p == ' ') p++;
 
-        if (!*p || *p == '\n' || *p == '#') {
+        const bool sectionHeader = !*p || *p == '\r' || *p == '\n' || *p == '#';
+        if (sectionHeader) {
             // Section header (no value)
             if (indent == 0) {
                 section = key;

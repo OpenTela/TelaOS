@@ -49,8 +49,8 @@ struct Result {
     // Payload delivery type
     ResponseType type = ResponseType::Short;
     
-    // Payload buffer (for StringData and BinaryData)
-    uint8_t* payload = nullptr;
+    // The result owns the allocation until an asynchronous transfer takes it.
+    P::Ptr<uint8_t> payload;
     uint32_t payloadSize = 0;
     
     // Constructors
@@ -100,7 +100,7 @@ struct Result {
     // Attach binary output (BLE: chunked via BinTransfer, Serial: base64)
     Result& withBinaryData(uint8_t* buf, uint32_t size) {
         type = ResponseType::BinaryData;
-        payload = buf;
+        payload.reset(buf);
         payloadSize = size;
         return *this;
     }
@@ -108,7 +108,7 @@ struct Result {
     // Attach large string output (BLE: chunked text, Serial: print)
     Result& withStringData(uint8_t* buf, uint32_t size) {
         type = ResponseType::StringData;
-        payload = buf;
+        payload.reset(buf);
         payloadSize = size;
         return *this;
     }

@@ -5,6 +5,7 @@
 // flush and touch go to the virtual panel; everything above the HAL stays untouched.
 #include "hal/device.h"
 #include "hal/display_hal.h"
+#include "sim_audio.h"
 #include "sim_panel.h"
 
 #include <cstdio>
@@ -22,12 +23,19 @@ public:
         return true;
     }
     bool initTouch() override { return true; }
-    void setBrightness(uint8_t level) override { brightness_ = level; }
+#ifdef TELA_SIM_AUDIO
+    Audio::Output* audioOutput() override { return SimAudio::output(); }
+#endif
+#ifdef TELA_DEVICE_BACKLIGHT_CALIBRATION
+    bool canDimBacklight() const override { return true; }
+    void setBrightness(uint8_t level) override { Sim::Panel::setBrightness(backlightDuty(level, 255)); }
+#else
+    // Older firmware has no panel calibration and always rendered at full brightness.
+    void setBrightness(uint8_t) override {}
+#endif
     lv_display_flush_cb_t getFlushCallback() override { return &Sim::Panel::flushCb; }
     lv_indev_read_cb_t getTouchCallback() override { return &Sim::Panel::touchReadCb; }
 
-private:
-    uint8_t brightness_ = 255;
 };
 
 SimDevice s_device;

@@ -1,0 +1,446 @@
+<app os="1.0" title="ACID 480" version="1.1" icon="icon.png">
+  <ui default="/synth">
+    <page id="synth" bgcolor="#090a05">
+      <image id="face" src="acid.png" x="0" y="0" w="480" h="480" ontap="surface"/>
+      <canvas id="scope" x="289" y="23" w="162" h="40" bgcolor="#000000"/>
+      <label x="282" y="64" w="146" text-align="center" font="14" color="#dbff20">{status}</label>
+      <label x="212" y="115" w="68" text-align="center" font="22" color="#eaff00">{bpm}</label>
+      <image x="47" y="119" src="stop.png" visible="{playing}"/>
+      <image x="119" y="126" src="lamp.png" visible="{saving}"/>
+      <image x="72" y="188" src="bar.png" visible="{m0}"/>
+      <image x="171" y="188" src="bar.png" visible="{m1}"/>
+      <image x="270" y="188" src="bar.png" visible="{m2}"/>
+      <image x="367" y="188" src="bar.png" visible="{m3}"/>
+      <image x="39" y="203" src="bar.png" visible="{p1}"/>
+      <label x="33" y="208" w="44" text-align="center" font="19" color="{c1}">{n1}</label>
+      <image x="92" y="203" src="bar.png" visible="{p2}"/>
+      <label x="86" y="208" w="44" text-align="center" font="19" color="{c2}">{n2}</label>
+      <image x="144" y="203" src="bar.png" visible="{p3}"/>
+      <label x="138" y="208" w="44" text-align="center" font="19" color="{c3}">{n3}</label>
+      <image x="197" y="203" src="bar.png" visible="{p4}"/>
+      <label x="191" y="208" w="44" text-align="center" font="19" color="{c4}">{n4}</label>
+      <image x="250" y="203" src="bar.png" visible="{p5}"/>
+      <label x="244" y="208" w="44" text-align="center" font="19" color="{c5}">{n5}</label>
+      <image x="302" y="203" src="bar.png" visible="{p6}"/>
+      <label x="296" y="208" w="44" text-align="center" font="19" color="{c6}">{n6}</label>
+      <image x="355" y="203" src="bar.png" visible="{p7}"/>
+      <label x="349" y="208" w="44" text-align="center" font="19" color="{c7}">{n7}</label>
+      <image x="407" y="203" src="bar.png" visible="{p8}"/>
+      <label x="401" y="208" w="44" text-align="center" font="19" color="{c8}">{n8}</label>
+      <image x="39" y="254" src="bar.png" visible="{p9}"/>
+      <label x="33" y="259" w="44" text-align="center" font="19" color="{c9}">{n9}</label>
+      <image x="92" y="254" src="bar.png" visible="{p10}"/>
+      <label x="86" y="259" w="44" text-align="center" font="19" color="{c10}">{n10}</label>
+      <image x="144" y="254" src="bar.png" visible="{p11}"/>
+      <label x="138" y="259" w="44" text-align="center" font="19" color="{c11}">{n11}</label>
+      <image x="197" y="254" src="bar.png" visible="{p12}"/>
+      <label x="191" y="259" w="44" text-align="center" font="19" color="{c12}">{n12}</label>
+      <image x="250" y="254" src="bar.png" visible="{p13}"/>
+      <label x="244" y="259" w="44" text-align="center" font="19" color="{c13}">{n13}</label>
+      <image x="302" y="254" src="bar.png" visible="{p14}"/>
+      <label x="296" y="259" w="44" text-align="center" font="19" color="{c14}">{n14}</label>
+      <image x="355" y="254" src="bar.png" visible="{p15}"/>
+      <label x="349" y="259" w="44" text-align="center" font="19" color="{c15}">{n15}</label>
+      <image x="407" y="254" src="bar.png" visible="{p16}"/>
+      <label x="401" y="259" w="44" text-align="center" font="19" color="{c16}">{n16}</label>
+      <canvas id="cutoff" x="162" y="312" w="264" h="10" bgcolor="#000000" ondraw="dragCut"/>
+      <canvas id="resonance" x="162" y="338" w="264" h="10" bgcolor="#000000" ondraw="dragRes"/>
+      <image x="60" y="401" src="strip.png" visible="{audio0}"/>
+      <image x="172" y="401" src="strip.png" visible="{audio1}"/>
+      <image x="278" y="401" src="strip.png" visible="{audio2}"/>
+      <image x="390" y="400" src="lamp.png" visible="{grit0}"/>
+      <image x="401" y="400" src="lamp.png" visible="{grit1}"/>
+      <image x="412" y="400" src="lamp.png" visible="{grit2}"/>
+      <image x="60" y="452" src="strip.png" visible="{fx4}"/>
+      <image x="171" y="452" src="strip.png" visible="{fx5}"/>
+      <image x="279" y="452" src="strip.png" visible="{fx6}"/>
+      <image x="391" y="452" src="strip.png" visible="{fx7}"/>
+    </page>
+  </ui>
+  <state>
+    <string name="_touchX" default="0"/>
+    <string name="_touchY" default="0"/>
+    <string name="status" default="ACID 480"/>
+    <string name="hz" default="0"/>
+    <string name="amp" default="0"/>
+    <string name="position" default="0"/>
+    <string name="pattern" default=""/>
+    <string name="take" default=""/>
+    <string name="cut" default="4"/>
+    <string name="res" default="5"/>
+    <string name="playText" default="PLAY"/>
+    <string name="recText" default="REC"/>
+    <string name="drive" default="DIRT  2"/>
+    <string name="dirtLevel" default="2"/>
+    <string name="bpm" default="148"/>
+    <string name="playing" default="0"/>
+    <string name="saving" default="0"/>
+    <string name="m0" default="0"/>
+    <string name="m1" default="0"/>
+    <string name="m2" default="0"/>
+    <string name="m3" default="0"/>
+    <string name="p1" default="0"/>
+    <string name="c1" default="#eaff00"/>
+    <string name="n1" default="-"/>
+    <string name="p2" default="0"/>
+    <string name="c2" default="#eaff00"/>
+    <string name="n2" default="-"/>
+    <string name="p3" default="0"/>
+    <string name="c3" default="#eaff00"/>
+    <string name="n3" default="-"/>
+    <string name="p4" default="0"/>
+    <string name="c4" default="#eaff00"/>
+    <string name="n4" default="-"/>
+    <string name="p5" default="0"/>
+    <string name="c5" default="#eaff00"/>
+    <string name="n5" default="-"/>
+    <string name="p6" default="0"/>
+    <string name="c6" default="#eaff00"/>
+    <string name="n6" default="-"/>
+    <string name="p7" default="0"/>
+    <string name="c7" default="#eaff00"/>
+    <string name="n7" default="-"/>
+    <string name="p8" default="0"/>
+    <string name="c8" default="#eaff00"/>
+    <string name="n8" default="-"/>
+    <string name="p9" default="0"/>
+    <string name="c9" default="#eaff00"/>
+    <string name="n9" default="-"/>
+    <string name="p10" default="0"/>
+    <string name="c10" default="#eaff00"/>
+    <string name="n10" default="-"/>
+    <string name="p11" default="0"/>
+    <string name="c11" default="#eaff00"/>
+    <string name="n11" default="-"/>
+    <string name="p12" default="0"/>
+    <string name="c12" default="#eaff00"/>
+    <string name="n12" default="-"/>
+    <string name="p13" default="0"/>
+    <string name="c13" default="#eaff00"/>
+    <string name="n13" default="-"/>
+    <string name="p14" default="0"/>
+    <string name="c14" default="#eaff00"/>
+    <string name="n14" default="-"/>
+    <string name="p15" default="0"/>
+    <string name="c15" default="#eaff00"/>
+    <string name="n15" default="-"/>
+    <string name="p16" default="0"/>
+    <string name="c16" default="#eaff00"/>
+    <string name="n16" default="-"/>
+    <string name="audio0" default="0"/>
+    <string name="audio1" default="0"/>
+    <string name="audio2" default="0"/>
+    <string name="grit0" default="0"/>
+    <string name="grit1" default="0"/>
+    <string name="grit2" default="0"/>
+    <string name="fx4" default="0"/>
+    <string name="fx5" default="0"/>
+    <string name="fx6" default="0"/>
+    <string name="fx7" default="0"/>
+  </state>
+  <timer interval="50" call="tick"/>
+  <script language="lua">
+    local ready = synth and synth.acid
+    local acid = {cutoff=4, resonance=5, accents=0x4911, slides=0x88a8, panel=true}
+    local names = {"C","Eb","F","G","Bb","C+","Eb+","G+"}
+    local phrase = "1064210710531042"
+    local tracks = {"1000100010001000","0000100000001000","0011001000110011",
+                    "0000000000001000","0010101300101024"}
+    local silent = "0000000000000000"
+    local enabled = {true,true,true}
+    local running, recording = false,false
+    local accepted, retryStop = false,false
+    local bpm, dirt, fx, mode = 148,2,0,0
+    local effects = {3,5,6,7}
+    local old, position, phase, message = nil,0,0,0
+    local panelColor = "#eaff00"
+    local function lamp(on)
+      return on and "1" or "0"
+    end
+    local function notice(text)
+      state.status=text
+      message=32
+    end
+    local function publish()
+      local kick=enabled[1] and tracks[1] or silent
+      local hat=enabled[3] and tracks[3] or silent
+      local bass=enabled[2] and tracks[5] or silent
+      local song=kick..tracks[2]..hat..tracks[4]..bass..phrase
+      state.pattern=song
+      if not ready then
+        notice("ACID 480")
+        return
+      end
+      local ok=synth.update(running,bpm,1,dirt,fx,0,0,1,song,acid)
+      if ok then
+        accepted=running
+        retryStop=false
+      else
+        retryStop=accepted and not running
+        running=accepted
+        notice("DSP ERROR")
+      end
+      state.playing=lamp(running)
+      state.playText=running and "STOP" or "PLAY"
+    end
+    local function slider(id,value)
+      canvas.rect(id,0,0,264,10,"#000000")
+      for i=0,7 do
+        local x=33*i
+        local lit=i<=value
+        for j=0,3 do
+          local a=x+8*j
+          local color=lit and (i==value and "#fbff07" or "#bbf900") or "#272b15"
+          canvas.rect(id,a,1,7,8,color)
+          canvas.rect(id,a,1,7,2,lit and "#f6ffa3" or "#484d35")
+          canvas.rect(id,a,8,7,2,lit and "#6c9500" or "#161913")
+        end
+      end
+      canvas.refresh(id)
+    end
+    local function strip(id,key,value)
+      if acid[key]==value then return end
+      acid[key]=value
+      state.cut=tostring(acid.cutoff)
+      state.res=tostring(acid.resonance)
+      slider(id,value)
+      publish()
+    end
+    function dragCut()
+      strip("cutoff","cutoff",math.floor(tonumber(state._touchX)/33))
+    end
+    function dragRes()
+      strip("resonance","resonance",math.floor(tonumber(state._touchX)/33))
+    end
+    local function drawCell(i)
+      local key=tonumber(phrase:sub(i,i))
+      local bit=1 << (i-1)
+      local glide=acid.slides & bit ~= 0
+      local accent=acid.accents & bit ~= 0
+      local text=names[key] or "-"
+      local active=key>0
+      if mode==1 then
+        active=glide
+        if glide then text="/"..text end
+      elseif mode==2 then
+        active=accent
+        if accent then text=">"..text end
+      end
+      state["n"..i]=text
+      state["c"..i]=active and (mode==0 and accent and "#ffffba" or panelColor) or "#858875"
+    end
+    local function showPhrase()
+      for i=1,16 do drawCell(i) end
+      for i=0,2 do state["m"..i]=lamp(mode==i) end
+      state.m3=lamp(old~=nil)
+    end
+    local function save()
+      old={phrase,acid.accents,acid.slides}
+    end
+    function undo()
+      if not old then notice("NO UNDO") return end
+      local restore=old
+      save()
+      phrase,acid.accents,acid.slides=table.unpack(restore)
+      showPhrase()
+      publish()
+    end
+    function edit(which)
+      mode=tonumber(which)
+      showPhrase()
+    end
+    local function replace(row,i,n)
+      return row:sub(1,i-1)..n..row:sub(i+1)
+    end
+    function step(index)
+      local i=tonumber(index)
+      save()
+      local bit=1 << (i-1)
+      local n=tonumber(phrase:sub(i,i))
+      if mode==0 then
+        n=(n+1)%9
+        phrase=replace(phrase,i,n)
+        if n==0 then
+          acid.accents=acid.accents & ~bit
+          acid.slides=acid.slides & ~bit
+        end
+      else
+        if n==0 then phrase=replace(phrase,i,1) end
+        if mode==1 then acid.slides=acid.slides ~ bit
+        else acid.accents=acid.accents ~ bit end
+      end
+      drawCell(i)
+      state.m3="1"
+      publish()
+    end
+    function mutate()
+      save()
+      local pool={0,0,1,1,2,4,5,6,7,8}
+      local start=math.random(2,5)
+      for i=start,16,3 do
+        local n=pool[math.random(#pool)]
+        if i%4==0 and n==0 then n=4 end
+        phrase=replace(phrase,i,n)
+        local bit=1 << (i-1)
+        acid.slides=acid.slides & ~bit
+        acid.accents=acid.accents & ~bit
+        if n>0 then
+          if n>=5 then acid.slides=acid.slides | bit end
+          if math.random(3)==1 then acid.accents=acid.accents | bit end
+        end
+      end
+      if old[1]==phrase then
+        local last=phrase:sub(16)
+        phrase=replace(phrase,16,last=="4" and 7 or 4)
+      end
+      showPhrase()
+      publish()
+    end
+    local function showPads()
+      for i=0,2 do state["audio"..i]=lamp(enabled[i+1]) end
+      state.drive="DIRT  "..dirt
+      state.dirtLevel=tostring(dirt)
+      for i=0,2 do state["grit"..i]=lamp(dirt>i) end
+      for i=4,7 do state["fx"..i]=lamp(fx==effects[i-3]) end
+    end
+    function pad(index)
+      local i=tonumber(index)
+      if i<3 then enabled[i+1]=not enabled[i+1]
+      elseif i==3 then dirt=(dirt+1)%4
+      else
+        local wanted=effects[i-3]
+        fx=fx==wanted and 0 or wanted
+      end
+      showPads()
+      publish()
+    end
+    local function speed(delta)
+      bpm=math.min(190,math.max(80,bpm+delta))
+      state.bpm=tostring(bpm)
+      publish()
+    end
+    function slower() speed(-2) end
+    function faster() speed(2) end
+    function play()
+      if not ready then notice("DSP OFF") return end
+      running=not running
+      message=0
+      if not running then fx=0 showPads() end
+      publish()
+    end
+    local function recordLight()
+      state.recText=recording and "SAVE" or "REC"
+      state.saving=lamp(recording)
+    end
+    function record()
+      if not ready then notice("DSP OFF") return end
+      local ok,file=synth.record(not recording)
+      if ok then
+        recording=not recording
+        state.take=file
+        if not recording then notice(file) end
+      else
+        recording=false
+        notice("SD ERROR")
+      end
+      recordLight()
+    end
+
+    -- Physical key positions on the single 480x480 plate. Gaps do not trigger neighbours.
+    function surface(px,py)
+      local x,y=tonumber(px),tonumber(py)
+      if y>=95 and y<156 then
+        if x>=24 and x<103 then play()
+        elseif x>=103 and x<152 then record()
+        elseif x>=163 and x<209 then slower()
+        elseif x>=284 and x<329 then faster()
+        elseif x>=330 and x<470 then mutate() end
+      elseif y>=157 and y<196 and x>=40 and x<436 then
+        local k=math.floor((x-40)/99)
+        if k==3 then undo() else edit(k) end
+      elseif y>=196 and y<297 and x>=29 and x<450 then
+        local col=math.floor((x-29)*8/421)
+        step(col+(y<246 and 1 or 9))
+      elseif y>=303 and y<357 and x>=156 and x<=432 then
+        local v=math.min(7,math.max(0,math.floor((x-162)/33)))
+        if y<330 then strip("cutoff","cutoff",v)
+        else strip("resonance","resonance",v) end
+      elseif y>=360 and y<463 and x>=16 and x<466 then
+        local col=math.floor((x-16)*4/450)
+        pad(col+(y<411 and 0 or 4))
+      end
+    end
+
+    -- Two moving contours. Height comes from the PCM peak, density from the filter.
+    local function scope(peak)
+      local rect=canvas.rect
+      rect("scope",0,0,162,40,"#000000")
+      local amp=math.min(12,peak/1150)
+      local angle=phase
+      for x=0,160,3 do
+        local u=x*(0.059+acid.cutoff*0.004)
+        local a=math.sin(u+angle)
+        local b=math.sin(u*1.67-angle*1.34)
+        local y=math.floor(19+(6+amp*.35)*a+3*b)
+        local height=math.floor(2+(amp+5)*(.5+.5*math.sin(2*u-angle)))
+        rect("scope",x,y-height,2,2*height+1,"#547400")
+        rect("scope",x,y-height,2,height+2,"#b8fc00")
+        rect("scope",x,y-height,2,2,"#ffff9a")
+        rect("scope",x,y+height,2,1,"#ddff08")
+      end
+      canvas.refresh("scope")
+    end
+    local function chase(nextStep)
+      if nextStep==position then return end
+      if position>0 then state["p"..position]="0" end
+      if nextStep>0 then state["p"..nextStep]="1" end
+      position=nextStep
+      state.position=tostring(position)
+    end
+    function tick()
+      if not ready then return end
+      local pos,taking,hz,peak=synth.status()
+      if retryStop and pos>=0 then
+        running=false
+        publish()
+      end
+      if recording and not taking then
+        recording=false
+        recordLight()
+        notice("SD ERROR")
+      end
+      if pos<0 then
+        accepted,retryStop=false,false
+        running=false
+        state.playText="PLAY"
+        state.playing="0"
+        notice("DSP ERROR")
+        return
+      end
+      local changed=position~=pos
+      chase(pos)
+      if message>0 then message=message-1 end
+      if running or changed then
+        phase=(phase+.16+peak/120000)%6.28318
+        scope(peak)
+        state.hz=tostring(hz)
+        state.amp=tostring(peak)
+      end
+      if message==0 then
+        local text="ACID 480"
+        if running then
+          local port=synth.speaker and "AUDIO" or (hz>0 and "LIVE" or "SD")
+          text=string.format("%s   %02d / 16",port,pos)
+        end
+        if text~=state.status then state.status=text end
+      end
+    end
+    showPhrase()
+    showPads()
+    recordLight()
+    slider("cutoff",acid.cutoff)
+    slider("resonance",acid.resonance)
+    scope(0)
+    publish()
+  </script>
+</app>

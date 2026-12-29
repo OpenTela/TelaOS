@@ -8,8 +8,11 @@
 #include "core/core.h"
 #include "core/sys_paths.h"
 #include "ui/ui_html_internal.h"
+#include "ui/ui_webview.h"
 #include "ui/ui_types.h"
 #include "ui/html_parser.h"
+#include "ui/css_box.h"
+#include "ui/css_values.h"
 #include "ui/css_parser.h"
 #include "ui/dom.h"
 #include "ui/ui_html_flow.h"
@@ -55,12 +58,6 @@ constexpr size_t MAX_PAGE_CONTENTS = 64;
 
 constexpr size_t TAG_NAME_MAX = 31;  // a template's tag name is read up to this many characters
 constexpr size_t VAR_NAME_LEN = 32;
-
-// The first `what` in `text` at or after `from` (a pointer into it), or nullptr: strstr on a view
-const char* findIn(std::string_view text, const char* from, std::string_view what) {
-    const size_t at = text.find(what, static_cast<size_t>(from - text.data()));
-    return at == std::string_view::npos ? nullptr : text.data() + at;
-}
 
 // The text from p up to end begins with `prefix`
 bool startsWith(const char* p, const char* end, std::string_view prefix) {
@@ -491,76 +488,23 @@ static void store_template(const P::String& id, const char* bodyStart, const cha
 }
 
 static void parse_templates(const char* html) {
-    const std::string_view text(html);
-    const char* tplSection = findIn(text, html, "<templates>");
-    if (!tplSection) tplSection = findIn(text, html, "<templates ");
-    if (!tplSection) return;
-    
-    const char* sectionEnd = findIn(text, tplSection, "</templates>");
-    if (!sectionEnd) return;
-    
-    if (!isOsV2()) {
-        // v1: <template id="Name">body</template>
-        const char* p = tplSection;
-        while (p < sectionEnd) {
-            const char* tstart = findIn(text, p, "<template ");
-            if (!tstart || tstart >= sectionEnd) break;
-            
-            const char* astart = tstart + 10;
-            const char* aend = astart;
-            while (aend < sectionEnd && *aend != '>') aend++;
-            if (aend >= sectionEnd) break;
-            
-            P::String id = getAttr(astart, aend, "id");
-            if (id.empty() || !isupper((unsigned char)id[0])) {
-                p = aend + 1;
-                continue;
-            }
-            
-            const char* bodyStart = aend + 1;
-            const char* bodyEnd = findIn(text, bodyStart, "</template>");
-            if (!bodyEnd || bodyEnd > sectionEnd) break;
-            
-            store_template(id, bodyStart, bodyEnd);
-            p = bodyEnd + 11;
-        }
-    } else {
-        // v2: <PascalCase>body</PascalCase>
-        const char* p = tplSection + 11;
-        while (p < sectionEnd) {
-            while (p < sectionEnd && isspace((unsigned char)*p)) p++;
-            if (p >= sectionEnd || *p != '<') { p++; continue; }
-            if (p + 1 < sectionEnd && (p[1] == '/' || p[1] == '!')) {
-                while (p < sectionEnd && *p != '>') p++;
-                if (p < sectionEnd) p++;
-                continue;
-            }
-            
-            p++;
-            P::String tag;
-            while (p < sectionEnd && !isspace((unsigned char)*p) && *p != '>' && *p != '/' && tag.size() < TAG_NAME_MAX) {
-                tag += *p++;
-            }
-            if (tag.empty() || !isupper((unsigned char)tag[0])) {
-                while (p < sectionEnd && *p != '>') p++;
-                if (p < sectionEnd) p++;
-                continue;
-            }
-            
-            while (p < sectionEnd && *p != '>') p++;
-            if (p >= sectionEnd) break;
-            p++;
-            
-            const P::String closePat = "</" + tag + ">";
-            const char* bodyStart = p;
-            const char* bodyEnd = findIn(text, p, closePat);
-            if (!bodyEnd || bodyEnd > sectionEnd) break;
-            
-            store_template(tag, bodyStart, bodyEnd);
-            p = bodyEnd + closePat.size();
-        }
+    const auto section = UI::Parser::extractSection(html, "templates");
+    const bool named = isOsV2();
+    MarkupReader reader(section);
+    while (!reader.done()) {
+        const auto token = reader.next();
+        if (token.kind != Markup::Open || token.selfClosing())
+            continue;
+        // v1: <template id="Name">. v2: <Name>.
+        if (!named && token.name != "template")
+            continue;
+        auto id = named ? P::String(token.name) : UI::Attrs(token.attrs).get("id");
+        const auto body = reader.readContent(token.name);
+        if (!body)
+            break;
+        if (!id.empty() && id.front() >= 'A' && id.front() <= 'Z')
+            store_template(id, body->data(), body->data() + body->size());
     }
-    
     LOG_I(Log::UI, "templates: %d defined", g_core.app().templatesCount());
 }
 
@@ -590,40 +534,12 @@ static P::String expand_template_call(const P::String& body,
                                        const char* astart, const char* aend) {
     P::String result = body;
     
-    // Parse attributes and substitute each as {name} -> value
-    const char* p = astart;
-    while (p < aend) {
-        while (p < aend && isspace((unsigned char)*p)) p++;
-        if (p >= aend || *p == '/' || *p == '>') break;
-        
-        // Read attr name
-        const char* nstart = p;
-        while (p < aend && *p != '=' && !isspace((unsigned char)*p) && *p != '/' && *p != '>') p++;
-        P::String attrName(nstart, p - nstart);
-        // Lowercase the attr name for matching
-        for (char& c : attrName) c = tolower((unsigned char)c);
-        
-        if (attrName.empty()) { p++; continue; }
-        
-        // Skip =
-        while (p < aend && isspace((unsigned char)*p)) p++;
-        if (p >= aend || *p != '=') continue;
-        p++; // skip =
-        while (p < aend && isspace((unsigned char)*p)) p++;
-        
-        // Read value (quoted)
-        P::String attrVal;
-        if (p < aend && (*p == '"' || *p == '\'')) {
-            char quote = *p++;
-            const char* vstart = p;
-            while (p < aend && *p != quote) p++;
-            attrVal.assign(vstart, p - vstart);
-            if (p < aend) p++; // skip closing quote
-        }
-        
-        if (!attrName.empty()) {
-            result = substitute_var(result, attrName, attrVal);
-        }
+    const UI::Attrs attrs(std::string_view(astart, static_cast<size_t>(aend - astart)));
+    size_t pos = 0;
+    std::string_view key, value;
+    while (attrs.next(pos, key, value)) {
+        if (value.data())
+            result = substitute_var(result, toLowerCopy(key), P::String(value));
     }
     return result;
 }
@@ -746,7 +662,7 @@ static P::String expand_all_for(const P::String& html) {
     P::String result;
     const char* p = html.c_str();
     const char* end = p + html.size();
-    
+
     while (p < end) {
         // Look for @for
         if (*p == '@' && p + 4 < end && startsWith(p + 1, end, "for(")) {
@@ -764,81 +680,37 @@ static P::String expand_all_for(const P::String& html) {
 // Pre-process HTML: expand all template invocations (PascalCase tags)
 static P::String expand_all_templates(const P::String& html) {
     if (!g_core.app().hasTemplates()) return html;
-    
+
+    const std::string_view text(html);
     P::String result;
-    const char* p = html.c_str();
-    const char* end = p + html.size();
-    
-    while (p < end) {
-        if (*p == '<' && p + 1 < end && isupper((unsigned char)p[1])) {
-            // Potential template call
-            const char* tagStart = p + 1;
-            const char* t = tagStart;
-            
-            // Read tag name
-            P::String tag;
-            while (t < end && !isspace((unsigned char)*t) && *t != '>' && *t != '/' && tag.size() < TAG_NAME_MAX) {
-                tag += static_cast<char>(tolower((unsigned char)*t++));
-            }
-            
-            // Look up template
-            if (const P::String* tpl = g_core.app().findTemplate(tag)) {
-                // Found template — parse attributes (skip quoted values)
-                const char* astart = t;
-                while (t < end && *t != '>') {
-                    if (*t == '"') {
-                        t++;
-                        while (t < end && *t != '"') t++;
-                        if (t < end) t++;
-                    } else if (*t == '\'') {
-                        t++;
-                        while (t < end && *t != '\'') t++;
-                        if (t < end) t++;
-                    } else if (*t == '/' && t + 1 < end && *(t + 1) == '>') {
-                        break;  // self-close
-                    } else {
-                        t++;
-                    }
-                }
-                const char* aend = t;
-                
-                bool selfClose = (t > p && *t == '/' && t + 1 < end && *(t + 1) == '>');
-                if (selfClose) {
-                    t += 2; // skip />
-                } else if (*t == '>') {
-                    t++; // skip >
-                    // Find closing tag </TagName>, its name in any case
-                    const char* closePos = nullptr;
-                    const char* sp = t;
-                    while (sp < end) {
-                        if (*sp == '<' && *(sp + 1) == '/') {
-                            // Compare tag name case-insensitively
-                            const char* cp = sp + 2;
-                            size_t matched = 0;
-                            while (matched < tag.size() && cp < end && tolower((unsigned char)*cp) == tag[matched]) {
-                                cp++; matched++;
-                            }
-                            if (matched == tag.size() && cp < end && *cp == '>') {
-                                closePos = cp + 1;
-                                break;
-                            }
-                        }
-                        sp++;
-                    }
-                    if (closePos) {
-                        t = closePos;
-                    }
-                }
-                
-                // Expand template
-                P::String expanded = expand_template_call(*tpl, astart, aend);
-                result += expanded;
-                p = t;
-                continue;
-            }
+    size_t copied = 0;
+    MarkupReader reader(text);
+    while (!reader.done()) {
+        const auto token = reader.next();
+        if (token.kind != Markup::Open)
+            continue;
+        if (rawText(token.name) && !token.selfClosing()) {
+            if (!reader.readContent(token.name, false))
+                break;
+            continue;
         }
-        result += *p++;
+        const char c = token.name.front();
+        if (token.name.size() > TAG_NAME_MAX || c < 'A' || c > 'Z')
+            continue;
+        const auto* tpl = g_core.app().findTemplate(toLowerCopy(token.name));
+        if (!tpl)
+            continue;
+        result.append(text.data() + copied, token.start - copied);
+        auto attrs = token.attrs;
+        if (token.selfClosing()) {
+            attrs.remove_suffix(1);
+        } else {
+            reader.readContent(token.name);
+        }
+        result += expand_template_call(*tpl, attrs.data(), attrs.data() + attrs.size());
+        copied = reader.position();
     }
+    result.append(text.data() + copied, text.size() - copied);
     return result;
 }
 
@@ -864,8 +736,7 @@ static void parse_head(const char *html, bool initializeState) {
     // Clear previous CSS
     UI::Css::instance().clear();
     
-    // Parse using new C++ parser
-    auto doc = UI::Parser::parse(html);
+    auto doc = UI::Parser::parseHeader(html);
     
     LOG_D(Log::UI, "parse_head: doc has %d children", (int)doc.children.size());
     for (const auto& child : doc.children) {
@@ -929,7 +800,8 @@ static void parse_head(const char *html, bool initializeState) {
     
     if (initializeState)
         parse_state(*app);
-    parse_templates(html);  // after state, so @for can check conflicts
+    if (app->find("templates"))
+        parse_templates(html);  // after state, so @for can check conflicts
     parse_timers(*app);
     parse_script(*app);
     parse_style(*app);
@@ -1045,6 +917,8 @@ void ui_set_state(const char *name, const char *value) {
 // Render template: replace {var} with state values
 // Supports dotted paths {player.x} and array access {items[0]}
 P::String render_template(const char *tpl) {
+    if (g_core.app().isHtmlDocument())
+        return P::String(tpl);
     P::String result;
     const std::string_view text(tpl);
     size_t i = 0;
@@ -1322,9 +1196,12 @@ static bool isInsideGroup(const char* html, const char* pos) {
         const char *gopen = findTagOpen(check, Layout::Group);
         if (!gopen || gopen > pos) break;
         
-        const char *gclose = findTagClose(gopen + tagOpenLen(Layout::Group), Layout::Group);
+        const auto* gt = attributesEnd(gopen + tagOpenLen(Layout::Group));
+        if (!*gt)
+            break;
+        const char *gclose = findTagClose(gt + 1, Layout::Group);
         if (gclose && pos > gopen && pos < gclose) return true;
-        check = gopen + 1;
+        check = gclose ? gclose + tagCloseLen(Layout::Group) : gt + 1;
     }
     return false;
 }
@@ -1569,34 +1446,18 @@ void create_tabs(const char* astart, const char* aend, const char* content, lv_o
     
     // Parse <tab> children
     const std::string_view text(content);
-    const char* p = content;
-    const char* end = content + text.size();
-    
-    while (p < end) {
-        const char* tstart = findIn(text, p, "<tab");
-        if (!tstart || tstart >= end) break;
-        
-        const char* ta = tstart + 4; // skip "<tab"
-        // Make sure it's "<tab " or "<tab>" not "<table" etc
-        if (*ta != ' ' && *ta != '>') {
-            p = ta;
+    MarkupReader reader(text);
+    while (!reader.done()) {
+        const auto token = reader.next();
+        const bool tab = token.kind == Markup::Open && token.name == "tab";
+        if (!tab || token.selfClosing())
             continue;
-        }
-        
-        // Get tab attributes
-        const char* tab_astart = ta;
-        while (ta < end && *ta != '>') ta++;
-        if (ta >= end) break;
-        const char* tab_aend = ta;
-        ta++; // skip '>'
-        
-        P::String title = getAttr(tab_astart, tab_aend, "title");
+        const auto body = reader.readContent(token.name);
+        if (!body)
+            break;
+        P::String title = UI::Attrs(token.attrs).get("title");
         if (title.empty()) title = "Tab";
-        
-        // Find </tab>
-        const char* tab_close = findIn(text, ta, "</tab>");
-        if (!tab_close || tab_close > end) break;
-        
+
         // Create tab
         lv_obj_t* tab_page = lv_tabview_add_tab(tv, title.c_str());
         
@@ -1606,19 +1467,16 @@ void create_tabs(const char* astart, const char* aend, const char* content, lv_o
         lv_obj_set_style_border_width(tab_page, 0, 0);
         
         // Parse widgets inside this tab: for CSS they are inside <tabs> and this <tab>
-        int tab_content_len = tab_close - ta;
+        const int tab_content_len = static_cast<int>(body->size());
         {
-            UI::CssScope inTabs("tabs", std::string_view(astart, static_cast<size_t>(aend - astart)),
-                                std::string_view(content, static_cast<size_t>(end - content)));
-            UI::Dom::element(tab_page, "tab", std::string_view(tab_astart, static_cast<size_t>(tab_aend - tab_astart)));
-            UI::CssScope inTab("tab", std::string_view(tab_astart, static_cast<size_t>(tab_aend - tab_astart)),
-                               std::string_view(ta, static_cast<size_t>(tab_content_len)));
-            parse_children(ta, tab_content_len, tab_page);
+            UI::CssScope inTabs("tabs", std::string_view(astart, static_cast<size_t>(aend - astart)), text);
+            UI::Dom::element(tab_page, "tab", token.attrs);
+            UI::CssScope inTab("tab", token.attrs, *body);
+            parse_children(body->data(), tab_content_len, tab_page);
         }
         
         LOG_I(Log::UI, "tab: '%s' (%d bytes content)", title.c_str(), tab_content_len);
         
-        p = tab_close + 6; // skip "</tab>"
     }
     
     LOG_I(Log::UI, "tabs: id=%s barh=%d", id.empty() ? "?" : id.c_str(), barh);
@@ -1647,7 +1505,6 @@ P::String autoId(std::string_view prefix, int n) {
 // What build_div keeps for the content of a <div>: the rest is done before the content is built
 struct DivBox {
     lv_obj_t* container = nullptr;
-    bool flex = false;             // flex= given: the content is not an HTML flow of its own
     bool stretchChildren = false;  // align="stretch"
     bool stretchIsWidth = false;
 };
@@ -1655,7 +1512,7 @@ struct DivBox {
 // A <div> without its content: the container, its attributes, CSS and element. Not inlined into
 // build_div: its strings are gone before the content builds, as the content's own will be. A page
 // nests, and every level of it would hold them on the stack (sim_stack.h)
-__attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* host, lv_obj_t* parent) {
+__attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* host, bool block, bool flow, bool empty) {
     const UI::Attrs& a = tag.attrs;
     lv_obj_t *container = lv_obj_create(host);
     lv_obj_remove_style_all(container);
@@ -1679,9 +1536,17 @@ __attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* hos
     auto visAttr = a.get("visible");
     auto disAttr = a.get("disabled");
 
-    lv_obj_set_width(container, LV_SIZE_CONTENT);
+    // An empty clearing element in a flex row has no intrinsic width.
+    // Giving it 100% leaves a growing sibling with zero pixels.
+    const bool emptyItem = block && g_core.app().isHtmlDocument() && empty &&
+                           lv_obj_get_style_layout(host, 0) == LV_LAYOUT_FLEX &&
+                           lv_obj_get_style_flex_flow(host, 0) == LV_FLEX_FLOW_ROW;
+    lv_obj_set_width(container, block && !emptyItem ? lv_pct(100) : LV_SIZE_CONTENT);
     lv_obj_set_height(container, LV_SIZE_CONTENT);
-    if (host != parent) lv_obj_set_width(container, lv_pct(100));  // in HTML flow: a block
+    // As on other HTML blocks, a child's margins can pass through an open edge.
+    const bool htmlBlock = flow && flexAttr.empty();
+    if (htmlBlock && block && overflowAttr.empty())
+        UI::letOverflow(container);
     if (!wAttr.empty()) lv_obj_set_width(container, parse_size(wAttr.c_str()));
     if (!hAttr.empty()) lv_obj_set_height(container, parse_size(hAttr.c_str()));
 
@@ -1770,6 +1635,13 @@ __attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* hos
         lv_obj_set_flex_grow(container, atoi(growAttr.c_str()));
 
     Widget{container}.applyCss("div", idAttr.c_str(), classAttr.c_str(), a.text());
+    if (g_core.app().isHtmlDocument() && a.has("hidden"))
+        lv_obj_add_flag(container, LV_OBJ_FLAG_HIDDEN);
+    // LVGL implements block flow with a flex column. Install it after CSS so
+    // flex-direction alone cannot turn a block into a flex container.
+    const bool flex = lv_obj_get_style_layout(container, LV_PART_MAIN) == LV_LAYOUT_FLEX;
+    if (htmlBlock && !flex)
+        HtmlFlow::makeFlow(container);
     HtmlFlow::applyDir(container, a.get("dir").c_str());
 
     bool hasDynVisible = !visAttr.empty() && visAttr.find('{') != P::String::npos;
@@ -1792,24 +1664,29 @@ __attribute__((noinline)) DivBox make_div(const UI::StartTag& tag, lv_obj_t* hos
     LOG_I(Log::UI, "<div> id=%s flex=%s", idAttr.empty() ? "-" : idAttr.c_str(),
              flexAttr.empty() ? "-" : flexAttr.c_str());
 
-    return DivBox{container, !flexAttr.empty(), stretchChildren, stretchIsWidth};
+    return DivBox{container, stretchChildren, stretchIsWidth};
 }
 
 // <div>: a general container; flex= lays its children out in a row or a column
 void build_div(const UI::StartTag& tag, const P::String& content, lv_obj_t* host, lv_obj_t* parent) {
     const UI::Attrs& a = tag.attrs;
-    const DivBox box = make_div(tag, host, parent);
+    // A div in HTML flow is already a block. Giving block-only content a second
+    // implicit body would trap its children's margins inside a scrolling box.
+    const bool block = host != parent || HtmlFlow::inFlow(host);
+    const bool html = block && a.get("flex").empty();
+    // A wrapper containing only other divs is still a block in an HTML document.
+    // Only mixed BAX markup needs to detect whether its children start a flow.
+    const bool flow = html ? g_core.app().isHtmlDocument() || HtmlFlow::hasHtml(content.c_str(), content.length())
+                           : HtmlFlow::hasFlowContent(content.c_str(), content.length());
+    const DivBox box = make_div(tag, host, block, flow, content.empty());
     lv_obj_t* const container = box.container;
     const bool stretchChildren = box.stretchChildren;
     const bool stretchIsWidth = box.stretchIsWidth;
 
     if (!content.empty()) {
         UI::CssScope inside("div", a.text(), std::string_view(content.c_str(), content.length()));  // .card label {}
-        // Direct text (<div>Hello</div>) used to be dropped; render it as HTML flow
-        if (HtmlFlow::hasFlowContent(content.c_str(), content.length())) {
-            if (!box.flex)
-                HtmlFlow::makeFlow(container);
-            HtmlFlow::renderContent(content.c_str(), content.length(), container);
+        if (flow) {
+            HtmlFlow::renderContent(content.c_str(), content.length(), container, block);
         } else {
             parse_children(content.c_str(), content.length(), container);
         }
@@ -1829,6 +1706,14 @@ void build_div(const UI::StartTag& tag, const P::String& content, lv_obj_t* host
         }
     }
 }
+
+// Defaults for the rows and cells currently being built, also through thead/tbody/th.
+struct TableDefaults {
+    bool html = false;
+    bool fixedHeight = false;
+    int32_t spacing = 0;
+};
+static TableDefaults s_table;
 
 // <table>, <tr>, <td> without their content: the container, its size, CSS and element. Not inlined
 // into build_table_part, for the reason of make_div
@@ -1857,16 +1742,18 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
     // Default size — HTML semantics:
     // table without h: rows size to content
     // table with h: rows share height via flex-grow
-    static bool s_tableHasHeight = false;
-
     if (tag.id == TagId::Table) {
-        // in HTML flow a table is a block; content-sized, its 100%-wide rows would get 0
-        lv_obj_set_width(container, host != parent ? lv_pct(100) : LV_SIZE_CONTENT);
+        // HTML rows will be measured together. Native grids retain their original sizing.
+        const bool block = host != parent || HtmlFlow::inFlow(host);
+        s_table.html = block && HtmlFlow::isHtmlTable(a.text());
+        if (s_table.html && g_core.app().isHtmlDocument())
+            HtmlFlow::tableDefaults(container);
+        lv_obj_set_width(container, block && !s_table.html ? lv_pct(100) : LV_SIZE_CONTENT);
         lv_obj_set_height(container, LV_SIZE_CONTENT);
-        s_tableHasHeight = !hAttr.empty();
+        s_table.fixedHeight = !hAttr.empty();
     } else if (tag.id == TagId::Tr) {
         lv_obj_set_width(container, lv_pct(100));
-        if (s_tableHasHeight && hAttr.empty()) {
+        if (s_table.fixedHeight && hAttr.empty()) {
             lv_obj_set_flex_grow(container, 1);
         } else {
             lv_obj_set_height(container, LV_SIZE_CONTENT);
@@ -1874,8 +1761,29 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
     } else if (tag.id == TagId::Td) {
         // a cell takes its share of the row; colspan="2" takes two shares, as two cells would
         const int span = atoi(a.get("colspan").c_str());
-        lv_obj_set_flex_grow(container, span > 1 ? span : 1);
-        if (s_tableHasHeight && hAttr.empty()) {
+        // Outside a row, grow would feed the cell's height back into an
+        // auto-height table on every layout pass (a stray <td> in broken HTML).
+        const bool orphan = s_table.html && lv_obj_get_style_flex_flow(host, 0) != LV_FLEX_FLOW_ROW;
+        if (!orphan)
+            lv_obj_set_flex_grow(container, span > 1 ? span : 1);
+        if (s_table.html) {
+            // HTML presentational hints precede the CSS cascade. Keep
+            // percentages relative until all rows have been measured.
+            int32_t preferred = orphan ? lv_pct(100) : 0;
+            if (!orphan && g_core.app().isHtmlDocument()) {
+                const auto width = a.get("width");
+                float percent = 0;
+                int32_t px = 0;
+                if (UI::cssPercent(width, percent) && percent > 0)
+                    preferred = lv_pct(static_cast<int>(std::min(percent, 100.f)));
+                else if (UI::cssLength(width, 16, px) && px > 0)
+                    preferred = px;
+            }
+            lv_obj_set_width(container, preferred);
+            lv_obj_set_style_pad_all(container, 1, LV_PART_MAIN);
+            lv_obj_set_style_flex_main_place(container, LV_FLEX_ALIGN_CENTER, LV_PART_MAIN);
+        }
+        if (s_table.fixedHeight && hAttr.empty()) {
             lv_obj_set_height(container, lv_pct(100));
         } else {
             lv_obj_set_height(container, LV_SIZE_CONTENT);
@@ -1899,18 +1807,21 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
     }
 
     // cellspacing (HTML classic) / gap (modern) — spacing between cells
-    static int32_t s_tableCellspacing = 0;
     auto gapAttr = a.get("cellspacing");
     if (gapAttr.empty()) gapAttr = a.get("gap");
     int32_t gap = gapAttr.empty() ? 0 : parse_coord_w(gapAttr.c_str());
 
     if (tag.id == TagId::Table) {
-        s_tableCellspacing = gap;  // store for child tr's
+        if (s_table.html && gapAttr.empty())
+            gap = 2;
+        s_table.spacing = gap;
+        if (s_table.html)
+            lv_obj_set_style_pad_column(container, gap, LV_PART_MAIN);
         if (gap > 0) {
             lv_obj_set_style_pad_row(container, gap, LV_PART_MAIN);
         }
     } else if (tag.id == TagId::Tr) {
-        int colGap = (gap > 0) ? gap : s_tableCellspacing;
+        int colGap = (gap > 0) ? gap : s_table.spacing;
         if (colGap > 0) {
             lv_obj_set_style_pad_column(container, colGap, LV_PART_MAIN);
         }
@@ -1965,19 +1876,33 @@ __attribute__((noinline)) lv_obj_t* make_table_part(const UI::StartTag& tag, lv_
 void build_table_part(const UI::StartTag& tag, const P::String& content, lv_obj_t* host, lv_obj_t* parent) {
     using UI::TagId;
     const UI::Attrs& a = tag.attrs;
+    const TableDefaults outer = s_table;
+    const bool pageTable = tag.id == TagId::Table && g_core.app().isHtmlDocument();
+    int offset = 0;
+    if (pageTable && HtmlFlow::isHtmlTable(a.text()))
+        offset = HtmlFlow::tableBreaks(host, std::string_view(content.c_str(), content.size()));
     lv_obj_t* const container = make_table_part(tag, host, parent);
 
     // Recursive parse children; direct cell text (<td>Moscow</td>) renders as HTML flow
     if (!content.empty()) {
         UI::CssScope inside(tag.name, a.text(), std::string_view(content.c_str(), content.length()));  // tr > td {}
-        if (tag.id == TagId::Td &&
-            HtmlFlow::hasFlowContent(content.c_str(), content.length())) {
+        // A cell containing only blocks still inherits the table text
+        // style. It must not get a second body with native text defaults.
+        const bool pageCell = s_table.html && g_core.app().isHtmlDocument();
+        const bool flowCell = tag.id == TagId::Td &&
+                              (pageCell || HtmlFlow::hasFlowContent(content.c_str(), content.length()));
+        if (flowCell) {
             HtmlFlow::makeFlow(container);
-            HtmlFlow::renderContent(content.c_str(), content.length(), container);
+            HtmlFlow::renderContent(content.c_str(), content.length(), container, s_table.html);
         } else {
-            parse_children(content.c_str(), content.length(), container);
+            parse_children(content.c_str(), content.length(), container, s_table.html && tag.id == TagId::Tr);
         }
     }
+    if (tag.id == TagId::Table && s_table.html) {
+        HtmlFlow::spaceTableRows(container);
+        HtmlFlow::sizeTableColumns(container, offset);
+    }
+    s_table = outer;  // a nested table must not change its enclosing row
 }
 
 // One element of the page, by its tag
@@ -2001,6 +1926,7 @@ void build_element(const UI::StartTag& tag, const P::String& content, lv_obj_t* 
             break;
         case TagId::Canvas:   create_canvas(a, e, host); break;
         case TagId::Image:    create_image(a, e, host); break;
+        case TagId::WebView: UI::WebView::create(tag.attrs, host); break;
         case TagId::Markdown: create_markdown(a, e, c, host); break;
         case TagId::Qr:       create_qr(a, e, c, host); break;
         case TagId::Tabs:     create_tabs(a, e, c, host); break;
@@ -2023,12 +1949,12 @@ void build_element(const UI::StartTag& tag, const P::String& content, lv_obj_t* 
 }  // namespace
 
 // Build the widgets of a page, or of a container's content, from its markup
-void parse_children(const char *html, int len, lv_obj_t *parent) {
+void parse_children(const char *html, int len, lv_obj_t *parent, bool tableRow) {
     using UI::TagId;
     using UI::TagReader;
     std::string_view page(html, static_cast<size_t>(len));
     P::String expanded;
-    if (needsExpansion(page)) {
+    if (!g_core.app().isHtmlDocument() && needsExpansion(page)) {
         expanded = preprocess_html(html, len);
         page = expanded;
         LOG_D(Log::UI, "preprocess: %d -> %d bytes", len, (int)expanded.size());
@@ -2037,7 +1963,7 @@ void parse_children(const char *html, int len, lv_obj_t *parent) {
 
     // HTML here (text, <p>, <ul>...): the container flows like a browser page, and its
     // TelaOS widgets without x/y/align take their place in that flow (see ui_html_flow.h)
-    const bool flowHere = HtmlFlow::hasHtml(page.data(), page.size());
+    const bool flowHere = !tableRow && HtmlFlow::hasHtml(page.data(), page.size());
 
     TagReader reader(page);
     UI::StartTag tag;
@@ -2062,6 +1988,9 @@ void parse_children(const char *html, int len, lv_obj_t *parent) {
         // Nested pages and tabs: the engine builds pages, <tabs> builds its tabs
         if (tag.id == TagId::Page || tag.id == TagId::Tab) continue;
 
+        // A stray break between cells must not turn the row into a single flow box.
+        if (tableRow && tag.name == "br")
+            continue;
         const P::String content(reader.content(tag));
         lv_obj_t *const host =
             (flowHere && !HtmlFlow::isPositioned(tag.name.c_str(), tag.attrs.begin(), tag.attrs.end()))
@@ -2093,6 +2022,21 @@ int ui_html_render_internal(const char *html, bool initializeState) {
     
     HtmlFlow::reset();  // a new app: the HTML layer forgets the previous one's objects
     UI::Dom::begin();   // ...and the tree its script sees is built anew
+
+    // Ordinary HTML has no application state, timers, Lua or BAX pages.
+    // In particular, never pass a document's <script> to parse_head().
+    if (g_core.app().isHtmlDocument()) {
+        UI::Css::instance().clear();
+        lv_obj_t* page = createPageObj(get_screen());
+        g_core.app().pushPage("main", page);
+        g_core.app().addPage("main", page);
+        UI::Dom::element(page, "page", " id=\"main\"");
+        HtmlFlow::renderDocument(html, page);
+        UI::Dom::end();
+        g_core.app().applyZIndex();
+        ui_show_page_internal("main");
+        return static_cast<int>(g_core.app().elements.size());
+    }
     
     // Pass 0: Parse <head>/<app> sections
     LOG_D(Log::UI, "render_internal: parse_head...");
@@ -2121,7 +2065,7 @@ int ui_html_render_internal(const char *html, bool initializeState) {
         
         // Get attributes
         const char *astart = p;
-        while (*p && *p != '>') p++;
+        p = attributesEnd(p);
         if (!*p) break;
         const char *aend = p;
         p++;
@@ -2176,7 +2120,7 @@ int ui_html_render_internal(const char *html, bool initializeState) {
             pp = pstart + tagOpenLen(Layout::Page);
             
             const char *pastart = pp;
-            while (pp < gclose && *pp != '>') pp++;
+            pp = attributesEnd(pp, gclose);
             if (pp >= gclose) break;
             const char *paend = pp;
             pp++;
@@ -2249,7 +2193,7 @@ int ui_html_render_internal(const char *html, bool initializeState) {
         // Skip pages inside groups
         if (isInsideGroup(html, pstart)) {
             p = pstart + tagOpenLen(Layout::Page);
-            while (*p && *p != '>') p++;
+            p = attributesEnd(p);
             if (*p) p++;
             const char *pclose = findTagClose(p, Layout::Page);
             if (pclose) p = pclose + tagCloseLen(Layout::Page);
@@ -2259,7 +2203,7 @@ int ui_html_render_internal(const char *html, bool initializeState) {
         p = pstart + tagOpenLen(Layout::Page);
         
         const char *astart = p;
-        while (*p && *p != '>') p++;
+        p = attributesEnd(p);
         if (!*p) break;
         const char *aend = p;
         p++;
@@ -2280,6 +2224,7 @@ int ui_html_render_internal(const char *html, bool initializeState) {
         }
         
         lv_obj_t *scr = createPageObj(get_screen());
+        lv_obj_set_style_text_font(scr, UI::Font::withSubstitutions(UI::Font::defaultFont()), LV_PART_MAIN);
         
         // Apply page bgcolor if specified
         auto pageBgcolor = getAttr(astart, aend, "bgcolor");

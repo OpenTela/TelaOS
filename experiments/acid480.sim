@@ -1,0 +1,164 @@
+# --headless --open experiments/acid480/acid480.bax --script experiments/acid480.sim
+wait 840
+shot acid_start
+expect $playText "PLAY"
+expect $bpm "148"
+tap 55,130
+wait 120
+expect $playText "PLAY"
+tap 127,130
+wait 120
+expect $recText "REC"
+tap 180,130
+wait 120
+expect $bpm "146"
+tap 306,130
+wait 120
+expect $bpm "148"
+tap 55,219
+wait 120
+expect $n1 "Eb"
+tap 108,219
+wait 120
+expect $n2 "C"
+tap 160,219
+wait 120
+expect $n3 "Eb+"
+tap 213,219
+wait 120
+expect $n4 "Bb"
+tap 266,219
+wait 120
+expect $n5 "F"
+tap 318,219
+wait 120
+expect $n6 "Eb"
+tap 371,219
+wait 120
+expect $n7 "C"
+tap 423,219
+wait 120
+expect $n8 "G+"
+tap 55,270
+wait 120
+expect $n9 "Eb"
+tap 108,270
+wait 120
+expect $n10 "C"
+tap 160,270
+wait 120
+expect $n11 "C+"
+tap 213,270
+wait 120
+expect $n12 "G"
+tap 266,270
+wait 120
+expect $n13 "Eb"
+tap 318,270
+wait 120
+expect $n14 "C"
+tap 371,270
+wait 120
+expect $n15 "Bb"
+tap 423,270
+wait 120
+expect $n16 "F"
+tap 92,175
+wait 120
+expect $m0 "1"
+tap 181,175
+wait 120
+expect $m1 "1"
+tap 55,219
+wait 120
+expect $n1 "/Eb"
+tap 280,175
+wait 120
+expect $m2 "1"
+tap 55,219
+wait 120
+expect $n1 "Eb"
+tap 380,175
+wait 120
+expect $n1 ">Eb"
+tap 404,128
+wait 120
+expect $m3 "1"
+tap 383,175
+wait 120
+expect $n1 ">Eb"
+tap 176,317
+wait 120
+expect $cut "0"
+tap 407,343
+wait 120
+expect $res "7"
+tap 209,317
+wait 120
+expect $cut "1"
+tap 374,343
+wait 120
+expect $res "6"
+tap 242,317
+wait 120
+expect $cut "2"
+tap 341,343
+wait 120
+expect $res "5"
+tap 275,317
+wait 120
+expect $cut "3"
+tap 308,343
+wait 120
+expect $res "4"
+tap 308,317
+wait 120
+expect $cut "4"
+tap 275,343
+wait 120
+expect $res "3"
+tap 341,317
+wait 120
+expect $cut "5"
+tap 242,343
+wait 120
+expect $res "2"
+tap 374,317
+wait 120
+expect $cut "6"
+tap 209,343
+wait 120
+expect $res "1"
+tap 407,317
+wait 120
+expect $cut "7"
+tap 176,343
+wait 120
+expect $res "0"
+tap 72,385
+wait 120
+expect $audio0 "0"
+tap 183,385
+wait 120
+expect $audio1 "0"
+tap 293,385
+wait 120
+expect $audio2 "0"
+tap 404,385
+wait 120
+expect $dirtLevel "3"
+tap 72,437
+wait 120
+expect $fx4 "1"
+tap 183,437
+wait 120
+expect $fx5 "1"
+tap 293,437
+wait 120
+expect $fx6 "1"
+tap 404,437
+wait 120
+expect $fx7 "1"
+shot mixed
+expect mem.dram_failed 0
+quit

@@ -1,17 +1,12 @@
 #pragma once
-/**
- * ui_shade.h — System shade (swipe-down overlay)
- *
- * Features:
- *   - Swipe down from top edge to open
- *   - Toggle buttons: BT, Auto-off
- *   - Inactivity tracker: nudge@30s, dim@45s, sleep@60s
- */
-
+// System quick settings and inactivity management.
 #include <lvgl.h>
 #include <cstdint>
 
+namespace UI { class Settings; }
+
 class Shade {
+    friend class UI::Settings;
 public:
     static Shade& instance();
     
@@ -19,6 +14,8 @@ public:
     void applyConfig();
     void open();
     void close();
+    void back();
+    void relayout();
     bool isOpen() const { return m_open; }
     
     void setAutoOff(bool enabled);
@@ -27,19 +24,37 @@ public:
 private:
     Shade() = default;
     
+    struct Tile {
+        lv_obj_t* box = nullptr;
+        lv_obj_t* status = nullptr;
+        void update(bool enabled, const char* value);
+    };
+
+    struct Layout;
+    enum class Page { Controls, SleepDelay, Settings };
+    Page m_page = Page::Controls;
+
     void createUI();
+    void show(Page page);
+    void buildControls(const Layout& layout);
+    void buildBrightness(const Layout& layout, int top);
+    void buildDisplaySlider();
+    void buildSleepChoices(const Layout& layout);
+    void chooseSleepDelay(int seconds);
+    void animate();
     void updateBTButton();
     void updateAutoOffButton();
+    void previewBrightness(int percent);
+    void saveBrightness();
     void restoreBrightness();
-    void showBlocker();
-    void hideBlocker();
-    
-    static void onScrimClick(lv_event_t* e);
+
     static void onBlockerClick(lv_event_t* e);
     static void onBTClick(lv_event_t* e);
     static void onAutoOffClick(lv_event_t* e);
+    static void onSleepOptions(lv_event_t* e);
+    static void onChooseDelay(lv_event_t* e);
     static void onInactivityTimer(lv_timer_t* t);
-    static void animY(lv_obj_t* obj, int32_t start, int32_t end, uint32_t ms);
+    static void onBrightness(lv_event_t* e);
 
     enum InactState { Active, Nudged, Dimmed, Sleeping };
     
@@ -52,14 +67,18 @@ private:
     bool     m_initialized = false;
     bool     m_open        = false;
     bool     m_autoOff     = true;
+    bool     m_gradualDim = true;
     uint8_t  m_userBrightness = 255;
     InactState m_inactState = Active;
     
     // LVGL objects
     lv_obj_t*   m_scrim      = nullptr;
     lv_obj_t*   m_panel      = nullptr;
-    lv_obj_t*   m_btnBT      = nullptr;
-    lv_obj_t*   m_btnAutoOff = nullptr;
+    Tile m_bluetooth;
+    Tile m_sleep;
+    lv_obj_t*   m_percentage = nullptr;
+    int m_height = 0;
+    bool m_brightnessChanged = false;
     lv_obj_t*   m_blocker    = nullptr;
     lv_timer_t* m_inactTimer = nullptr;
 };

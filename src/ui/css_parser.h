@@ -1,4 +1,6 @@
 #pragma once
+#include "lvgl.h"
+#include "ui/css_values.h"
 /**
  * css_parser.h — CSS for the TelaOS UI: style sheets from <style> and style="", matched to the
  * widgets as they are built. What works and what does not: docs/CSS.md
@@ -128,10 +130,11 @@ struct Logical {
 };
 
 // What a selector ends on: the element itself, or a part LVGL draws apart
-enum class Pseudo : uint8_t { None, Placeholder };
+enum class Pseudo : uint8_t { None, Placeholder, After };
 
 // The rare parts of a compound, kept apart: most compounds (.x, p) have none of them
 struct CompoundExtra {
+    P::String language;  // :lang() uses the closest explicit language
     P::Array<NthTest> nths;         // :first-child, :nth-child()...
     P::Array<Logical> logic;        // :not(), :is(), :where()
     uint32_t logicSpecificity = 0;  // what those add: the most specific of each list (:where() adds none)
@@ -143,9 +146,11 @@ struct Compound {     // button.primary#ok[type]
     P::Array<P::String> classes;
     P::Array<AttrTest> attrs;
     P::Ptr<CompoundExtra> extra;    // nullptr when it has no place tests and no :not() / :is()
+    bool target = false;
     bool root = false;    // :root
+    bool hyperlink = false;  // :link, :any-link
     uint16_t states = 0;  // :active, :focus, :checked, :disabled, :hover as LV_STATE_* bits
-    Pseudo pseudo = Pseudo::None;   // ::placeholder; only the last compound has one
+    Pseudo pseudo = Pseudo::None;   // only the last compound has one
     uint8_t pseudos = 0;  // pseudo-classes, for specificity
 };
 
@@ -189,6 +194,7 @@ public:
     // as its style="": one declaration per property, the winning one, in cascade order, var()s in
     // the values put in
     P::Array<CssDecl> cascade(const CssElement& el, std::string_view inlineStyle = {}) const;
+    lv_obj_t* linkOverlay(lv_obj_t* parent, const CssElement& el) const;
 
     // The same for every state the sheets have rules for: [0] is the element as it is (if any
     // rule applies to it), then each state (:active...) in LV_STATE_* order
@@ -208,7 +214,7 @@ public:
         uint32_t color = 0;
         uint8_t colorOpa = 255;
     };
-    Canvas canvas() const;
+    Canvas canvas(std::string_view htmlAttrs = {}, std::string_view bodyAttrs = {}) const;
 
     // A selector of the sheets looks at attribute `name` (class and id too): changing it may
     // change what applies
@@ -229,6 +235,11 @@ public:
     // Debug: dump all rules
     void dump() const;
 
+    P::String fragment;
+    uint32_t documentLink() const { return m_link; }
+    float rootFontPx() const { return m_rootFontPx; }
+    bool darkScheme() const { return m_dark; }
+
     // Singleton for global styles
     static Css& instance();
 
@@ -248,8 +259,12 @@ private:
     uint32_t m_nextOrder = 0;
     bool m_hasCustom = false;                  // a sheet declares a custom property
     bool m_hasPlaceholder = false;             // a rule for ::placeholder
+    bool m_hasAfter = false;
     mutable P::Array<CssDecl> m_rootCustom;    // :root's custom properties, worked out once
     mutable bool m_rootReady = false;
+    mutable float m_rootFontPx = kCssRemPx;
+    mutable bool m_dark = false;
+    mutable uint32_t m_link = 0x0000ee;
     static const P::String s_emptyStr;
 
     // cascade() with explicit ancestors and their custom properties; root: :root's custom
@@ -264,7 +279,7 @@ private:
     const CssDetail::Rule* findClass(const P::String& className) const;
 
     // Apply resolved declarations to a widget, as it is (state 0) or for a state
-    void applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state = 0) const;
+    void applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& decls, uint16_t state) const;
 
     // Parsing helpers
     static uint32_t parseColorValue(std::string_view color);
