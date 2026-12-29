@@ -16,6 +16,7 @@
 namespace {
 using namespace UI::SystemControls;
 constexpr int minimumPercent = 5;
+constexpr uint32_t scrimColor = 0x040810;  // the shade's full-screen background
 
 int asPercent(int level) {
     return std::clamp((level * 100 + 127) / 255, minimumPercent, 100);
@@ -140,7 +141,7 @@ struct Shade::Layout {
 };
 
 void Shade::createUI() {
-    m_scrim = surface(lv_layer_top(), lv_pct(100), lv_pct(100), 0x040810, 0);
+    m_scrim = surface(lv_layer_top(), lv_pct(100), lv_pct(100), scrimColor, 0);
     lv_obj_add_event_cb(m_scrim, onClose, LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(m_scrim, swipeUp, LV_EVENT_GESTURE, nullptr);
     lv_obj_remove_flag(m_scrim, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -439,10 +440,6 @@ void Shade::saveBrightness() {
     m_brightnessChanged = false;
 }
 
-// ============================================
-// Pairing code
-// ============================================
-
 void Shade::wake() {
     lv_display_trigger_activity(nullptr);  // or the next inactivity tick would put it back to sleep
     restoreBrightness();
@@ -451,24 +448,12 @@ void Shade::wake() {
 void Shade::showCode(uint32_t code) {
     wake();
     if (!m_code) {
-        m_code = lv_obj_create(lv_layer_top());
-        lv_obj_set_size(m_code, SCREEN_WIDTH, SCREEN_HEIGHT);
-        lv_obj_set_pos(m_code, 0, 0);
-        lv_obj_set_style_bg_color(m_code, lv_color_hex(BG_COLOR), 0);
-        lv_obj_set_style_bg_opa(m_code, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(m_code, 0, 0);
-        lv_obj_set_style_radius(m_code, 0, 0);
-        lv_obj_remove_flag(m_code, LV_OBJ_FLAG_SCROLLABLE);
-
-        lv_obj_t* title = lv_label_create(m_code);
-        lv_label_set_text(title, "Bluetooth: код");
-        lv_obj_set_style_text_color(title, lv_color_white(), 0);
-        lv_obj_set_style_text_font(title, &Ubuntu_16px, 0);
+        // the shade's own background, over everything
+        m_code = surface(lv_layer_top(), SCREEN_WIDTH, SCREEN_HEIGHT, scrimColor, 0);
+        const auto digitsFont = SCREEN_WIDTH >= 400 ? &Ubuntu_72px : &Ubuntu_48px;
+        lv_obj_t* title = label(m_code, "Bluetooth: код", &Ubuntu_16px, white);
         lv_obj_align(title, LV_ALIGN_CENTER, 0, -SCREEN_HEIGHT / 6);
-
-        m_codeDigits = lv_label_create(m_code);
-        lv_obj_set_style_text_color(m_codeDigits, lv_color_white(), 0);
-        lv_obj_set_style_text_font(m_codeDigits, SCREEN_WIDTH >= 400 ? &Ubuntu_72px : &Ubuntu_48px, 0);
+        m_codeDigits = label(m_code, "", digitsFont, white);
         lv_obj_align(m_codeDigits, LV_ALIGN_CENTER, 0, 0);
     }
     std::string digits = std::to_string(code % 1000000 + 1000000).substr(1);  // six, leading zeros
@@ -477,14 +462,12 @@ void Shade::showCode(uint32_t code) {
     lv_obj_align(m_codeDigits, LV_ALIGN_CENTER, 0, 0);
     lv_obj_remove_flag(m_code, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(m_code);
-    LOG_I(Log::UI, "Pairing code shown");
 }
 
 void Shade::hideCode() {
     if (!m_code)
         return;
     lv_obj_add_flag(m_code, LV_OBJ_FLAG_HIDDEN);
-    LOG_I(Log::UI, "Pairing code hidden");
 }
 
 void Shade::onBrightness(lv_event_t* e) {
