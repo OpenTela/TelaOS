@@ -2119,8 +2119,14 @@ void create_canvas(const char *astart, const char *aend, lv_obj_t *parent) {
     _unique_id(canvas, attrs.id.c_str());  // For testing mock
     set_pos(canvas, x, y);
     
-    // Allocate buffer in PSRAM (ARGB8888 = 4 bytes per pixel)
-    size_t buf_size = w * h * 4;
+    // ARGB8888 uses four bytes per pixel.
+    const bool validSize = w > 0 && h > 0 && size_t(w) <= SIZE_MAX / sizeof(uint32_t) / h;
+    if (!validSize) {
+        lv_obj_del(canvas);
+        return;
+    }
+    const size_t pixels = size_t(w) * h;
+    const size_t buf_size = pixels * sizeof(uint32_t);
     uint8_t *buf = (uint8_t*)heap_caps_malloc(buf_size, MALLOC_CAP_SPIRAM);
     
     if (!buf) {
@@ -2137,10 +2143,12 @@ void create_canvas(const char *astart, const char *aend, lv_obj_t *parent) {
     uint32_t fillColor = rgb_to_native(bgColorRgb);
     
     uint32_t* buf32 = (uint32_t*)buf;
-    for (int i = 0; i < w * h; i++) {
-        buf32[i] = fillColor;
-    }
+    std::fill_n(buf32, pixels, fillColor);
     
+    // LVGL borrows the pixel storage. It can outlive the element registry during teardown.
+    lv_obj_add_event_cb(canvas, [](lv_event_t* event) {
+        heap_caps_free(lv_event_get_user_data(event));
+    }, LV_EVENT_DELETE, buf);
     lv_canvas_set_buffer(canvas, buf, w, h, LV_COLOR_FORMAT_ARGB8888);
     UI::Dom::element(canvas, "canvas", std::string_view(astart, static_cast<size_t>(aend - astart)));
     

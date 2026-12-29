@@ -708,6 +708,10 @@ static Result execApp(std::string_view cmd, JsonArray args) {
     if (cmd == "delete" || cmd == "rm") {
         const char* name = argStr(args, 0);
         if (!name[0]) return Result::errInvalid("Usage: app delete <name>");
+        const std::string_view folder(name);
+        const bool nested = folder.find_first_of("/\\") != std::string_view::npos;
+        if (nested || folder == "." || folder == "..")
+            return Result::errInvalid("Invalid app folder");
         
         P::String path = P::String(SYS_APPS) + name;
         
@@ -716,10 +720,16 @@ static Result execApp(std::string_view cmd, JsonArray args) {
         if (dir && dir.isDirectory()) {
             File f;
             while ((f = dir.openNextFile())) {
-                LittleFS.remove(f.path());
+                // LittleFS cannot unlink a file while the iterator holds it open.
+                const P::String filePath = f.path();
+                f.close();
+                if (!LittleFS.remove(filePath.c_str()))
+                    return Result::err(ErrorCode::SERVER, "Cannot remove app file");
             }
+            dir.close();
         }
-        LittleFS.rmdir(path.c_str());
+        if (!LittleFS.rmdir(path.c_str()))
+            return Result::err(ErrorCode::SERVER, "Cannot remove app folder");
         
         LOG_I(Log::APP, "app delete %s", name);
         return Result::ok();

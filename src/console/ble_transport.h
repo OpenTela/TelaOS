@@ -20,7 +20,7 @@ public:
         return inst;
     }
     
-    void sendResult(int requestId, const Result& result) override {
+    void sendResult(int requestId, Result& result) override {
         // Build v2 JSON response: [id, "ok"|"error", data|{code,message,http}]
         auto resp = PsramJsonDoc();
         JsonArray out = resp.to<JsonArray>();
@@ -56,7 +56,7 @@ public:
         
         // Deliver payload via BinTransfer (both StringData and BinaryData)
         if (result.type != Console::ResponseType::Short && result.payload && result.payloadSize > 0) {
-            BinTransfer::start(result.payload, result.payloadSize);
+            BinTransfer::start(result.payload.release(), result.payloadSize);
         }
     }
     

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import struct
 import threading
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
 from pathlib import Path
@@ -16,6 +17,41 @@ with patch.dict("sys.modules", {"bleak": MagicMock(), "requests": MagicMock()}):
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_push_panel_with_bax_resources(self):
+        bridge = assistant.BLEAssistant()
+        bridge.send = AsyncMock(return_value=("ok", {}))
+        bridge.send_binary = AsyncMock()
+        with tempfile.TemporaryDirectory() as work:
+            app = Path(work) / "panel"
+            res = app / "resources"
+            res.mkdir(parents=True)
+            (app / "panel.bax").write_bytes(b"<app/>")
+            (res / "face.png").write_bytes(b"pixel")
+            await bridge._push_app(str(app))
+            args = bridge.send.await_args.args
+            self.assertEqual(args[:2], ("app", "push"))
+            self.assertEqual(args[2][:2], ["panel", "*"])
+            sizes = json.loads(args[2][2])
+            self.assertEqual(sizes, {"panel.bax": 6, "resources/face.png": 5})
+            bridge.send_binary.assert_awaited_once_with(b"<app/>pixel")
+
+    async def test_push_rejects_resource_overflow_before_sending(self):
+        bridge = assistant.BLEAssistant()
+        bridge.send = AsyncMock()
+        with tempfile.TemporaryDirectory() as work:
+            app = Path(work) / "panel"
+            res = app / "resources"
+            res.mkdir(parents=True)
+            (app / "panel.bax").write_bytes(b"<app/>")
+            long_name = res / ("я" * 17 + ".png")
+            long_name.write_bytes(b"pixel")
+            await bridge._push_app(str(app))
+            long_name.unlink()
+            for idx in range(16):
+                (res / f"{idx}.png").write_bytes(b"pixel")
+            await bridge._push_app(str(app))
+            bridge.send.assert_not_awaited()
+
     async def test_byte_stream(self):
         bridge = assistant.BLEAssistant()
         bridge._handle_fetch = AsyncMock()
