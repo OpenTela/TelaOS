@@ -20,7 +20,8 @@ def unpack_all(directory):
     fonts = directory / "system" / "fonts"
     fonts.mkdir(parents=True)
     digest = hashlib.sha256()
-    for path in sorted(FONTS.glob("*_*px.bin")):
+    # Preserve the original Windows ordering on case-sensitive hosts as well.
+    for path in sorted(FONTS.glob("*_*px.bin"), key=lambda p: (p.name.casefold(), p.name)):
         data = path.read_bytes()
         assert data.startswith(MAGIC), path
         raw = unpack_font(data)

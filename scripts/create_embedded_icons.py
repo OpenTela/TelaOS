@@ -13,7 +13,7 @@ Usage:
   Debug mode: python create_embedded_icons.py -d icon.png
 """
 
-SCRIPT_VERSION = "3.1"
+SCRIPT_VERSION = "3.2"
 
 import os
 import sys
@@ -162,9 +162,11 @@ def generate_header(icons_data, output_path, icon_size=DEFAULT_SIZE):
     ]
     
     if has_icons:
-        lines.append("// Icons found at build time — always active")
-        lines.append("#ifndef NO_BUILTIN_ICONS")
+        lines.append("// JS firmware uses the PNG files in LittleFS to keep the OTA slot size.")
+        lines.append("#if !defined(NO_BUILTIN_ICONS) && !defined(USE_BUILTIN_ICONS)")
+        lines.append("#if !TELA_SUPPORT_JS || defined(TELAOS_SIM) || defined(NO_PNG_ICONS)")
         lines.append("#define USE_BUILTIN_ICONS")
+        lines.append("#endif")
         lines.append("#endif")
         lines.append("")
         lines.append("#ifdef USE_BUILTIN_ICONS")
