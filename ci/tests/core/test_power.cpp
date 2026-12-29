@@ -19,7 +19,7 @@
 
 // display_hal.h wants the board's screen size: these two are all the test takes from it
 void display_sleep();
-void display_wake();
+void display_wake(uint8_t level = 255);
 
 #define TEST(name) printf("  %-56s ", name); total++;
 #define PASS() do { printf("PASS\n"); passed++; } while(0)
