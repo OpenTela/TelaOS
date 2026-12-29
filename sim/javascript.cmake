@@ -14,6 +14,9 @@ list(TRANSFORM result PREPEND "${quickjs_SOURCE_DIR}/")
 add_library(tela_quickjs STATIC ${result})
 target_include_directories(tela_quickjs SYSTEM PUBLIC "${quickjs_SOURCE_DIR}")
 target_compile_definitions(tela_quickjs PRIVATE _GNU_SOURCE)
+# Keep QuickJS parser frames small, as in the firmware. GCC 16 at -O3 on
+# Win64 can exhaust the 16 KiB VM stack while parsing the DOM bindings.
+target_compile_options(tela_quickjs PRIVATE $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Os>)
 if(WIN32)
   target_compile_definitions(tela_quickjs PRIVATE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0601)
 endif()
