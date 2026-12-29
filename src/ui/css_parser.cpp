@@ -16,8 +16,10 @@
 #include "ui/css_values.h"
 #include "ui/dom.h"
 #include "ui/ui_coords.h"
+#include "ui/ui_html_flow.h"
 #include "ui/ui_html_internal.h"
 #include "ui/ui_tag_reader.h"
+#include "ui/ui_webview.h"
 #include "core/core.h"
 
 #include "widgets/widget_common.h"
@@ -81,42 +83,6 @@ bool isNameChar(char c) {
 
 // ============ Attributes in raw start-tag text ============
 
-// Calls f(name, value) for each attribute of ` id="a" class='b c' checked type=text /` until f
-// returns true; a valueless attribute has "" for its value
-template <typename F>
-void forEachAttr(std::string_view attrs, F f) {
-    const size_t n = attrs.size();
-    size_t i = 0;
-    while (i < n) {
-        while (i < n && (isSpace(attrs[i]) || attrs[i] == '/')) ++i;
-        if (i >= n) break;
-        const size_t ns = i;
-        while (i < n && !isSpace(attrs[i]) && attrs[i] != '=' && attrs[i] != '/' && attrs[i] != '>') ++i;
-        const std::string_view name = attrs.substr(ns, i - ns);
-        while (i < n && isSpace(attrs[i])) ++i;
-        std::string_view value;
-        if (i < n && attrs[i] == '=') {
-            ++i;
-            while (i < n && isSpace(attrs[i])) ++i;
-            if (i < n && (attrs[i] == '"' || attrs[i] == '\'')) {
-                const char q = attrs[i++];
-                const size_t vs = i;
-                while (i < n && attrs[i] != q) ++i;
-                value = attrs.substr(vs, i - vs);
-                if (i < n) ++i;
-            } else {
-                const size_t vs = i;
-                while (i < n && !isSpace(attrs[i]) && attrs[i] != '>') ++i;
-                value = attrs.substr(vs, i - vs);
-            }
-        }
-        if (name.empty()) {  // a stray '=' or '>': step over it
-            ++i;
-            continue;
-        }
-        if (f(name, value)) return;
-    }
-}
 
 // `word` is one of the space-separated names in `list`
 bool hasWord(std::string_view list, std::string_view word) {
@@ -378,15 +344,36 @@ P::Array<std::string_view> selectorList(std::string_view s) {
     return items;
 }
 
-bool parseSelector(std::string_view s, Selector& out);
+bool parseSelector(std::string_view s, Selector& out, bool initial = false, bool* malformed = nullptr);
 
-// The argument of :not(), :is(), :where(): selectors that read and that LVGL can match. A state
-// (:checked) or a pseudo-element inside them is not: LVGL has no style for "not pressed"
-bool logicalList(std::string_view arg, bool forgiving, Logical& l, uint32_t& specificity) {
+// An initial checked state can be read from markup even when the subject
+// of the selector is another element. Keep live states on the widget itself.
+void initialState(Compound& c) {
+    if (c.states != LV_STATE_CHECKED)
+        return;
+    c.states = 0;
+    --c.pseudos;
+    c.attrs.push_back(AttrTest{"checked", ""});
+}
+
+bool logicalList(std::string_view arg, bool forgiving, Logical& l, uint32_t& specificity, bool initial) {
     specificity = 0;
+    bool inactive = false;
     for (std::string_view item : selectorList(arg)) {
         Selector one;
-        bool ok = parseSelector(item, one);
+        bool ok = parseSelector(item, one, initial);
+        if (ok && initial)
+            initialState(one.parts.back());
+        // A newly parsed HTML document has no pressed or focused element.
+        // Keep specificity even if that branch cannot match at first paint.
+        if (ok && initial && l.negate && one.parts.size() == 1) {
+            const auto state = one.parts.back().states;
+            if (state == LV_STATE_PRESSED || state == LV_STATE_FOCUSED) {
+                specificity = std::max(specificity, one.specificity);
+                inactive = true;
+                continue;
+            }
+        }
         for (const Compound& c : one.parts) ok = ok && !c.states && c.pseudo == Pseudo::None;
         if (!ok) {
             if (!forgiving) return false;  // :not() is not forgiving: one that does not read, and it is out
@@ -395,7 +382,7 @@ bool logicalList(std::string_view arg, bool forgiving, Logical& l, uint32_t& spe
         specificity = std::max(specificity, one.specificity);
         l.list.push_back(std::move(one));
     }
-    return forgiving || !l.list.empty();
+    return forgiving || inactive || !l.list.empty();
 }
 
 // The compound's rare parts, made when the first one is parsed
@@ -412,7 +399,7 @@ uint32_t addSpecificity(uint32_t a, uint32_t b) {
 }
 
 // One compound selector at i: a type or *, then #id, .class, [attr] and pseudo-classes in any order
-bool parseCompound(std::string_view s, size_t& i, Compound& c) {
+bool parseCompound(std::string_view s, size_t& i, Compound& c, bool initial, bool* malformed) {
     const size_t start = i;
     const size_t n = s.size();
     if (i < n && s[i] == '*') {
@@ -425,7 +412,11 @@ bool parseCompound(std::string_view s, size_t& i, Compound& c) {
         if (ch == '#' || ch == '.') {
             ++i;
             const std::string_view name = readName(s, i);
-            if (name.empty()) return false;
+            if (name.empty()) {
+                if (malformed)
+                    *malformed = true;
+                return false;
+            }
             if (ch == '.') {
                 c.classes.push_back(P::String(name.data(), name.size()));
             } else if (c.id.empty()) {
@@ -442,22 +433,45 @@ bool parseCompound(std::string_view s, size_t& i, Compound& c) {
             AttrTest t;
             if (!parseAttrTest(s, i, t)) return false;
             c.attrs.push_back(std::move(t));
-        } else if (ch == ':' && i + 1 < n && s[i + 1] == ':') {  // ::placeholder; ::before and the others are not supported
+        } else if (ch == ':' && i + 1 < n && s[i + 1] == ':') {
             size_t j = i + 2;
             while (j < n && isNameChar(s[j])) ++j;
-            if (!equalsNoCase(s.substr(i + 2, j - i - 2), "placeholder")) return false;
-            c.pseudo = Pseudo::Placeholder;
+            const auto part = s.substr(i + 2, j - i - 2);
+            if (equalsNoCase(part, "placeholder"))
+                c.pseudo = Pseudo::Placeholder;
+            else if (equalsNoCase(part, "after"))
+                c.pseudo = Pseudo::After;
+            else
+                return false;
             i = j;
             break;  // nothing may follow it in the compound
         } else if (ch == ':') {  // :root, the states, the places, :not() :is() :where(); anything else is not supported
             size_t j = i + 1;
             while (j < n && isNameChar(s[j])) ++j;
             const std::string_view pc = s.substr(i + 1, j - i - 1);
+            if (equalsNoCase(pc, "after")) {
+                c.pseudo = Pseudo::After;
+                i = j;
+                break;
+            }
             uint16_t state = 0;
             NthTest t;
             const bool logical = equalsNoCase(pc, "not") || equalsNoCase(pc, "is") || equalsNoCase(pc, "where");
             if (equalsNoCase(pc, "root")) {
                 c.root = true;
+            } else if (j < n && s[j] == '(' && equalsNoCase(pc, "lang")) {
+                const auto close = closingParen(s, j);
+                if (close == std::string_view::npos)
+                    return false;
+                const auto lang = trimmed(s.substr(j + 1, close - j - 1));
+                if (lang.empty())
+                    return false;
+                extraOf(c).language = lowered(lang);
+                j = close + 1;
+            } else if (equalsNoCase(pc, "target")) {
+                c.target = true;
+            } else if (equalsNoCase(pc, "link") || equalsNoCase(pc, "any-link")) {
+                c.hyperlink = true;
             } else if (pseudoState(pc, state)) {
                 c.states = static_cast<uint16_t>(c.states | state);
             } else if (j < n && s[j] == '(' && nthFunction(pc, t)) {
@@ -470,7 +484,9 @@ bool parseCompound(std::string_view s, size_t& i, Compound& c) {
                 Logical l;
                 l.negate = equalsNoCase(pc, "not");
                 uint32_t spec = 0;
-                if (close == std::string_view::npos || !logicalList(s.substr(j + 1, close - j - 1), !l.negate, l, spec)) {
+                const bool valid = close != std::string_view::npos &&
+                                   logicalList(s.substr(j + 1, close - j - 1), !l.negate, l, spec, initial);
+                if (!valid) {
                     return false;
                 }
                 CssDetail::CompoundExtra& x = extraOf(c);
@@ -494,7 +510,7 @@ bool parseCompound(std::string_view s, size_t& i, Compound& c) {
 
 // One complex selector (no commas): compounds joined by ' ' (descendant), '>' (child), '+' (the
 // next sibling) and '~' (a later sibling). false for anything not supported: :not(), ::before.
-bool parseSelector(std::string_view s, Selector& out) {
+bool parseSelector(std::string_view s, Selector& out, bool initial, bool* malformed) {
     size_t i = 0;
     const size_t n = s.size();
     auto skip = [&] {
@@ -506,7 +522,8 @@ bool parseSelector(std::string_view s, Selector& out) {
     if (i >= n) return false;
     while (true) {
         Compound c;
-        if (!parseCompound(s, i, c)) return false;
+        if (!parseCompound(s, i, c, initial, malformed))
+            return false;
         out.parts.push_back(std::move(c));
         const bool space = skip();
         if (i >= n) break;
@@ -522,6 +539,8 @@ bool parseSelector(std::string_view s, Selector& out) {
         out.combinators += comb;
     }
     for (size_t k = 0; k + 1 < out.parts.size(); ++k) {
+        if (initial)
+            initialState(out.parts[k]);
         if (out.parts[k].states) return false;  // button:active label: an ancestor's state is not an LVGL style
         if (out.parts[k].pseudo != Pseudo::None) return false;  // a pseudo-element ends the selector
     }
@@ -659,6 +678,15 @@ bool matchPart(const Selector& s, int part, const CssElement& el, int parent, co
 
 // el, a child of anc[parent] (-1: no parent known)
 bool matchCompound(const Compound& c, const CssElement& el, int parent, const P::Array<CssElement>& anc) {
+    const bool other = c.target && (el.id.empty() || el.id != std::string_view(Css::instance().fragment));
+    if (other)
+        return false;
+    if (c.hyperlink) {
+        std::string_view href;
+        const bool anchor = el.tag == "a" || el.tag == "area";
+        if (!anchor || !Css::findAttr(el.attrs, "href", href))
+            return false;
+    }
     if (c.root && !el.root) return false;  // :root; the root itself (tag html) also takes html {} and * {}
     if (!c.tag.empty() && el.tag != std::string_view(c.tag)) return false;
     if (!c.id.empty() && el.id != std::string_view(c.id)) return false;
@@ -675,6 +703,17 @@ bool matchCompound(const Compound& c, const CssElement& el, int parent, const P:
         }
     }
     if (!c.extra) return true;
+    if (!c.extra->language.empty()) {
+        std::string_view lang;
+        bool found = Css::findAttr(el.attrs, "lang", lang);
+        for (int i = parent; !found && i >= 0; --i)
+            found = Css::findAttr(anc[i].attrs, "lang", lang);
+        const auto n = c.extra->language.size();
+        const bool matches = found && equalsNoCase(lang.substr(0, n), c.extra->language) &&
+                             (lang.size() == n || lang[n] == '-');
+        if (!matches)
+            return false;
+    }
     if (!c.extra->nths.empty() && !matchPlace(c, el, parent, anc)) return false;
     for (const Logical& l : c.extra->logic) {  // :not(), :is(), :where(): the list where el stands
         bool any = false;
@@ -867,73 +906,222 @@ void resolveVars(P::Array<CssDecl>& decls, const P::Array<P::Array<CssDecl>>& in
 // ============ Values of the properties ============
 
 // The size of the font an object's text has (its own or its parent's): one of the firmware's
+#ifndef LVGL_MOCK_ENABLED
+// The face is selected in whole pixels, but 5em must use the computed
+// font size before rounding. Keep fractional sizes on their declaring box.
+lv_style_prop_t emProp() {
+    static const auto prop = lv_style_register_prop(LV_STYLE_PROP_FLAG_INHERITABLE);
+    return prop;
+}
+#endif
+
 float fontPxOf(lv_obj_t* o) {
-    return static_cast<float>(o ? UI::Font::sizeOf(lv_obj_get_style_text_font(o, LV_PART_MAIN)) : kCssRemPx);
+    if (!o)
+        return kCssRemPx;
+    const int size = UI::Font::sizeOf(lv_obj_get_style_text_font(o, LV_PART_MAIN));
+#ifndef LVGL_MOCK_ENABLED
+    const bool useDocumentUnits = g_core.app().isHtmlDocument() && emProp() != LV_STYLE_PROP_INV;
+    if (useDocumentUnits) {
+        const auto v = lv_obj_get_style_prop(o, 0, emProp()).num;
+        if (v && (v & 255) == size)
+            return static_cast<float>(v >> 8) / kLineUnits;
+    }
+#endif
+    return static_cast<float>(size);
 }
 
 // font: 32 (TelaOS) or font: bold 12px/1.5 Arial (CSS): its size in px, 0 if it has none. A bare
 // number among several parts is a weight (700), not a size.
-// The weight in a font shorthand, before its size: font: bold 16px, font: 600 1em; 0 if none
-int fontShorthandWeight(std::string_view value) {
-    const P::Array<std::string_view> parts = cssParts(value);
-    if (parts.size() < 2) return 0;  // font: 16px, or a system font name
-    for (std::string_view p : parts) {
-        if (const int w = cssFontWeight(p)) return w;
-        if (!p.empty() && (std::isdigit(static_cast<unsigned char>(p[0])) || p[0] == '.')) break;  // the size
+// Read the slash next to the size, never one inside a quoted family name.
+std::string_view fontLeading(std::string_view value) {
+    if (value.find('/') == value.npos)
+        return {};
+    const auto parts = cssParts(value);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const auto token = parts[i];
+        const auto slash = token.find('/');
+        if (slash == token.npos)
+            continue;
+        const auto size = slash ? token.substr(0, slash) : (i ? parts[i - 1] : std::string_view{});
+        if (!cssFontSize(size, 16))
+            return {};
+        if (slash + 1 < token.size())
+            return token.substr(slash + 1);
+        if (i + 1 < parts.size())
+            return parts[i + 1];
     }
-    return 0;
+    return {};
 }
 
-// The style in the font shorthand: font: italic bold 16px sans-serif; 0 for none
-int fontShorthandStyle(std::string_view value) {
-    const P::Array<std::string_view> parts = cssParts(value);
-    if (parts.size() < 2) return 0;
-    for (std::string_view p : parts) {
-        if (equalsNoCase(p, "italic") || equalsNoCase(p, "oblique")) return kCssItalic;
-        if (!p.empty() && (std::isdigit(static_cast<unsigned char>(p[0])) || p[0] == '.')) break;  // the size
+// Resolve padding before applySizes needs the outer box. Walk up to a definite
+// width, composing percentage widths and subtracting each wrapper's insets.
+int32_t paddingBasis(lv_obj_t* o, bool root) {
+    if (root)
+        return WebView::width();
+    if (!g_core.app().isHtmlDocument())
+        return -1;
+    float scale = 1, inset = 0;
+    for (auto* p = lv_obj_get_parent(o); p; p = lv_obj_get_parent(p)) {
+        lv_style_value_t width{};
+        const bool missingWidth = lv_obj_get_local_style_prop(p, LV_STYLE_WIDTH, &width, LV_PART_MAIN) != LV_STYLE_RES_FOUND;
+        if (missingWidth)
+            continue;
+        if (width.num == LV_SIZE_CONTENT)
+            continue;
+        inset += scale * (lv_obj_get_style_space_left(p, 0) + lv_obj_get_style_space_right(p, 0));
+        if (!LV_COORD_IS_PCT(width.num)) {
+            scale *= width.num;
+            return std::lround(std::clamp(scale - inset, 0.f, 32767.f));
+        }
+        scale *= LV_COORD_GET_PCT(width.num) / 100.f;
     }
-    return 0;
-}
-
-int fontShorthandSize(std::string_view value, float parentPx) {
-    const P::Array<std::string_view> parts = cssParts(value);
-    if (parts.size() == 1) return cssFontSize(parts[0], parentPx);
-    for (std::string_view p : parts) {
-        p = p.substr(0, p.find('/'));  // 12px/1.5: the size, then the line height
-        if (p.empty() || std::isdigit(static_cast<unsigned char>(p.back())) || p.back() == '.') continue;
-        if (const int px = cssFontSize(p, parentPx)) return px;
-    }
-    return 0;
+    return std::lround(std::clamp(scale * WebView::width() - inset, 0.f, 32767.f));
 }
 
 // 1 to maxCount lengths, none negative: padding: 4px 8px. false if one does not read.
-bool lengthList(std::string_view value, float em, size_t maxCount, std::array<int32_t, 4>& v, size_t& count) {
+bool lengthList(std::string_view value, float em, size_t maxCount, std::array<int32_t, 4>& v, size_t& count,
+                int32_t basis = -1) {
     const P::Array<std::string_view> parts = cssParts(value);
     if (parts.empty() || parts.size() > maxCount) return false;
     for (size_t k = 0; k < parts.size(); ++k) {
-        if (!cssLength(parts[k], em, v[k]) || v[k] < 0) return false;
+        const bool ok = basis >= 0 ? cssCoord(parts[k], em, basis, v[k]) : cssLength(parts[k], em, v[k]);
+        if (!ok || v[k] < 0)
+            return false;
     }
     count = parts.size();
     return true;
 }
 
-bool oneLength(std::string_view value, float em, int32_t& px) {
+bool oneLength(std::string_view value, float em, int32_t& px, int32_t basis = -1) {
     std::array<int32_t, 4> v{};
     size_t n = 0;
-    if (!lengthList(value, em, 1, v, n)) return false;
+    if (!lengthList(value, em, 1, v, n, basis))
+        return false;
     px = v[0];
     return true;
 }
 
-// width: 50% (of the parent, at layout time), 10em, 120px
-bool sizeValue(std::string_view value, float em, int32_t& out) {
+enum class Sizing { Auto, Native, Content, Border };
+
+bool htmlCell(const CssElement& el) {
+    if (el.tag != "td" && el.tag != "th")
+        return false;
+    const auto& stack = CssScope::ancestors();
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+        if (it->tag == "table")
+            return HtmlFlow::isHtmlTable(it->attrs);
+    }
+    return false;
+}
+
+// HTML's initial value is content-box. A few controls and tables have a UA border-box
+// rule. Keep the existing outer dimensions of independently positioned TelaOS widgets.
+Sizing boxModel(lv_obj_t* o, const CssElement& el, std::string_view value) {
+    if (equalsNoCase(value, "border-box"))
+        return Sizing::Border;
+    const bool initial = equalsNoCase(value, "initial") || equalsNoCase(value, "unset");
+    if (initial || equalsNoCase(value, "content-box"))
+        return Sizing::Content;
+    const auto tag = el.tag;
+    if (tag == "button" || tag == "select" || tag == "table")
+        return Sizing::Border;
+    if (tag == "textarea" || htmlCell(el))
+        return Sizing::Content;
+    std::string_view type;
+    if (tag == "input" && Css::findAttr(el.attrs, "type", type)) {
+        for (auto name : {"button", "submit", "reset", "checkbox", "radio", "color", "search"}) {
+            if (equalsNoCase(type, name))
+                return Sizing::Border;
+        }
+        return Sizing::Content;
+    }
+    return HtmlFlow::inFlow(lv_obj_get_parent(o)) ? Sizing::Content : Sizing::Native;
+}
+
+// LVGL sizes the outer box. Percentages stay relative to the parent at layout time.
+bool sizeValue(lv_obj_t* o, std::string_view value, float em, Sizing sizing, bool width, int32_t& out) {
     float v = 0;
     if (cssPercent(value, v)) {
-        if (v < 0) return false;
+        if (v < 0)
+            return false;
         out = lv_pct(static_cast<int32_t>(std::lround(v)));
         return true;
     }
-    return cssLength(value, em, out) && out >= 0;
+    if (!cssLength(value, em, out) || out < 0)
+        return false;
+    if (sizing == Sizing::Native)
+        return true;
+    const auto part = LV_PART_MAIN;
+    const int32_t space = width ? lv_obj_get_style_space_left(o, part) + lv_obj_get_style_space_right(o, part)
+                                : lv_obj_get_style_space_top(o, part) + lv_obj_get_style_space_bottom(o, part);
+    if (sizing == Sizing::Content)
+        out = std::min<int32_t>(LV_COORD_MAX - space, out) + space;
+    else
+        out = std::max(out, space);
+    return true;
+}
+
+// Run after padding and border have settled, regardless of declaration order.
+void applySizes(lv_obj_t* o, const CssElement& el, const P::Array<CssDecl>& decls, float em,
+                std::string_view boxSizing) {
+    Sizing sizing = Sizing::Auto;
+    for (const CssDecl& d : decls) {
+        const std::string_view name = d.name;
+        const bool min = name.substr(0, 4) == "min-";
+        const bool max = name.substr(0, 4) == "max-";
+        const auto axis = min || max ? name.substr(4) : name;
+        const bool width = axis == "width" || name == "w";
+        if (!width && axis != "height" && name != "h")
+            continue;
+        if (sizing == Sizing::Auto)
+            sizing = boxModel(o, el, boxSizing);
+        const Sizing mode = name.size() == 1 ? Sizing::Native : sizing;
+        int32_t v = 0;
+        if (!sizeValue(o, d.value, em, mode, width, v))
+            continue;
+        // The HTML body has a definite containing block. A percentage sets
+        // its content width, before padding and borders are added.
+        const bool contentWidth = width && mode == Sizing::Content && LV_COORD_IS_PCT(v);
+        const bool htmlBodyWidth = contentWidth && el.tag == "body" && g_core.app().isHtmlDocument();
+        if (htmlBodyWidth) {
+            const int32_t inset = lv_obj_get_style_space_left(o, 0) + lv_obj_get_style_space_right(o, 0);
+            int32_t content = 0;
+            const bool includeInsets = inset && cssCoord(d.value, em, paddingBasis(o, false), content);
+            if (includeInsets)
+                v = std::min<int32_t>(LV_COORD_MAX - inset, content) + inset;
+        }
+        // An in-flow form control in an auto-height row has no definite
+        // basis for a percentage height. Retain its intrinsic height.
+        const bool control = el.tag == "button" || el.tag == "input" || el.tag == "textarea";
+        const bool relative = control && !width && !min && !max && LV_COORD_IS_PCT(v);
+        if (relative && g_core.app().isHtmlDocument()) {
+            auto* parent = lv_obj_get_parent(o);
+            const bool automatic = parent && lv_obj_get_style_height(parent, 0) == LV_SIZE_CONTENT;
+            const bool inFlow = !lv_obj_has_flag(o, LV_OBJ_FLAG_IGNORE_LAYOUT);
+            if (automatic && inFlow)
+                continue;
+        }
+        // A percentage min-height cannot use a parent sized by its children.
+        // Otherwise each layout adds the child's margins to the previous height.
+        if (min && !width && LV_COORD_IS_PCT(v)) {
+            auto* parent = lv_obj_get_parent(o);
+            const bool indefinite = parent && lv_obj_get_style_height(parent, 0) == LV_SIZE_CONTENT;
+            if (indefinite)
+                v = 0;
+        }
+        if (min && width)
+            lv_obj_set_style_min_width(o, v, 0);
+        else if (max && width)
+            lv_obj_set_style_max_width(o, v, 0);
+        else if (min)
+            lv_obj_set_style_min_height(o, v, 0);
+        else if (max)
+            lv_obj_set_style_max_height(o, v, 0);
+        else if (width)
+            lv_obj_set_width(o, v);
+        else
+            lv_obj_set_height(o, v);
+    }
 }
 
 // border-radius: 8px, 50% (a circle); LVGL has one radius for all corners, so the first value
@@ -969,7 +1157,8 @@ bool backgroundColor(const P::String& name, std::string_view value, CssColor& c)
     for (std::string_view p : cssParts(value)) {
         if (cssColor(p, c)) return true;
     }
-    if (equalsNoCase(trimmed(value), "none")) {
+    const bool clear = equalsNoCase(trimmed(value), "none") || value.find("url(") != std::string_view::npos;
+    if (clear) {
         c = CssColor{0x000000, 0};
         return true;
     }
@@ -1002,14 +1191,20 @@ void applyTextValignCSS(lv_obj_t* obj, const P::String& valign) {
 
 Css& Css::instance() {
     static Css s_instance;
-    return s_instance;
+    auto* sheet = g_core.app().sheet;
+    return sheet ? *sheet : s_instance;
 }
 
 void Css::clear() {
+    m_rootFontPx = kCssRemPx;
+    fragment.clear();
     m_rules.clear();
     m_nextOrder = 0;
+    m_dark = false;
+    m_link = 0x0000ee;
     m_hasCustom = false;
     m_hasPlaceholder = false;
+    m_hasAfter = false;
     m_rootCustom.clear();
     m_rootReady = false;
 }
@@ -1023,14 +1218,16 @@ P::String Css::trim(std::string_view s) {
 }
 
 bool Css::findAttr(std::string_view attrs, std::string_view name, std::string_view& value) {
-    bool found = false;
-    forEachAttr(attrs, [&](std::string_view n, std::string_view v) {
-        if (!equalsNoCase(n, name)) return false;
-        value = v;
-        found = true;
-        return true;  // the first one counts, as in HTML
-    });
-    return found;
+    const Attrs attributes(attrs);
+    size_t pos = 0;
+    std::string_view key, current;
+    while (attributes.next(pos, key, current)) {
+        if (equalsNoCase(key, name)) {
+            value = current;
+            return true;  // the first one counts, as in HTML
+        }
+    }
+    return false;
 }
 
 P::Array<CssDecl> Css::declarations(std::string_view block) { return parseDecls(block); }
@@ -1139,12 +1336,28 @@ void Css::parse(std::string_view css) {
         }
         const size_t blockLen = braceCount == 0 ? pos - propsStart - 1 : pos - propsStart;
         if (!selector.empty() && selector[0] == '@') {
-            // @media: its rules count where they stand when the screen fits the query; @keyframes,
-            // @supports and the others are left out
+            // Evaluate simple selector support with the same parser as a rule.
             const std::string_view at(selector);
+            const bool supports = at.size() > 9 && equalsNoCase(at.substr(0, 9), "@supports");
             if (at.size() >= 6 && equalsNoCase(at.substr(0, 6), "@media") && (at.size() == 6 || !isNameChar(at[6])) &&
                 cssMediaMatches(at.substr(6))) {
                 parse(css.substr(propsStart, blockLen));
+            } else if (supports) {
+                const auto query = trimmed(at.substr(9));
+                const bool selectorQuery = query.size() > 10 && equalsNoCase(query.substr(0, 9), "selector(") &&
+                                           query.back() == ')';
+                Selector test;
+                bool supported = selectorQuery && parseSelector(query.substr(9, query.size() - 10), test, g_core.app().isHtmlDocument());
+                const bool declaration = query.size() > 2 && query.front() == '(' && query.back() == ')';
+                if (declaration) {
+                    const auto pair = query.substr(1, query.size() - 2);
+                    const auto split = pair.find(':');
+                    const bool transform = split != pair.npos && equalsNoCase(trimmed(pair.substr(0, split)), "transform");
+                    if (transform)
+                        supported = cssSupportsTransform(trimmed(pair.substr(split + 1)));
+                }
+                if (supported)
+                    parse(css.substr(propsStart, blockLen));
             }
             continue;
         }
@@ -1152,17 +1365,28 @@ void Css::parse(std::string_view css) {
         if (decls.empty() || selector.empty()) continue;
 
         Rule rule;
-        // h1, h2: a list; a selector this engine cannot read is left out, the others stay
+        // Unsupported selectors can still have valid siblings. A missing class
+        // or id after a delimiter makes the whole selector list malformed.
+        bool malformed = false;
         for (std::string_view item : selectorList(selector)) {
             Selector one;
-            if (parseSelector(item, one)) {
+            // Only a static HTML sheet may substitute a checked attribute.
+            // DOM queries must not confuse it with a live checkbox state.
+            const bool html = g_core.app().isHtmlDocument();
+            const bool valid = parseSelector(item, one, html, html ? &malformed : nullptr);
+            if (malformed)
+                break;
+            if (valid) {
                 if (one.parts.back().pseudo == Pseudo::Placeholder) m_hasPlaceholder = true;
+                if (one.parts.back().pseudo == Pseudo::After)
+                    m_hasAfter = true;
                 rule.selectors.push_back(std::move(one));
             } else {
                 LOG_D(Log::UI, "CSS: selector '%.*s' not supported, left out", (int)item.size(), item.data());
             }
         }
-        if (rule.selectors.empty()) continue;
+        if (malformed || rule.selectors.empty())
+            continue;
         for (const CssDecl& d : decls) {
             if (isCustom(d.name)) m_hasCustom = true;
         }
@@ -1192,6 +1416,48 @@ P::Array<CssDecl> Css::cascade(const CssElement& el, std::string_view inlineStyl
     return std::move(groups[0].decls);
 }
 
+// A decorative ::after on an image link can cover the positioned box around it.
+// The link itself is flattened into the image, so it has no LVGL wrapper.
+lv_obj_t* Css::linkOverlay(lv_obj_t* parent, const CssElement& el) const {
+    if (!m_hasAfter || !g_core.app().isHtmlDocument())
+        return nullptr;
+    while (parent && !cssPositioned(parent))
+        parent = lv_obj_get_parent(parent);
+    if (!parent)
+        return nullptr;
+    const auto& anc = CssScope::ancestors();
+    const int top = static_cast<int>(anc.size()) - 2;  // already inside the link
+    const auto groups = cascadeIn(el, {}, anc, top, customStack(), true, Pseudo::After);
+    if (groups.empty() || groups[0].state)
+        return nullptr;
+    const auto& decls = groups[0].decls;
+    bool empty = false, absolute = false, width = false, height = false;
+    for (const auto& d : decls) {
+        const auto v = trimmed(d.value);
+        const bool quotedContent = d.name == "content" && v.size() >= 2 &&
+            (v.front() == '"' || v.front() == '\'');
+        if (quotedContent)
+            empty = v.back() == v.front() && trimmed(v.substr(1, v.size() - 2)).empty();
+        if (d.name == "position")
+            absolute = equalsNoCase(v, "absolute");
+        if (d.name == "display" && equalsNoCase(v, "none"))
+            return nullptr;
+        if (d.name == "width")
+            width = true;
+        if (d.name == "height")
+            height = true;
+    }
+    if (!empty || !absolute || !width || !height)
+        return nullptr;
+    auto* box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(box, 0, 0);
+    Widget widget{box};
+    applyProps(widget, {}, decls, 0);
+    return box;
+}
+
 P::Array<CssDecl> Css::customProperties(const CssElement& el) const {
     if (!m_hasCustom && el.attrs.find("--") == std::string_view::npos) return {};  // most pages
     std::string_view style;
@@ -1201,15 +1467,27 @@ P::Array<CssDecl> Css::customProperties(const CssElement& el) const {
     return own;
 }
 
-Css::Canvas Css::canvas() const {
+Css::Canvas Css::canvas(std::string_view htmlAttrs, std::string_view bodyAttrs) const {
     Canvas out;
-    if (m_rules.empty())
+    m_dark = false;
+    m_link = 0x0000ee;
+    if (m_rules.empty() && htmlAttrs.empty() && bodyAttrs.empty())
         return out;
+    const auto attributes = [](CssElement& el, std::string_view attrs) {
+        el.attrs = attrs;
+        std::string_view style;
+        findAttr(attrs, "id", el.id);
+        findAttr(attrs, "class", el.classes);
+        findAttr(attrs, "style", style);
+        return style;
+    };
     CssElement html;
     html.tag = "html";
     html.root = true;
+    const auto htmlStyle = attributes(html, htmlAttrs);
     CssElement body;
     body.tag = "body";
+    const auto bodyStyle = attributes(body, bodyAttrs);
     static const P::Array<CssElement> kNone;
     static const P::Array<P::Array<CssDecl>> kNoCustom;
     P::Array<CssElement> above;  // body's ancestor: html, whose custom properties are :root's
@@ -1218,8 +1496,8 @@ Css::Canvas Css::canvas() const {
     const auto asIs = [](P::Array<CssStateDecls> groups) {
         return groups.empty() || groups[0].state != 0 ? P::Array<CssDecl>{} : std::move(groups[0].decls);
     };
-    const P::Array<CssDecl> ofHtml = asIs(cascadeIn(html, {}, kNone, -1, kNoCustom, true));
-    const P::Array<CssDecl> ofBody = asIs(cascadeIn(body, {}, above, 0, aboveCustom, true));
+    const P::Array<CssDecl> ofHtml = asIs(cascadeIn(html, htmlStyle, kNone, -1, kNoCustom, true));
+    const P::Array<CssDecl> ofBody = asIs(cascadeIn(body, bodyStyle, above, 0, aboveCustom, true));
     // In cascade order, one per property: of background and background-color the later one wins
     const auto background = [](const P::Array<CssDecl>& decls, CssColor& c) {
         bool found = false;
@@ -1238,16 +1516,31 @@ Css::Canvas Css::canvas() const {
         return false;
     };
     CssColor c;
+    // Presentational hints on body lose to author rules on the same element.
+    const auto hint = [&](std::string_view name) {
+        std::string_view value;
+        return findAttr(bodyAttrs, name, value) && cssColor(value, c);
+    };
+    m_link = hint("link") ? c.rgb : m_dark ? 0x9e9eff : 0x0000ee;
     const bool htmlPaints = background(ofHtml, c) && c.alpha > 0;
-    if (htmlPaints || background(ofBody, c)) {
+    if (htmlPaints || background(ofBody, c) || hint("bgcolor")) {
         out.hasBackground = true;
         out.background = c.rgb;
         out.backgroundOpa = c.alpha;
     }
-    if (color(ofBody, c) || color(ofHtml, c)) {
+    if (m_dark && (!out.hasBackground || !out.backgroundOpa)) {
+        out.hasBackground = true;
+        out.background = 0x121212;
+        out.backgroundOpa = 255;
+    }
+    if (color(ofBody, c) || hint("text") || color(ofHtml, c)) {
         out.hasColor = true;
         out.color = c.rgb;
         out.colorOpa = c.alpha;
+    } else if (m_dark) {
+        out.hasColor = true;
+        out.color = 0xffffff;
+        out.colorOpa = 255;
     }
     return out;
 }
@@ -1352,6 +1645,38 @@ P::Array<CssStateDecls> Css::cascadeIn(const CssElement& el, std::string_view in
         }
         resolveVars(g.decls, ancCustom, top, root);
     }
+    // The preference belongs to this document. Keep custom properties intact
+    // until var() has been substituted into the property that uses the color.
+    if (el.root && withRoot && !groups.empty()) {
+        for (const auto& d : groups.front().decls) {
+            if (d.name != "color-scheme")
+                continue;
+            for (auto mode : cssParts(d.value))
+                m_dark |= equalsNoCase(mode, "dark");
+        }
+    }
+    for (auto& group : groups) {
+        // After var() substitution, preserve cascade order for both runs and blocks.
+        const CssDecl* font = nullptr;
+        for (auto& d : group.decls) {
+            if (d.name == "font")
+                font = &d;
+            else if (d.name == "line-height")
+                font = nullptr;
+            const std::string_view v = d.value;
+            const bool pair = v.size() > 12 && v.back() == ')' && equalsNoCase(v.substr(0, 11), "light-dark(");
+            if (!pair || isCustom(d.name))
+                continue;
+            const auto choices = cssList(v.substr(11, v.size() - 12));
+            if (choices.size() == 2)
+                d.value = P::String(choices[m_dark ? 1 : 0]);
+        }
+        if (font) {
+            const auto height = fontLeading(font->value);
+            if (!height.empty())
+                group.decls.push_back(CssDecl{"line-height", P::String(height), font->important});
+        }
+    }
     return groups;
 }
 
@@ -1367,10 +1692,14 @@ bool Css::looksAt(std::string_view name) const {
 
 void Css::applyMatching(Widget& w, const CssElement& el, std::string_view inlineStyle, CssUndo* undo) const {
     if (!w.handle) return;
+    // A rem in the root font-size itself uses the initial size. Reapplying
+    // the rule must not multiply the size left by the preceding cascade.
+    if (el.tag == "html" && g_core.app().isHtmlDocument())
+        m_rootFontPx = kCssRemPx;
     if (m_rules.empty() && inlineStyle.empty()) return;
     const P::Array<CssStateDecls> groups = cascadeStates(el, inlineStyle);
     if (undo) undo->begin(w.handle);  // what CSS changes from here on is kept
-    for (const CssStateDecls& g : groups) applyProps(w, g.decls, g.state);  // the element as it is first
+    for (const CssStateDecls& g : groups) applyProps(w, el, g.decls, g.state);  // the element as it is first
     applyCssTransitions(w.handle, groups);
     if (m_hasPlaceholder && lv_obj_check_type(w.handle, &lv_textarea_class)) {
         // ::placeholder: the hint an empty field shows, a part LVGL draws apart
@@ -1393,7 +1722,16 @@ void Css::applyMatching(Widget& w, const char* tag, const char* id, const char* 
 
 // ============ Apply properties to widget ============
 
-void Css::applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state) const {
+static CssLayout defaultLayout(lv_obj_t* o, const CssElement& el) {
+    std::string_view flex;
+    if (el.tag == "div" && Css::findAttr(el.attrs, "flex", flex))
+        return CssLayout::Native;
+    const bool table = el.tag == "table" && HtmlFlow::isHtmlTable(el.attrs);
+    const bool text = lv_obj_get_style_layout(o, LV_PART_MAIN) == LV_LAYOUT_FLEX && HtmlFlow::isTextBlock(el.tag);
+    return table || text || HtmlFlow::inFlow(o) ? CssLayout::Block : CssLayout::Native;
+}
+
+void Css::applyProps(Widget& w, const CssElement& el, const P::Array<CssDecl>& decls, uint16_t state) const {
     lv_obj_t* const o = w.handle;
     if (!o) return;
     // A state (:active...) gets what LVGL can switch per state: colors, opacity, radius, the
@@ -1402,31 +1740,99 @@ void Css::applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state) 
     const lv_style_selector_t sel = LV_PART_MAIN | state;
     // em is the element's font size: the one font-size gives it, or the one it has (font=, inherited);
     // in font-size itself, em is the parent's
-    const float parentEm = fontPxOf(lv_obj_get_parent(o));
+    const bool rootFont = base && el.tag == "html" && g_core.app().isHtmlDocument();
+    const float parentEm = rootFont ? kCssRemPx : fontPxOf(lv_obj_get_parent(o));
+    float computed = 0;
     int fontPx = 0;
+    FontFamily family = FontFamily::Inherit;
+    bool systemMetrics = false;
+    int glyphFallback = -1;
+    TextCase textCase = TextCase::Inherit;
     int weight = 0;  // font-weight, or the weight of font: bold 16px
     int style = 0;   // font-style, or the style of font: italic 16px
+    CssLayout layout = base ? defaultLayout(o, el) : CssLayout::Native;
+    bool blockTable = false;
+    bool tableRow = false, tableItem = false, inlineDiv = false, floatRight = false;
+    bool cell = base && htmlCell(el);
     for (const CssDecl& d : decls) {
         if (!base) break;
         int px = 0;
         int w = 0;
         int s = 0;
-        if (d.name == "font-size") px = cssFontSize(d.value, parentEm);
+        if (d.name == "font-size")
+            px = cssFontSize(d.value, parentEm, &computed);
+        else if (d.name == "font-family")
+            family = cssFontFamily(d.value, &systemMetrics);
+        else if (d.name == "text-transform")
+            textCase = cssTextCase(d.value, textCase);
+        else if (d.name == "-tela-glyph-fallback") {
+            if (equalsNoCase(d.value, "auto"))
+                glyphFallback = 1;
+            if (equalsNoCase(d.value, "none"))
+                glyphFallback = 0;
+        }
         else if (d.name == "font-weight") w = cssFontWeight(d.value);
         else if (d.name == "font-style") s = cssFontStyle(d.value);
-        else if (d.name == "font") {
-            px = fontShorthandSize(d.value, parentEm), w = fontShorthandWeight(d.value);
+        else if (d.name == "display") {
+            if (cell && equalsNoCase(d.value, "inline-block"))
+                lv_obj_add_flag(o, HtmlFlow::kInlineCell);
+            cell = cell && equalsNoCase(d.value, "table-cell");
+            const bool flex = equalsNoCase(d.value, "flex") || equalsNoCase(d.value, "inline-flex");
+            inlineDiv = el.tag == "div" && equalsNoCase(d.value, "inline-block");
+            tableRow = el.tag == "div" && equalsNoCase(d.value, "table");
+            tableItem = equalsNoCase(d.value, "table-cell") && !htmlCell(el);
+            blockTable = el.tag == "table" && layout == CssLayout::Block && equalsNoCase(d.value, "block");
+            if (flex)
+                layout = CssLayout::Flex;
+        } else if (d.name == "font") {
+            px = fontShorthandSize(d.value, parentEm, &computed), w = fontShorthandWeight(d.value);
             s = fontShorthandStyle(d.value);
+            family = fontShorthandFamily(d.value, &systemMetrics);
         }
         if (px > 0) fontPx = px;  // the later one wins; one that does not read is left out
         if (w > 0) weight = w;
         if (s > 0) style = s;
     }
-    const float em = fontPx > 0 ? static_cast<float>(UI::Font::nearest(fontPx)) : fontPxOf(o);
+    if (rootFont && fontPx > 0)
+        m_rootFontPx = computed;
+    const bool changeFont = fontPx > 0 || weight > 0 || style > 0 || family != FontFamily::Inherit;
+    if (changeFont) {
+        // the face: the weight and style given, or those the element has (font-size keeps a
+        // heading bold, <address> italic)
+        const lv_font_t* now = lv_obj_get_style_text_font(o, LV_PART_MAIN);
+        const bool bold = weight > 0 ? weight >= 600 : UI::Font::isBold(now);
+        const bool italic = style > 0 ? style == kCssItalic : UI::Font::isItalic(now);
+        const bool specified = family != FontFamily::Inherit;
+        if (!specified)
+            family = UI::Font::familyOf(now);
+        w.applyFont(fontPx > 0 ? fontPx : UI::Font::sizeOf(now), bold, italic, family);
+        if (g_core.app().isHtmlDocument())
+            setSystemMetrics(o, specified, systemMetrics, fontPx);
+    }
+    if (glyphFallback >= 0 || textCase != TextCase::Inherit) {
+        const auto* font = lv_obj_get_style_text_font(o, LV_PART_MAIN);
+        lv_obj_set_style_text_font(o, Font::styled(font, font, textCase, glyphFallback), 0);
+    }
+
+#ifndef LVGL_MOCK_ENABLED
+    const bool storeDocumentFontSize = fontPx > 0 && g_core.app().isHtmlDocument() &&
+        emProp() != LV_STYLE_PROP_INV;
+    if (storeDocumentFontSize) {
+        const int drawn = UI::Font::sizeOf(lv_obj_get_style_text_font(o, LV_PART_MAIN));
+        lv_style_value_t v{};
+        if (computed != fontPx && computed < 256)
+            v.num = (static_cast<int>(std::lround(computed * kLineUnits)) << 8) | drawn;
+        if (v.num || lv_obj_get_style_prop(o, 0, emProp()).num)
+            lv_obj_set_local_style_prop(o, emProp(), v, LV_PART_MAIN);
+    }
+#endif
+    // Resolve em lengths independently of glyph rasterization.
+    const float em = fontPxOf(o);
 
     // Deferred text-valign — needs height to be set first
     P::String deferredTextValign;
     P::String deferredTextAlignV;  // vertical part of compound "center center"
+    std::string_view boxSizing;
 
     for (const CssDecl& d : decls) {
         const P::String& name = d.name;
@@ -1434,11 +1840,18 @@ void Css::applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state) 
         int32_t v = 0;
         std::array<int32_t, 4> list{};
         size_t n = 0;
+        const auto basis = [&] { return value.find('%') == value.npos ? -1 : paddingBasis(o, el.tag == "html"); };
+        const bool inlinePad = name == "padding-inline-start" || name == "padding-inline-end";
         if (name == "color") {
             CssColor c;
-            if (cssColor(value, c)) {
+            auto* parent = lv_obj_get_parent(o);
+            if (parent && equalsNoCase(value, "inherit")) {
+                lv_obj_set_style_text_color(o, lv_obj_get_style_text_color(parent, 0), sel);
+                lv_obj_set_style_text_opa(o, lv_obj_get_style_text_opa(parent, 0), sel);
+            } else if (cssColor(value, c)) {
                 lv_obj_set_style_text_color(o, lv_color_hex(c.rgb), sel);
-                if (c.alpha < LV_OPA_COVER || !base) lv_obj_set_style_text_opa(o, c.alpha, sel);
+                if (c.alpha < LV_OPA_COVER || !base)
+                    lv_obj_set_style_text_opa(o, c.alpha, sel);
             }
         } else if (name == "background" || name == "background-color" || name == "bgcolor") {
             CssColor c;
@@ -1453,22 +1866,24 @@ void Css::applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state) 
             if (opacityValue(value, opa)) lv_obj_set_style_opa(o, opa, sel);
         } else if (!base) {
             continue;  // the rest is the layout and the text flow of the element itself
+        } else if (name == "vertical-align" && cell) {
+            if (equalsNoCase(value, "top"))
+                lv_obj_set_style_flex_main_place(o, LV_FLEX_ALIGN_START, 0);
+            else if (equalsNoCase(value, "bottom"))
+                lv_obj_set_style_flex_main_place(o, LV_FLEX_ALIGN_END, 0);
+        } else if (name == "float") {
+            floatRight = equalsNoCase(value, "right");
         } else if (name == "z-index") {
-            g_core.app().setZIndex(o, atoi(d.value.c_str()));
-        } else if (name == "width" || name == "w") {
-            if (sizeValue(value, em, v)) lv_obj_set_width(o, v);
-        } else if (name == "height" || name == "h") {
-            if (sizeValue(value, em, v)) lv_obj_set_height(o, v);
-        } else if (name == "min-height") {
-            if (sizeValue(value, em, v)) lv_obj_set_style_min_height(o, v, 0);
-        } else if (name == "max-height") {
-            if (sizeValue(value, em, v)) lv_obj_set_style_max_height(o, v, 0);
-        } else if (name == "min-width") {
-            if (sizeValue(value, em, v)) lv_obj_set_style_min_width(o, v, 0);
-        } else if (name == "max-width") {
-            if (sizeValue(value, em, v)) lv_obj_set_style_max_width(o, v, 0);
+            // Reordering a normal flex child also moves its layout slot.
+            const bool outside = std::any_of(decls.begin(), decls.end(), [](const CssDecl& p) {
+                return p.name == "position" && (equalsNoCase(p.value, "absolute") || equalsNoCase(p.value, "fixed"));
+            });
+            if (outside || !g_core.app().isHtmlDocument())
+                g_core.app().setZIndex(o, atoi(d.value.c_str()));
+        } else if (name == "box-sizing") {
+            boxSizing = value;
         } else if (name == "padding") {  // top right bottom left; a missing side takes the opposite one
-            if (lengthList(value, em, 4, list, n)) {
+            if (lengthList(value, em, 4, list, n, basis())) {
                 if (n == 1) {
                     lv_obj_set_style_pad_all(o, list[0], 0);
                 } else {
@@ -1478,26 +1893,54 @@ void Css::applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state) 
                     lv_obj_set_style_pad_left(o, n > 3 ? list[3] : list[1], 0);
                 }
             }
+        } else if (name == "padding-inline" || name == "padding-block") {
+            if (!lengthList(value, em, 2, list, n, basis()))
+                continue;
+            const auto end = list[n - 1];
+            if (name == "padding-inline") {
+                const bool rtl = lv_obj_get_style_base_dir(o, 0) == LV_BASE_DIR_RTL;
+                lv_obj_set_style_pad_left(o, rtl ? end : list[0], 0);
+                lv_obj_set_style_pad_right(o, rtl ? list[0] : end, 0);
+            } else {
+                lv_obj_set_style_pad_top(o, list[0], 0);
+                lv_obj_set_style_pad_bottom(o, end, 0);
+            }
+        } else if (inlinePad) {
+            if (!oneLength(value, em, v, basis()))
+                continue;
+            const bool rtl = lv_obj_get_style_base_dir(o, 0) == LV_BASE_DIR_RTL;
+            if ((name == "padding-inline-start") != rtl)
+                lv_obj_set_style_pad_left(o, v, 0);
+            else
+                lv_obj_set_style_pad_right(o, v, 0);
         } else if (name == "padding-left") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_left(o, v, 0);
+            if (oneLength(value, em, v, basis()))
+                lv_obj_set_style_pad_left(o, v, 0);
         } else if (name == "padding-right") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_right(o, v, 0);
+            if (oneLength(value, em, v, basis()))
+                lv_obj_set_style_pad_right(o, v, 0);
         } else if (name == "padding-top") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_top(o, v, 0);
+            if (oneLength(value, em, v, basis()))
+                lv_obj_set_style_pad_top(o, v, 0);
         } else if (name == "padding-bottom") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_bottom(o, v, 0);
+            if (oneLength(value, em, v, basis()))
+                lv_obj_set_style_pad_bottom(o, v, 0);
         } else if (name == "gap" || name == "border-spacing") {
             // gap: rows, then columns; border-spacing: horizontal, then vertical
+            const bool gap = name == "gap";
+            if (gap && layout == CssLayout::Block)
+                continue;
             if (lengthList(value, em, 2, list, n)) {
                 const int32_t second = n > 1 ? list[1] : list[0];
-                const bool gap = name == "gap";
                 lv_obj_set_style_pad_row(o, gap ? list[0] : second, 0);
                 lv_obj_set_style_pad_column(o, gap ? second : list[0], 0);
             }
-        } else if (name == "row-gap") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_row(o, v, 0);
-        } else if (name == "column-gap") {
-            if (oneLength(value, em, v)) lv_obj_set_style_pad_column(o, v, 0);
+        } else if (name == "row-gap" && layout != CssLayout::Block) {
+            if (oneLength(value, em, v))
+                lv_obj_set_style_pad_row(o, v, 0);
+        } else if (name == "column-gap" && layout != CssLayout::Block) {
+            if (oneLength(value, em, v))
+                lv_obj_set_style_pad_column(o, v, 0);
         } else if (name == "display") {
             if (equalsNoCase(value, "none")) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
         } else if (name == "text-align") {
@@ -1513,19 +1956,49 @@ void Css::applyProps(Widget& w, const P::Array<CssDecl>& decls, uint16_t state) 
             deferredTextValign.assign(value.data(), value.size());
         }
     }
-    applyCssBox(o, decls, em, state);        // margin, border, outline, box-shadow, gradients, overflow
-    if (base) applyCssLayout(o, decls, em);  // flex, position and left/top/right/bottom, visibility
-    applyCssText(o, decls, em, state);       // text-decoration, letter-spacing, line-height, one line
-    applyCssTransform(o, decls, em, state);  // translate, scale, rotate
-    if (!base) return;
-    if (fontPx > 0 || weight > 0 || style > 0) {
-        // the face: the weight and style given, or those the element has (font-size keeps a
-        // heading bold, <address> italic)
-        const lv_font_t* now = lv_obj_get_style_text_font(o, LV_PART_MAIN);
-        const bool bold = weight > 0 ? weight >= 600 : UI::Font::isBold(now);
-        const bool italic = style > 0 ? style == kCssItalic : UI::Font::isItalic(now);
-        w.applyFont(fontPx > 0 ? fontPx : UI::Font::sizeOf(now), bold, italic);
+    applyCssBox(o, decls, em, state, cell, el.tag == "body");
+    if (base)
+        applySizes(o, el, decls, em, boxSizing);
+    // display:block fills the line but its anonymous inner table still sizes to its cells.
+    const bool fillLine = blockTable && lv_obj_get_style_width(o, 0) == LV_SIZE_CONTENT;
+    if (fillLine)
+        lv_obj_set_style_min_width(o, lv_pct(100), 0);
+    if (base)
+        applyCssLayout(o, decls, em, layout, el.tag == "a");
+    const bool floated = floatRight && g_core.app().isHtmlDocument() && el.tag != "li";
+    if (floated) {
+        lv_obj_add_flag(o, HtmlFlow::kFloatRight);
+        lv_obj_add_flag(o, HtmlFlow::kAutoLeft);
+        lv_obj_clear_flag(o, HtmlFlow::kAutoRight);
     }
+    const bool inlineCell = inlineDiv && g_core.app().isHtmlDocument() && lv_obj_get_parent(o) &&
+                            lv_obj_get_style_flex_grow(lv_obj_get_parent(o), 0) > 0;
+    if (inlineCell) {
+        auto* p = lv_obj_get_parent(o);
+        lv_obj_set_flex_flow(p, LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_flex_align(p, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_width(o, LV_SIZE_CONTENT);
+    }
+    if (tableRow && g_core.app().isHtmlDocument()) {
+        lv_obj_set_flex_flow(o, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    }
+    if (tableItem && g_core.app().isHtmlDocument()) {
+        auto* p = lv_obj_get_parent(o);
+        const bool row = p && lv_obj_get_style_flex_flow(p, 0) == LV_FLEX_FLOW_ROW;
+        if (row) {
+            lv_obj_set_flex_grow(o, 1);
+            // Margins do not apply to a table cell, including the default
+            // paragraph margins supplied later by the HTML flow.
+            lv_obj_set_style_margin_top(o, 0, 0);
+            lv_obj_set_style_margin_bottom(o, 0, 0);
+        }
+    }
+    // Resolve line-height and nowrap against the selected face.
+    applyCssText(o, decls, em, state);
+    applyCssTransform(o, decls, em, state);
+    if (!base)
+        return;
 
     // Apply text-valign AFTER height/font are set
     if (!deferredTextValign.empty())
@@ -1542,8 +2015,10 @@ const Rule* Css::findClass(const P::String& className) const {
             if (s.parts.size() != 1) continue;
             const Compound& c = s.parts[0];
             // just .className: not .className:active, :first-child, :not(), ::placeholder
-            if (c.tag.empty() && c.id.empty() && c.attrs.empty() && c.classes.size() == 1 && c.classes[0] == className &&
-                !c.root && !c.states && !c.extra && c.pseudo == Pseudo::None) {
+            const bool plainClassSelector = c.tag.empty() && c.id.empty() && c.attrs.empty() &&
+                c.classes.size() == 1 && c.classes[0] == className && !c.root && !c.hyperlink && !c.states &&
+                !c.extra && c.pseudo == Pseudo::None;
+            if (plainClassSelector) {
                 return &rule;
             }
         }

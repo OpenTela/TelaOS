@@ -1,0 +1,45 @@
+<app title="Настройки" version="1.0">
+  <!-- The system supplies device values and handles actions in this view.
+       Only the active page is mounted, above the current application. -->
+  <ui default="/main">
+    <page id="main" title="Настройки" bgcolor="#151b29">
+      <button id="display" x="4%" y="20%" w="92%" h="23%">Экран</button>
+      <button id="clock" x="4%" y="46%" w="92%" h="23%">Дата и время</button>
+      <button id="about" x="4%" y="72%" w="92%" h="23%">Об устройстве</button>
+    </page>
+    <page id="clock" title="Дата и время" bgcolor="#151b29">
+      <button id="time" x="4%" y="20%" w="40%" h="19%">Время</button>
+      <button id="date" x="47%" y="20%" w="49%" h="19%">Дата</button>
+      <button id="automatic" x="4%" y="42%" w="92%" h="16%">Синхронизация</button>
+      <button id="zone" x="4%" y="61%" w="92%" h="16%">Часовой пояс</button>
+      <button id="format" x="4%" y="80%" w="92%" h="16%">Формат</button>
+    </page>
+    <page id="display" title="Экран" bgcolor="#151b29">
+      <button id="sleep" x="4%" y="20%" w="92%" h="19%">Автосон</button>
+      <button id="gradual" x="4%" y="42%" w="92%" h="19%">Затемнение</button>
+      <button id="calibrate" x="4%" y="63%" w="92%" h="13%">Калибровка</button>
+    </page>
+    <page id="calibration" title="Подсветка" bgcolor="#151b29">
+      <button id="testLight" x="4%" y="69%" w="92%" h="19%">Начать</button>
+      <button id="dark" x="4%" y="69%" w="44%" h="19%">Нет</button>
+      <button id="lit" x="52%" y="69%" w="44%" h="19%">Да</button>
+    </page>
+    <page id="about" title="Об устройстве" bgcolor="#151b29">
+      <label id="version" x="7%" y="22%">TelaOS</label>
+      <label id="chip" x="7%" y="37%">Процессор</label>
+      <label id="ram" x="7%" y="52%">Свободно ОЗУ</label>
+      <label id="psram" x="7%" y="67%">Свободно PSRAM</label>
+      <label id="storage" x="7%" y="82%">Занято LittleFS</label>
+    </page>
+    <page id="date" title="Дата" bgcolor="#151b29">
+      <button id="save" x="4%" y="78%" w="92%" h="18%">Сохранить</button>
+    </page>
+    <page id="time" title="Время" bgcolor="#151b29">
+      <button id="save" x="4%" y="78%" w="92%" h="18%">Сохранить</button>
+    </page>
+    <page id="zone" title="Часовой пояс" bgcolor="#151b29">
+      <button id="autoZone" x="4%" y="78%" w="43%" h="18%">Авто</button>
+      <button id="save" x="50%" y="78%" w="46%" h="18%">Применить</button>
+    </page>
+  </ui>
+</app>

@@ -389,6 +389,11 @@ class Page:
         else:
             state = ('<state>\n    <int name="count" default="3"/>\n    <string name="title" default="T"/>\n'
                      '    <bool name="show" default="true"/>\n    <string name="tint" default="#4fc3f7"/>\n  </state>')
+        # Draw this after the rest of the app to preserve existing seeded cases.
+        if self.chance(0.03):
+            height = self.r.randint(40, 100)
+            body += (f'\n      <webview id="frame_{self.index}" w="75%" h="{height}" '
+                     'srcdoc="&lt;p id=title&gt;Hello&lt;/p&gt;"/>')
         return (f'<app title="gen {self.index}" version="1.0" os="{"2.0" if v2 else "1.0"}" category="test">\n'
                 f'  <ui default="/main">\n    <page id="main">\n      {body}\n    </page>\n  </ui>\n'
                 f"  {templates}\n  {state}{css}\n</app>\n")

@@ -23,7 +23,7 @@ namespace Sim {
 
 enum class WindowCommand {
     None, Open, Reload, Recent, Home, Screenshot, Exit, Board, Desktop, Scale,
-    Smoothing, Fit, Fullscreen, About, ColorDepth, EmbeddedIcons, BrowseFiles, StorageStats, Edit, Scroll
+    Smoothing, Fit, Fullscreen, About, ColorDepth, EmbeddedIcons, BrowseFiles, StorageStats, Edit, Scroll, Context
 };
 
 struct WindowAction {
@@ -32,6 +32,7 @@ struct WindowAction {
     std::filesystem::path path;
     EditInput edit;
     ScrollInput scroll;
+    lv_point_t point{};
 };
 
 class Window {

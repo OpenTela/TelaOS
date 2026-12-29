@@ -3,6 +3,7 @@
 
 import argparse
 import ctypes
+import filecmp
 import os
 import re
 import shutil
@@ -17,6 +18,19 @@ EXECUTABLE = "telaos_sim.exe"
 IMAGE_IMPORT = re.compile(r"DLL Name:\s+([^\s]+)", re.IGNORECASE)
 RUNTIME_LICENSES = {
     "libboost_*.dll": "boost-libs",
+    "libbrotli*.dll": "brotli",
+    "libcurl-*.dll": "curl",
+    "libcrypto-*.dll": "openssl",
+    "libssl-*.dll": "openssl",
+    "libintl-*.dll": "gettext-runtime",
+    "libidn2-*.dll": "libidn2",
+    "libnghttp2-*.dll": "nghttp2",
+    "libnghttp3-*.dll": "nghttp3",
+    "libngtcp2*.dll": "ngtcp2",
+    "libpsl-*.dll": "libpsl",
+    "libssh2-*.dll": "libssh2",
+    "libunistring-*.dll": "libunistring",
+    "libzstd*.dll": "zstd",
     "libgcc_s_*.dll": "libgcc",
     "libiconv-*.dll": "libiconv",
     "libmbed*.dll": "mbedtls",
@@ -70,8 +84,31 @@ def runtime_dlls(executable, runtime_bins, system, objdump):
     return bundled.values()
 
 
+def stage_runtime(executable, runtime_bins, system, objdump):
+    """Make the build-tree executable runnable directly from Explorer."""
+    libraries = runtime_dlls(executable, runtime_bins, system, objdump)
+    filecmp.clear_cache()
+    with tempfile.TemporaryDirectory(dir=executable.parent) as tmp:
+        for library in libraries:
+            target = executable.parent / library.name
+            if target.is_file() and filecmp.cmp(target, library, shallow=False):
+                continue
+            staged = Path(tmp) / library.name
+            shutil.copy2(library, staged)
+            staged.replace(target)
+
+
 def package_files(executable, data, runtime_bins, system, objdump):
     files = {EXECUTABLE: executable, "LICENSE": ROOT / "LICENSE"}
+    js_license = executable.parent / "QuickJS-LICENSE.txt"
+    if js_license.is_file():
+        files["licenses/QuickJS-LICENSE.txt"] = js_license
+    examples = ROOT / "sim/examples"
+    files["Browser.cmd"] = examples / "Browser.cmd"
+    files["WebView.cmd"] = examples / "WebView.cmd"
+    for path in ("webview.bax", "resources/index.html", "resources/book.css",
+                 "resources/book.js", "resources/trails/iset.html"):
+        files[f"examples/webview/{path}"] = examples / "webview" / path
     for library in runtime_dlls(executable, runtime_bins, system, objdump):
         files[library.name] = library
         for pattern, package in RUNTIME_LICENSES.items():
@@ -90,7 +127,14 @@ def package_files(executable, data, runtime_bins, system, objdump):
     for source in (ROOT / "fonts/ubuntu").glob("Ubuntu-*.ttf"):
         files[f"fonts/{source.name}"] = source
 
-    for notice in ("fonts/ubuntu/UFL.txt", "fonts/material-symbols/Apache-2.0.txt",
+    for source in (ROOT / "fonts/liberation").glob("Liberation*.ttf"):
+        files[f"fonts/{source.name}"] = source
+
+    for source in (ROOT / "fonts/dejavu").glob("DejaVuSans-*.ttf"):
+        files[f"fonts/{source.name}"] = source
+
+    for notice in ("fonts/dejavu/LICENSE.txt", "fonts/liberation/LICENSE.txt", "fonts/ubuntu/UFL.txt",
+                   "fonts/material-symbols/Apache-2.0.txt",
                    "lib/lvgl/LICENCE.txt", "sim/third_party/tlsf/LICENSE"):
         files[f"licenses/{notice}"] = ROOT / notice
     return files
@@ -142,6 +186,14 @@ def smoke_test(archive, script, system):
         if not list(shots.glob("*.png")):
             raise RuntimeError(f"Packaged simulator produced no screenshots\n{output}")
 
+        browser = bundle / "data/apps/web/web.bax"
+        check_run([*args, "--headless", "--open", str(browser), "--run",
+                   'wait 500; tap @one::help; wait 250; expect @one::heading "Как пользоваться"'],
+                  work, environment)
+        guide = bundle / "examples/webview/webview.bax"
+        check_run([*args, "--headless", "--open", str(guide), "--run",
+                   'wait 500; tap @reader::route; wait 250; expect @reader::heading "От станции к скалам"'],
+                  work, environment)
         invalid = check_run(
             [*args, "--headless", "--data", str(work / "absent")], work, environment, expected=1
         )
@@ -166,17 +218,20 @@ def main(argv=None):
     parser.add_argument("--exe", required=True, type=Path)
     parser.add_argument("--data", default=ROOT / "data", type=Path)
     parser.add_argument("--runtime-bin", required=True, action="append", type=Path)
-    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--objdump")
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--out", type=Path)
+    output.add_argument("--stage-runtime", action="store_true", help="place DLLs next to the executable")
     parser.add_argument("--smoke", type=Path, help="extract and run the ZIP with a robot scenario")
     args = parser.parse_args(argv)
     if os.name != "nt":
         parser.error("this packager uses the Windows system DLL directory")
-    objdump = shutil.which("objdump")
+    objdump = args.objdump or shutil.which("objdump")
     if not objdump:
         parser.error("MinGW objdump must be on PATH")
     if not args.exe.is_file():
         parser.error(f"simulator executable not found: {args.exe}")
-    if not (args.data / "apps").is_dir() or not (args.data / "system").is_dir():
+    if args.out and not ((args.data / "apps").is_dir() and (args.data / "system").is_dir()):
         parser.error(f"expected apps/ and system/ in {args.data}")
     if args.smoke and not args.smoke.is_file():
         parser.error(f"smoke scenario not found: {args.smoke}")
@@ -184,7 +239,11 @@ def main(argv=None):
     try:
         system = system_directory()
         executable = args.exe.resolve()
-        runtime_bins = [path.resolve() for path in args.runtime_bin] + [executable.parent]
+        runtime_bins = [path.resolve() for path in args.runtime_bin]
+        if args.stage_runtime:
+            stage_runtime(executable, runtime_bins, system, objdump)
+            return
+        runtime_bins.append(executable.parent)
         files = package_files(executable, args.data, runtime_bins, system, objdump)
         out = args.out.resolve()
         out.parent.mkdir(parents=True, exist_ok=True)

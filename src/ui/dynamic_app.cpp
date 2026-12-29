@@ -1,5 +1,6 @@
 #include "ui/dynamic_app.h"
 #include "ui/dom.h"
+#include "ui/ui_webview.h"
 #include "ui/ui_html_internal.h"
 #include "core/core.h"
 #include "core/state_store.h"
@@ -10,6 +11,10 @@
 static const char* TAG = "DynamicApp";
 
 DynamicApp::~DynamicApp() {
+    if (viewport) {
+        UI::Dom::destroy(documentTree);
+        return;
+    }
     // Clean LVGL widgets FIRST — they reference iconPaths/imagePaths. Only once LVGL started: the
     // simulator destroys its static g_core at exit even where the firmware never ran (an unknown key)
     if (lv_is_initialized()) {
@@ -19,6 +24,7 @@ DynamicApp::~DynamicApp() {
             lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
         }
     }
+    UI::WebView::clear();
     UI::Dom::clear();  // its elements went with the widgets
     // Then all vectors, strings, maps auto-destroyed by default destructors
 }

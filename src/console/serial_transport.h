@@ -18,7 +18,7 @@ public:
         return inst;
     }
     
-    void sendResult(int requestId, const Result& result) override {
+    void sendResult(int requestId, Result& result) override {
         // Format: [id] status: message
         Serial.printf("[%d] %s", requestId, result.success ? "OK" : "ERROR");
         
@@ -43,12 +43,19 @@ public:
             if (result.type == Console::ResponseType::BinaryData) {
                 Serial.printf("  [binary: %u bytes]\n", result.payloadSize);
                 Serial.print("  base64: ");
-                String b64 = base64::encode(result.payload, result.payloadSize);
-                Serial.println(b64);
+                // Multiples of three keep padding at the very end of the line.
+                constexpr uint32_t chunkSize = 768;
+                for (uint32_t offset = 0; offset < result.payloadSize; offset += chunkSize) {
+                    const uint32_t left = result.payloadSize - offset;
+                    const uint32_t count = left < chunkSize ? left : chunkSize;
+                    const String block = base64::encode(result.payload.get() + offset, count);
+                    Serial.print(block.c_str());
+                }
+                Serial.println();
             }
             else if (result.type == Console::ResponseType::StringData) {
                 Serial.printf("  [string: %u bytes]\n", result.payloadSize);
-                Serial.write(result.payload, result.payloadSize);
+                Serial.write(result.payload.get(), result.payloadSize);
                 Serial.println();
             }
         }

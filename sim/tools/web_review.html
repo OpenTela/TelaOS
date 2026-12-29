@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Границы WebView · TelaOS</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:24px;max-width:1280px;color:#162739;background:#eff3f6;font:16px/1.45 system-ui,sans-serif}
+h1{font-size:clamp(23px,3vw,34px);letter-spacing:-.03em;margin:4px 0}
+a{color:#075799}p{margin:8px 0 16px}button,select{cursor:pointer;font:inherit;color:inherit}
+button,select,section{border:1px solid #cbd6df;border-radius:8px;background:white;padding:8px 12px}
+button[aria-pressed=true]{color:white;background:#114f58;border-color:#114f58}
+button:focus-visible,select:focus-visible{outline:3px solid #e39324}
+header,nav,.legend{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+header{margin-bottom:20px}header b{color:#116665;margin-right:auto}
+nav{margin:10px 0}#page{min-width:0;flex:1}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+section{padding:18px}h2{font-size:18px;margin:0 0 12px}
+.legend{gap:20px;font-size:14px;color:#4f6277;margin:12px 0}
+.red{color:#c52122}.blue{color:#005dbe}.warn{color:#953010;font-weight:600}
+.shot{display:block;position:relative;max-width:480px;overflow:hidden;background:#e8eef4;margin:0 auto;outline:1px solid #e0e5ea}
+img{display:block;width:100%;aspect-ratio:1}
+.shot i{position:absolute;box-shadow:inset 0 0 0 2px #007bff,0 0 0 1px #fff}
+.shot i.subject{box-shadow:inset 0 0 0 2px #ef281b,0 0 0 1px #fff;background:#f529231a}
+.shot i.cut{border:2px dashed #da7100;box-shadow:none}
+.shot i.shared{border:2px dashed #9f3000;background:#fdb91366;box-shadow:none}
+body:has(#plain:checked) i{display:none}
+.list{display:grid;gap:6px;max-height:300px;overflow:auto;margin-top:16px}
+.list button{font-size:14px;text-align:left;overflow-wrap:anywhere}
+small{color:#546577}#url{overflow-wrap:anywhere}
+@media(max-width:850px){body{padding:12px}main{grid-template-columns:1fr}#page{flex:1 1 100%}}
+</style>
+<header><b>TelaOS / WebView</b><a href="review.json">Результаты JSON</a></header>
+<h1>Проверка WebView</h1>
+<p id="summary"></p>
+<nav><select id="page" aria-label="Страница"></select>
+<button id="prev" aria-label="Предыдущая страница">←</button><button id="next" aria-label="Следующая страница">→</button></nav>
+<small id="url"></small>
+<nav id="modes"></nav>
+<nav id="views"></nav>
+<div class="legend"><span class="red">■ Элемент</span><span class="blue">■ Контейнер или второй элемент</span><span>┄ Место обрезки или наложения</span>
+<label><input id="plain" type="checkbox"> Скрыть рамки</label></div>
+<p class="warn" id="warning"></p>
+<p class="warn" id="glyphs"></p>
+<main></main>
+<p><small>Выбери наблюдение под кадром, чтобы увидеть границы. Нажатие на снимок открывает оригинал.
+Выступ измерен по видимым пикселям. Возможная обрезка измерена по размеру блока.
+В местах наложения сравниваются края отрисованных строк. Между буквами могут оставаться пробелы.
+Вспомогательные блоки раскладки могут быть невидимы. Сигналы требуют проверки, в том числе для намеренных смещений.</small></p>
+<script type="application/json" id="data">__RESULTS__</script>
+<script>
+const rows = JSON.parse(document.querySelector('#data').textContent);
+const get = id => document.getElementById(id);
+const page = get('page');
+const labels = {device:'Эмуляция устройства',desktop:'Расширенный режим'};
+const kinds = {control:'Управление',image:'Изображение',border:'Рамка',fill:'Заливка',text:'Текст'};
+const edges = {top:'сверху',bottom:'снизу',left:'слева',right:'справа',
+    top_left:'левый верхний угол',top_right:'правый верхний угол',
+    bottom_left:'левый нижний угол',bottom_right:'правый нижний угол'};
+function element(tag, parent, text='') {
+    const n=document.createElement(tag); n.textContent=text; parent.append(n); return n;
+}
+function outline(shot, [x,y,r,b], style="") {
+    const n=element('i',shot); n.className=style;
+    Object.assign(n.style, {left:x/4.8+'%',top:y/4.8+'%',width:(r-x)/4.8+'%',height:(b-y)/4.8+'%'});
+}
+function description(f) {
+    const what=f.text ? '«'+f.text+'»' : kinds[f.kind];
+    if(f.issue==='covered') return what+' · Текст не виден в области другого элемента управления';
+    if(f.issue==='overlap'){
+        const other=f.other_text ? '«'+f.other_text+'»' : kinds[f.other_kind];
+        return 'Возможное наложение · '+what+' и '+other;
+    }
+    const distances=Object.entries(f.sides).map(([k,v])=>edges[k]+' '+v+' px').join(', ');
+    const type=f.issue==='clip'?'Возможная обрезка':'Выступ';
+    const parent=f.parent_kind==='wrapper'?' · блок раскладки':'';
+    return what+' · '+type+' '+distances+parent;
+}
+function highlight(shot, f) {
+    outline(shot, f.parent || f.other);
+    outline(shot, f.issue==='clip'||f.issue==='covered'?f.box:f.painted, 'subject');
+    if(f.clip_box) outline(shot, f.clip_box, 'cut');
+    if(f.intersection) outline(shot, f.intersection, 'shared');
+}
+function panel(key, file, title, findings) {
+    const section=element('section',document.querySelector('main'));
+    element('h2',section,findings?title+' · '+findings.length:title);
+    const shot=element('a',section);
+    shot.className='shot'; shot.href=key+'/'+file+'.png'; shot.target='_blank';
+    const img=element('img',shot); img.src=shot.href; img.alt=title;
+    if(!findings)return;
+    const list=element('div',section); list.className='list';
+    if (!findings.length) element('small',list,'На этом кадре проверка ничего не отметила.');
+    for (const [index,f] of findings.entries()) {
+        const btn=element('button',list,description(f));
+        const hash='#'+key+'/'+file+'/'+index;
+        btn.onclick=()=>{
+            list.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));
+            shot.querySelectorAll('i').forEach(n=>n.remove());
+            highlight(shot, f);
+            history.replaceState(null, '', hash);
+        };
+        if (location.hash===hash) {
+            btn.setAttribute('aria-pressed','true'); highlight(shot, f);
+            list.scrollTop=btn.offsetTop-list.firstElementChild.offsetTop;
+        }
+    }
+}
+const results = r=>Object.values(r.modes);
+const count = m=>Object.values(m.frames||{}).flat().length;
+const flag = r=>results(r).some(m=>m.scroll);
+const missing = r=>results(r).some(m=>m.missing_glyphs?.length);
+const found = r=>results(r).some(count);
+const valid = r=>results(r).some(m=>m.frames);
+const error = r=>r.error||results(r).some(m=>m.error);
+rows.sort((a,b)=>Number(flag(b))-Number(flag(a))||Number(found(b))-Number(found(a))||a.id.localeCompare(b.id));
+get('summary').textContent='Страниц с кадрами '+rows.filter(valid).length+' из '+rows.length+
+    '. На '+rows.filter(found).length+' стоит проверить границы и наложения, на '+rows.filter(flag).length+' — прокрутку'+
+    '. Пропуски глифов в журнале — на '+rows.filter(missing).length+' стр.'+
+    ' Проб ввода — '+rows.flatMap(results).filter(m=>m.input).length+
+    '. Ошибок запуска или проверки — '+rows.filter(error).length+'.';
+for (const r of rows) {
+    const input=results(r).some(m=>m.input);
+    const state=error(r)?'Ошибка':!valid(r)?'Пропуск':flag(r)?'Прокрутка':found(r)||missing(r)?'Проверить':input?'Ввод':'Без сигналов';
+    page.add(new Option([r.id, state, missing(r)?'Шрифт':'', input&&found(r)?'Ввод':'',r.url].filter(Boolean).join(' · '),r.id));
+}
+let mode;
+function render() {
+    const [id,requested,view]=location.hash.slice(1).split('/');
+    const row=rows.find(r=>encodeURIComponent(r.id)===id)||rows[0]; page.value=row.id;
+    get('url').textContent=row.url+(row.additional?' · уточнённый адрес':'');
+    const modes=get('modes'); modes.replaceChildren(); document.querySelector('main').replaceChildren();
+    const available=Object.keys(row.modes);
+    mode=available.includes(requested)?requested:available[0];
+    const warning=get('warning'); warning.textContent=row.error||row.skipped||'';
+    for (const k of available) {
+        const b=element('button',modes,labels[k]+' · '+count(row.modes[k]));
+        b.setAttribute('aria-pressed',String(mode===k)); b.onclick=()=>location.hash=encodeURIComponent(row.id)+'/'+k+(view==='input'&&row.modes[k].input?'/input':'');
+    }
+    const views=get("views"); views.replaceChildren();
+    const m=row.modes[mode];
+    const codes=m?.missing_glyphs;
+    get('glyphs').textContent=codes?.length?'При отрисовке не нашлись глифы '+codes.join(', ')+'.':'';
+    if(!m)return;
+    if(m.error){warning.textContent=m.error;return;}
+    const key=encodeURIComponent(row.id)+'/'+mode;
+    if(m.input){
+        const typed=location.hash==='#'+key+'/input';
+        for(const [view,label] of [['','Страница'],['/input','Проверка ввода']]){
+            const b=element('button',views,view && m.input.state==='keyboard'?'Ввод · поле закрыто':label);
+            b.setAttribute('aria-pressed',String(typed===Boolean(view))); b.onclick=()=>location.hash=key+view;
+        }
+        if(typed){
+            const messages={
+                keyboard:'Поле сохранило запрос, но экранная клавиатура закрывает его целиком.',
+                unpainted:'Значение сохранилось. Не найдено видимых пикселей введённой строки.',
+                miss:'При повторной загрузке по выбранным координатам не оказалось пустого поля.',
+                unconfirmed:'Подтвердить ввод в исходном поле не удалось. Проверь доступность поля и положение после касания.',
+                painted:'У строки есть видимые пиксели. Проверь читаемость запроса и его контраст на снимке.'
+            };
+            const probe=m.input;
+            warning.textContent='Касание ('+probe.tap.join(', ')+'). '+messages[probe.state];
+            if(probe.focused_box && probe.box[1]!==probe.focused_box[1])
+                warning.textContent+=' Верх поля переместился с y = '+probe.box[1]+' на y = '+probe.focused_box[1]+'.';
+            if(probe.state==='unconfirmed' && probe.keyboard_box) warning.textContent+=' Экранная клавиатура открылась.';
+            if(probe.contrast) warning.textContent+=' Оценка контраста около '+probe.contrast.toLocaleString('ru')+' к 1.';
+            panel(key+'/input','focus','После касания',null);
+            panel(key+'/input','typed','После ввода «Python»',null);
+            return;
+        }
+    }
+    if(m.scroll){
+        warning.textContent='Два жеста и колесо не открыли продолжение. В дереве ниже экрана есть «'+m.scroll.text+'» на y = '+m.scroll.y+'. ';
+        const a=element('a',warning,'Повторный кадр');a.href=key+'/repeat/retry.png';a.target='_blank';
+    }
+    panel(key,'top','Первый экран',m.frames.top);
+    panel(key,'moved','После жеста',m.frames.moved);
+}
+page.onchange=()=>location.hash=encodeURIComponent(page.value)+'/'+(mode||'device');
+function step(d){page.selectedIndex=(page.selectedIndex+d+rows.length)%rows.length;page.onchange();}
+get('prev').onclick=()=>step(-1); get('next').onclick=()=>step(1);
+window.onhashchange=render;render();
+</script></html>

@@ -1,7 +1,14 @@
 // sim_robot.cpp — robot finger: script runner, selectors, checks, tree dump.
 #include "sim_robot.h"
+#include "sim_bounds.h"
 #include "sim_host_path.h"
 #include "sim_stack.h"
+#if __has_include("ui/ui_clipboard.h")
+#include "ui/ui_clipboard.h"
+#endif
+#if __has_include("ui/ui_webview.h")
+#include "ui/ui_webview.h"
+#endif
 #include <cmath>
 
 #include "lvgl.h"
@@ -374,7 +381,7 @@ lv_obj_t* findText(lv_obj_t* o, const std::string& text, int& x, int& y) {
 
 using NameOf = std::function<std::string(const lv_obj_t*)>;
 
-void dumpObj(std::ostream& f, lv_obj_t* o, int depth, const NameOf& nameOf) {
+void dumpObj(std::ostream& f, lv_obj_t* o, int depth, const NameOf& nameOf, Panel* bounds) {
     lv_area_t a;
     lv_obj_get_coords(o, &a);
     const lv_obj_class_t* cls = lv_obj_get_class(o);
@@ -388,7 +395,13 @@ void dumpObj(std::ostream& f, lv_obj_t* o, int depth, const NameOf& nameOf) {
     }
     f << ", \"x\": " << a.x1 << ", \"y\": " << a.y1 << ", \"w\": " << lv_area_get_width(&a)
       << ", \"h\": " << lv_area_get_height(&a);
-    if (!lv_obj_is_visible(o)) f << ", \"visible\": false";
+    if (!lv_obj_is_visible(o)) {
+        f << ", \"visible\": false";
+        if (bounds && lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN))
+            f << ", \"hidden\": true";
+    } else if (bounds) {
+        dumpBounds(f, o, *bounds);
+    }
     // Overflow a robot should notice: content taller/wider than the box (shows a scrollbar)
     if (lv_obj_has_flag(o, LV_OBJ_FLAG_SCROLLABLE)) {
         const int32_t sy = lv_obj_get_scroll_top(o) + lv_obj_get_scroll_bottom(o);
@@ -402,7 +415,7 @@ void dumpObj(std::ostream& f, lv_obj_t* o, int depth, const NameOf& nameOf) {
     if (n) {
         f << ", \"children\": [\n";
         for (uint32_t i = 0; i < n; ++i) {
-            dumpObj(f, lv_obj_get_child(o, i), depth + 1, nameOf);
+            dumpObj(f, lv_obj_get_child(o, i), depth + 1, nameOf, bounds);
             f << (i + 1 < n ? ",\n" : "\n");
         }
         f << pad << "]";
@@ -587,6 +600,19 @@ Robot::Robot(Panel& panel, Advance advance, std::filesystem::path out_dir, Robot
     : panel_(panel), advance_(std::move(advance)), out_dir_(std::move(out_dir)), hooks_(std::move(hooks)) {}
 
 lv_obj_t* Robot::findById(const std::string& id) const {
+#if __has_include("ui/ui_clipboard.h")
+    if (UI::ClipboardMenu::active()) {
+        using namespace UI::ClipboardMenu;
+        if (id == "clipboard.selectAll")
+            return control(Action::SelectAll);
+        if (id == "clipboard.copy")
+            return control(Action::Copy);
+        if (id == "clipboard.cut")
+            return control(Action::Cut);
+        if (id == "clipboard.paste")
+            return control(Action::Paste);
+    }
+#endif
     if (hooks_.findById) {
         if (lv_obj_t* o = hooks_.findById(id)) return o;
     }
@@ -644,7 +670,9 @@ bool Robot::resolve(const std::string& t, Point& p, std::string& err) {
     if (!t.empty() && t[0] == '@') {
         std::string name = t.substr(1);
         double fx = 0.5, fy = 0.5;
-        const size_t colon = name.find(':');
+        // A WebView target can also have a local point: @reader::save:0.2,0.5.
+        const auto scope = name.find("::");
+        const size_t colon = name.find(':', scope == name.npos ? 0 : scope + 2);
         if (colon != std::string::npos) {
             if (std::sscanf(name.c_str() + colon + 1, "%lf,%lf", &fx, &fy) != 2) {
                 err = "bad point in " + t + " (use @name:0.5,0.5)";
@@ -721,16 +749,16 @@ bool Robot::drag(const Point& from, const Point& to, uint32_t ms) {
     return advance_(kSettleMs);
 }
 
-bool Robot::saveTree(const std::filesystem::path& path) {
+bool Robot::saveTree(const std::filesystem::path& path, bool bounds) {
     lv_refr_now(nullptr);
     std::ofstream f(path);
     if (!f) return false;
     f << "{\"time_ms\": " << lv_tick_get() << ",\n";
     if (hooks_.memJson) f << "\"mem\": " << hooks_.memJson() << ",\n";
     f << "\"screen\":\n";
-    dumpObj(f, lv_screen_active(), 0, hooks_.nameOf);
+    dumpObj(f, lv_screen_active(), 0, hooks_.nameOf, bounds ? &panel_ : nullptr);
     f << ",\n\"top\":\n";
-    dumpObj(f, lv_layer_top(), 0, hooks_.nameOf);
+    dumpObj(f, lv_layer_top(), 0, hooks_.nameOf, bounds ? &panel_ : nullptr);
     if (hooks_.domNodes) {
         f << ",\n\"dom\": ";
         dumpDom(f, hooks_.domNodes());
@@ -738,6 +766,14 @@ bool Robot::saveTree(const std::filesystem::path& path) {
     f << "\n}\n";
     f.close();
     return static_cast<bool>(f);
+}
+
+static std::string displayedValue(lv_obj_t* object) {
+    std::string value = stateOf(object);
+    const bool container = lv_obj_get_child_count(object) && !lv_obj_check_type(object, &lv_textarea_class);
+    if (value.empty() && container)
+        value = textContent(object);
+    return value;
 }
 
 bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
@@ -755,6 +791,50 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
     std::string err;
     Point p, q;
 
+    if (cmd == "waitfor") {
+        const bool syntax = a.size() == 4 && a[1].size() > 1 && a[1][0] == '@';
+        if (!syntax)
+            return fail("waitfor @id <value> <ms>");
+        const auto id = a[1].substr(1);
+        const auto expected = unquote(a[2]);
+        const uint32_t limit = argMs(3, 0);
+        if (!limit || limit > 60000)
+            return fail("waitfor: timeout must be 1..60000 ms");
+        std::string actual;
+        for (;;) {
+            // Navigation can replace the whole DOM between two passes.
+            auto* object = findById(id);
+            if (object) {
+                if (expected == ":image") {
+                    // A lazy image starts as a visible slot without decoded pixels.
+                    auto* child = lv_obj_get_child(object, 0);
+                    const bool loaded = lv_obj_has_class(object, &lv_image_class) ||
+                                        (child && lv_obj_has_class(child, &lv_image_class));
+                    actual = loaded && lv_obj_is_visible(object) ? ":image" : "no visible image";
+#if __has_include("ui/ui_webview.h")
+                } else if (expected == ":images") {
+                    const bool ready = UI::WebView::visibleImagesReady(object);
+                    actual = ready ? ":images" : "waiting for WebView images";
+#endif
+                } else if (expected == ":visible") {
+                    actual = lv_obj_is_visible(object) ? ":visible" : ":hidden";
+                } else {
+                    actual = displayedValue(object);
+                }
+                if (valueMatches(actual, expected, false)) {
+                    ++passed_;
+                    return true;
+                }
+            } else {
+                actual = "no widget";
+            }
+            const uint32_t elapsed = lv_tick_get() - t;
+            if (elapsed >= limit)
+                return fail(a[1] + " after " + a[3] + " ms: " + actual + ", expected " + expected);
+            if (!advance_(std::min<uint32_t>(20, limit - elapsed)))
+                return false;
+        }
+    }
     if (cmd == "wait") {
         if (!need(2)) return fail("wait <ms>");
         return advance_(argMs(1, 0));
@@ -765,7 +845,7 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         hooks_.pointer(cmd, 0, 0, 0, 0);
         return advance_(80);
     }
-    const bool mouse = cmd == "click" || cmd == "doubleclick" || cmd == "mousedown" || cmd == "mouseup";
+    const bool mouse = cmd == "click" || cmd == "rightclick" || cmd == "doubleclick" || cmd == "mousedown" || cmd == "mouseup";
     if (mouse || cmd == "finger" || cmd == "wheel") {
         const auto count = cmd == "wheel" ? 4u : 2u;
         if (!hooks_.pointer || a.size() != count)
@@ -840,6 +920,14 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         } else {
             fail(a[1] + " " + a[2] + " = " + actual + ", expected " + expected);
         }
+        return true;
+    }
+    // The panel backlight is independent of the raw pixel buffer.
+    if (cmd == "expect" && need(3) && a[1] == "backlight") {
+        const auto actual = std::to_string(panel_.brightness());
+        if (actual != a[2])
+            return fail("expected backlight " + a[2] + ", got " + actual);
+        ++passed_;
         return true;
     }
     // expect [@id] apart <px>   every two controls on the screen (in @id) at least <px> apart: none
@@ -1005,11 +1093,7 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
             std::printf("[robot %6u] text %s = \"%s\"\n", t, a[1].c_str(), value.c_str());
             return advance_(1);
         }
-        std::string actual = stateOf(o);
-        // a container (an HTML block, a TelaOS div) is checked by the text it shows
-        if (actual.empty() && lv_obj_get_child_count(o) > 0 && !lv_obj_check_type(o, &lv_textarea_class)) {
-            actual = textContent(o);
-        }
+        const std::string actual = displayedValue(o);
         const std::string expected = contains ? unquote(a[3]) : value;
         if (valueMatches(actual, expected, contains)) {
             ++passed_;
@@ -1021,14 +1105,16 @@ bool Robot::exec(const std::vector<std::string>& a, const std::string& where) {
         return true;  // a failed check does not stop the script
     }
     if (cmd == "shot" || cmd == "tree") {
-        if (!need(2)) return fail(cmd + " <name>");
+        const bool bounds = cmd == "tree" && a.size() == 3 && a[2] == "bounds";
+        if (a.size() != 2 && !bounds)
+            return fail(cmd == "shot" ? "shot <name>" : "tree <name> [bounds]");
         const auto path = out_dir_ / hostPath(a[1] + (cmd == "shot" ? ".png" : ".json")).relative_path();
         bool ok;
         if (cmd == "shot") {
             lv_refr_now(nullptr);  // render pending changes first: the shot is what the panel shows now
             ok = panel_.savePng(path);
         } else {
-            ok = saveTree(path);
+            ok = saveTree(path, bounds);
         }
         const auto name = pathUtf8(path);
         if (!ok)
