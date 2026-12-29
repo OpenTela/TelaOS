@@ -19,7 +19,7 @@
 static int fetchHolding(const std::shared_ptr<int>& token) {
     P::Array<P::String> fields;
     return BLEBridge::sendFetchRequest("GET", "https://example.com/weather", nullptr, false, "json", fields,
-                                       [token](int, const P::String&) {});
+                                       [token](int, const P::String&, const P::String&) {});
 }
 
 int main() {
