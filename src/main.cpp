@@ -17,6 +17,7 @@
 #include "console/serial_transport.h"
 #include "console/pcm_monitor.h"
 #include "core/call_queue.h"
+#include "core/power.h"
 
 /// Global Core instance — single owner of DynamicApp and Store
 Core g_core;
@@ -163,8 +164,8 @@ void loop() {
     display_lock();
     UI::processTasks();  // Process UI update tasks from state changes
     MemoryManager::instance().balanceDisplay();
-    lv_timer_handler();
+    const uint32_t untilNext = lv_timer_handler();
     display_unlock();
     
-    delay(5);
+    Power::rest(untilNext);  // delay(5), or light sleep while the display is asleep
 }

@@ -239,6 +239,10 @@ void display_wake(uint8_t level) {
     Device::inst().setBrightness(level);
 }
 
+bool display_is_asleep() {
+    return s_asleep;
+}
+
 // ============================================
 // Dynamic buffer management
 // ============================================

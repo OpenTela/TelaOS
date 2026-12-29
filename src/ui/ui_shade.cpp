@@ -7,6 +7,10 @@
 #include "core/app_manager.h"
 #include <algorithm>
 #include <iterator>
+#include "core/power.h"
+#include "utils/log_config.h"
+#include "utils/font.h"
+#include <Arduino.h>
 
 namespace {
 using namespace UI::SystemControls;
@@ -69,7 +73,11 @@ void Shade::applyConfig() {
     m_nudgeTimeout = cfg.getInt("power.nudge_timeout");
     m_dimTimeout = cfg.getInt("power.dim_timeout");
     m_sleepTimeout = cfg.getInt("power.sleep_timeout");
-    display_set_brightness(m_userBrightness);
+    Power::setLightSleep(cfg.getBool("power.light_sleep"));
+
+    // asleep, the backlight stays off: waking sets it
+    if (!display_is_asleep())
+        display_set_brightness(m_userBrightness);
     const bool startBluetooth = cfg.getBool("bluetooth.enabled") && !BLEBridge::isInitialized();
     if (startBluetooth)
         BLEBridge::init();

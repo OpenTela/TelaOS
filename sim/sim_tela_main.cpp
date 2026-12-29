@@ -498,6 +498,7 @@ int main(int argc, char** argv) {
         j.insert(j.rfind('}'), ", \"stack\": " + SimStack::json());
         return j;
     };
+    hooks.sleptMs = [] { return SimTela::sleptMs(); };
     hooks.memValue = [](const std::string& figure, double& value) {
         if (figure == "display_lines") {
             value = display_get_buffer_lines();
